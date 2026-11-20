@@ -1,14 +1,15 @@
 #include "ShaderCommon.h"
 
-// Raymarched volumetric exhaust, rendered at HALF resolution into the translucent target and upsampled
-// onto the HDR image. Two proxy volumes:
-//   mode 0  free jet: starts at the throat inside the bell (white-hot core filling the nozzle), blue-violet
-//           supersonic sheath + cone with rippling flow lines, sharp white Mach-diamond spike (+ a fainter
-//           second one), dense billowy pink-white/lavender column warming to amber/orange downstream.
-//           The jet is clipped against the stand's signed-distance field: it never passes through the pad,
-//           the deflector curbs or the legs, and flattens/brightens into a stagnation zone at the hit point.
+// Exhaust plume, sea-level methalox look: EMISSIVE and TRANSLUCENT (additive glow, almost no absorption).
+//   mode 0  free jet (HALF res, upsampled + temporally resolved): white-hot flame from the throat inside the
+//           hollow bell, then a magenta / pink / violet shear-layer sheath with flow-aligned streaks and
+//           interleaved blue-violet strands, a thin rippling blue lip layer, staying narrow and turning whitish-
+//           pink downstream. Clipped against the stand's signed-distance field (never through the pad / curbs /
+//           legs) and flattening into a stagnation zone at the hit point.
 //   mode 1  ground interaction: stagnation disk + radial wall jet that hugs every surface (distance to the
-//           nearest surface from the SDF), thinning and cooling white -> orange, rolling/lifting at its edge.
+//           nearest surface from the SDF), cooling pink-white -> dusky rose, rolling/lifting at its edge.
+//   plumeCoreFragment (FULL res, additive, no temporal pass): saturated blue/cyan supersonic core + the crisp
+//           blue-white Mach-diamond train, drawn analytically inside a thin cylinder (see the end of the file).
 // Turbulence comes from the precomputed 3D Perlin-Worley noise texture (2 samples per step).
 
 struct PlumeVOut {
@@ -95,7 +96,6 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
     float Re = u.exitPos.w;
     float Rj = u.shape.x;
     float s = max(u.shape.y, 0.3);
-    float dstr = u.shape.z;
     float spreadTan = u.shape.w;
     float vac = u.look.x;
     float after = u.look.z;
@@ -136,6 +136,9 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
         }
         float dt = (t1 - t0) / float(steps);
         float zThroat = -1.54;
+        // basis perpendicular to the nozzle axis (flow-aligned noise coordinates)
+        float3 b1 = normalize(abs(axis.y) < 0.9 ? cross(axis, float3(0.0, 1.0, 0.0)) : cross(axis, float3(1.0, 0.0, 0.0)));
+        float3 b2 = cross(axis, b1);
         for (int i = 0; i < steps; i++) {
             if (T < 0.03) break;
             float t = t0 + (float(i) + jitter) * dt;
@@ -168,118 +171,71 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                     float core = smoothstep(0.6, 0.05, x);
                     float nearThroat = 1.0 - smoothstep(zThroat, zThroat + 0.55, z);
                     float nearExit = smoothstep(-0.35, 0.0, z);
-                    float3 cIn = mix(float3(1.0, 0.95, 0.90), float3(1.0, 0.72, 0.45), rich);
+                    float3 cIn = mix(float3(0.80, 0.88, 1.0), float3(1.0, 0.72, 0.45), rich);   // blue-white, not cream
                     e += cIn * core * (1.5 + 30.0 * nearThroat + 8.0 * nearExit) * bright;
                 }
             } else {
-                // ---- free jet ----
+                // ---- free jet: translucent EMISSIVE sheath (sea-level methalox) ----
+                // The supersonic core and the Mach-diamond train are thin and sharp, so they are NOT marched here
+                // (this layer is half res + temporally resolved): plumeCoreFragment draws them analytically at full
+                // resolution, straight into the HDR target. This layer is the shear-layer gas around them: magenta /
+                // pink / violet, streaky along the flow, almost no absorption (the background shows through), staying
+                // narrow (≈2.5° half-angle near field) and turning whitish-pink downstream.
                 float Rb = Rj + (Re - Rj) * cos(6.2831853 * z / s) * exp(-z / (2.5 * s));
-                // shear layer grows fast once the column mixes: wide, billowy body (Raptor test-stand footage)
-                float zm = max(z - 0.6 * s, 0.0);
-                // far field keeps widening steadily (≈ 6° half-angle) like the reference footage, not a tube
-                float mixGrow = (0.15 + 0.06 * gf) * min(zm, 18.0) + 0.085 * max(zm - 18.0, 0.0) + 0.35 * Re * smoothstep(0.5 * s, 2.0 * s, z);
-                float R = mix(Rb + mixGrow, Re + z * spreadTan, vac);
+                float grow = 0.045 * min(z, 20.0) + 0.06 * max(z - 20.0, 0.0) + 0.15 * Re * smoothstep(0.5 * s, 3.0 * s, z);
+                float R = mix(Rb + grow, Re + z * spreadTan, vac);
                 float nearG = smoothstep(zImp - 2.6 * Rj, zImp, z) * gf;          // flattens into the plate shock
                 R *= 1.0 + 1.8 * nearG * nearG;
                 R = max(R, 0.05);
-                // far-field blend: 0 in the near field (unchanged look), 1 from ~6 shock cells downstream
-                float farT = smoothstep(3.0 * s, 9.0 * s, z) * air;
-                if (r < R * mix(1.6, 1.9, farT)) {
-                    // turbulence: domain-warped Perlin-Worley scrolling downstream (2 texture samples). Far field:
-                    // eddies scale with the local jet width and are stretched along the flow (streamwise
-                    // striations + big billows), convecting slower as the jet decelerates.
-                    float scale = 1.0 / (2.8 + 0.18 * z);
-                    float3 tpN = float3(qc.x * scale, z * 0.55 * scale - time * 2.6, qc.z * scale);
-                    float Rn = max(R, 0.6);
-                    float3 tpF = float3(qc.x / (1.5 * Rn), z / (4.2 * Rn) - time * 2.6 / (1.0 + 0.05 * z), qc.z / (1.5 * Rn));
-                    float3 tp = mix(tpN, tpF, farT);
-                    float w = noiseDetail(detailTex, tp * mix(2.1, 3.2, farT) + float3(0.0, time * 0.7, 0.0)) - 0.5;
-                    float2 nb = noiseBase(noiseTex, tp + w * mix(0.30, 0.55, farT));
-                    float turb = clamp((nb.r - 0.35) * 1.6, 0.0, 1.0);
-                    // ragged, eroded edge: amplitude grows downstream (wispy, fibrous boundary, no hard shell)
-                    float edgeNoise = (turb - 0.5) * (0.12 + 1.0 * smoothstep(0.3 * s, 2.5 * s, z) + 0.35 * farT) + w * 0.35 * farT;
-                    float x = r / R + edgeNoise;
-                    if (x < mix(1.45, 1.8, farT)) {
-                        float core = smoothstep(1.0, 0.0, x);
-                        // crisp body near the engine; downstream the edge softens into a wide feathered boundary
-                        float soft = smoothstep(mix(1.02, 1.25, farT), mix(0.62, 0.15, farT), x);
-                        float mixT = smoothstep(0.6 * s, 1.9 * s, z) * air;
-                        float fade = exp(-z / (0.42 * L)) * (1.0 - smoothstep(0.7 * L, L, z));
+                float farT = smoothstep(4.0 * s, 0.45 * L, z) * air;
+                if (r < R * 1.5) {
+                    // flow-aligned streak turbulence: noise stretched ~8× along the axis and fine across it,
+                    // convecting downstream (with the temporal resolve it smears into streaks along the flow)
+                    float Rn = max(R, 0.5);
+                    float2 qp = float2(dot(qc, b1), dot(qc, b2));
+                    float3 tp = float3(qp.x / (0.9 * Rn), z / (7.0 * Rn) - time * 2.2, qp.y / (0.9 * Rn));
+                    float w = noiseDetail(detailTex, tp * float3(2.3, 1.0, 2.3) + float3(0.0, time * 0.9, 0.0)) - 0.5;
+                    float2 nb = noiseBase(noiseTex, tp + float3(w * 0.25, 0.0, w * 0.25));
+                    float streak = clamp((nb.r - 0.38) * 2.2, 0.0, 1.0);
+                    // ragged edge: tight at the lip, fraying downstream
+                    float x = r / R + (streak - 0.5) * (0.08 + 0.45 * smoothstep(0.5 * s, 6.0 * s, z)) + w * 0.15 * farT;
+                    if (x < 1.2) {
+                        float body = smoothstep(0.95, 0.25, x);
+                        float sh = (x - 0.74) / 0.20;
+                        float shell = exp(-sh * sh);                                   // brighter shear layer
+                        float fade = exp(-z / (0.55 * L)) * (1.0 - smoothstep(0.75 * L, L, z));
+                        float lipIn = smoothstep(-0.05, 0.6 * s, z);
+                        float dens = (0.45 * body + 0.9 * shell) * (0.08 + 2.2 * streak * streak) * fade * lipIn;
+                        // colour: violet-blue at the lip → magenta → pink → whitish pink downstream; violet fringe
+                        float zc = z / s;
+                        float3 col = mix(float3(0.45, 0.35, 1.0), float3(1.0, 0.18, 0.70), smoothstep(0.2, 1.5, zc));
+                        col = mix(col, float3(1.0, 0.30, 0.65), smoothstep(2.0, 6.0, zc));
+                        col = mix(col, float3(1.0, 0.60, 0.80), smoothstep(0.22 * L, 0.70 * L, z));
+                        col = mix(col, float3(0.62, 0.32, 1.0), smoothstep(0.75, 1.20, x) * 0.5);
+                        // interleaved blue-violet streaks (low-frequency Worley channel), fading downstream
+                        col = mix(col, float3(0.38, 0.40, 1.0), smoothstep(0.55, 0.30, nb.g) * 0.5 * (1.0 - smoothstep(0.2 * L, 0.6 * L, z)));
+                        col = mix(col, float3(1.0, 0.45, 0.15), rich);
+                        col = mix(col, float3(0.35, 1.0, 0.45), copper * (0.55 + 0.45 * streak));
+                        col = mix(col, float3(1.0, 0.58, 0.50), nearG * 0.5);           // warm stagnation near the pad
+                        // energy spreads as the jet widens (emission per metre ∝ 1/R)
+                        float spread = clamp(2.0 * Rj / R, 0.25, 1.0);
+                        e += col * dens * 11.0 * bright * spread * air;
+                        sigma += dens * 0.05 * air;                                     // emissive gas: barely absorbs
 
-                        // supersonic cone: translucent blue / blue-violet
-                        float3 cCone = mix(mix(float3(0.42, 0.45, 1.0), float3(1.0, 0.55, 0.22), rich), float3(0.3, 1.0, 0.5), copper);
-                        float cone = core * (1.0 - mixT) * exp(-z / (1.6 * s));
-                        e += cCone * cone * 4.5 * bright;
-                        sigma += cone * 0.03;
-
-                        // thin glowing blue sheath with rippling flow lines (first ~1.5 nozzle diameters)
-                        float az = atan2(qc.x, qc.z);
+                        // thin blue-violet lip shear layer with rippling flow lines over the first ~1.5 D
+                        float az = atan2(qp.x, qp.y);
                         float ripple = 0.5 + 0.5 * sin(az * 16.0 + z * 5.0 + 6.0 * w);
-                        float shell = (r / R - 0.93) / 0.09;
-                        float sheath = exp(-shell * shell) * exp(-z / (2.2 * Re)) * (0.35 + 0.65 * ripple * ripple * ripple) * (1.0 - mixT);
-                        e += mix(float3(0.30, 0.55, 1.0), float3(1.0, 0.5, 0.2), rich) * sheath * 14.0 * bright;
-
-                        // Mach diamonds (closed form, nearest cell only): sharp white spike (apex upstream)
-                        // ending in a disk; the second one fainter, later ones swallowed by the column
-                        float kf = clamp(floor(z / s - 0.05), 0.0, 6.0);       // diamond train over the first ~10–15 m
-                        float zk = s * (0.55 + kf);
-                        float dia = 0.0;
-                        if (!(zk > zImp - 0.3 && gf > 0.05)) {
-                            bool first = kf < 0.5;
-                            float hk = (first ? 0.42 : 0.5) * s;
-                            float wr = (first ? 0.50 : 0.42) * R;
-                            float dd = (z - (zk - hk)) / hk;
-                            float wedge = smoothstep(0.0, 0.15, dd) * smoothstep(1.08, 0.98, dd)
-                                        * smoothstep(1.0, 0.65, r / (max(dd, 0.02) * wr)) * (0.3 + 0.7 * clamp(dd, 0.0, 1.0));
-                            float dzk = (z - zk) / (0.03 * s + 0.03);
-                            float rr = r / (0.5 * wr);
-                            float disk = exp(-dzk * dzk - rr * rr);
-                            dia = (wedge * 0.7 + disk * 1.1) * (first ? 1.0 : 0.45 * pow(0.72, kf - 1.0));
-                        }
-                        dia *= 1.0 - 0.6 * mixT;
-                        e += mix(float3(1.0, 0.97, 1.0), float3(1.0, 0.65, 0.35), rich) * dia * dstr * 55.0 * bright;
-
-                        // mixing column: dense billowy pink-white / lavender, warming to amber/orange at the
-                        // ragged edges and further down (afterburning with ambient air)
-                        // far field: patchy, high-contrast billows (gaps between eddies) instead of a uniform fill
-                        float billow = soft * mix(0.8 + 1.7 * turb * turb, smoothstep(0.08, 0.80, turb + 0.40 * (1.0 - x)) * 1.9, farT);
-                        float far = max(smoothstep(1.6 * s, 4.0 * s, z) * after, smoothstep(0.2 * L, 0.7 * L, z));
-                        // hot core: pink-white -> pink-lavender, warming outward/downstream to orange
-                        float3 cMix = mix(float3(0.96, 0.84, 1.0), float3(1.0, 0.70, 0.92), smoothstep(0.8 * s, 2.6 * s, z));
-                        cMix = mix(cMix, float3(1.0, 0.55, 0.28), far * (0.45 + 0.5 * after));
-                        float edgeW = smoothstep(0.40, 1.10, x + 0.25 * (turb - 0.5));
-                        cMix = mix(cMix, float3(1.0, 0.52, 0.22), edgeW * 0.75 * (0.3 + 0.7 * after));
-                        cMix = mix(cMix, float3(1.0, 0.45, 0.15), rich);
-                        cMix = mix(cMix, float3(0.35, 1.0, 0.45), copper * (0.55 + 0.45 * turb));
-                        // far field cools: salmon/orange afterburning glow, lavender-pink in daylight air
-                        cMix = mix(cMix, mix(float3(1.0, 0.62, 0.62), float3(1.0, 0.50, 0.26), 0.35 + 0.65 * after), farT * 0.8);
-                        // ground approach: the column turns orange-brown and smoky before it hits the pad
-                        cMix = mix(cMix, float3(1.0, 0.47, 0.20), nearG * 0.6);
-                        float colDens = billow * mixT * fade;
-                        // energy spreads as the jet widens: emission per metre falls ~ 1/R (otherwise a wider far
-                        // plume integrates to the same flat white as the core), with faint luminous knots that
-                        // persist downstream (shock-cell remnants)
-                        float spread = mix(1.0, clamp(3.0 * Rj / R, 0.22, 1.0), farT);
-                        float knots = 1.0 + 0.10 * farT * sin(6.2831853 * z / (1.35 * s) + 9.0 * w + 4.0 * turb);
-                        e += cMix * colDens * 22.0 * bright * spread * knots;
-                        // translucent glowing gas: absorption falls off downstream (background shows through)
-                        sigma += colDens * mix(1.5, 0.35, farT);
-                        // smoke envelope: thin, dim, slightly absorbing brown-grey veil at the ragged edge
-                        float veil = smoothstep(1.7, 0.9, x) * (1.0 - smoothstep(0.85, 0.55, x)) * farT * mixT * (0.4 + 0.6 * turb) * (1.0 - smoothstep(0.75 * L, L, z));
-                        e += mix(float3(0.55, 0.40, 0.36), float3(0.9, 0.45, 0.22), after) * veil * 0.6 * bright;
-                        sigma += veil * (0.05 + 0.25 * nearG);
-                        // afterburning billows: orange fire balls rolling out of the column where it meets the pad
-                        float burn = nearG * soft * smoothstep(0.35, 0.85, turb) * after;
-                        e += float3(1.0, 0.50, 0.18) * burn * 16.0 * bright;
-                        sigma += burn * 0.5;
+                        float ls = (r / R - 0.93) / 0.09;
+                        float lip = exp(-ls * ls) * exp(-z / (2.2 * Re)) * (0.35 + 0.65 * ripple * ripple * ripple) * air;
+                        e += mix(float3(0.35, 0.45, 1.0), float3(1.0, 0.5, 0.2), rich) * lip * 8.0 * bright;
 
                         // vacuum: wide, faint, smooth
-                        float vplume = soft * vac * exp(-z / (0.35 * L));
+                        float vplume = body * vac * exp(-z / (0.35 * L));
                         e += float3(0.55, 0.5, 0.95) * vplume * 1.2 * bright;
 
                         // compressed, brightened stagnation zone right above the hit point
-                        e += float3(1.0, 0.86, 0.85) * nearG * soft * 7.0 * bright;
-                        haze += (soft * fade + cone) * dt * clipK;
+                        e += float3(1.0, 0.72, 0.86) * nearG * body * 5.0 * bright;
+                        haze += body * fade * dt * clipK;
                     }
                 }
             }
@@ -336,19 +292,20 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
             float edge = exp(-dr * dr - dh * dh) * smoothstep(0.35, 0.75, turb);
 
             float cool = clamp(r / (0.6 * Rw), 0.0, 1.0);
-            float3 cStag = mix(float3(1.0, 0.90, 0.95), float3(1.0, 0.6, 0.3), rich);
-            float3 cHot = mix(float3(1.0, 0.90, 0.85), float3(1.0, 0.50, 0.22), cool);
+            // same emissive palette as the jet: pink-white stagnation, the wall jet cooling to dusky rose (no cream)
+            float3 cStag = mix(float3(1.0, 0.78, 0.92), float3(1.0, 0.6, 0.3), rich);
+            float3 cHot = mix(float3(1.0, 0.62, 0.84), float3(0.95, 0.48, 0.42), cool);
             // afterburning: fuel-rich gas re-ignites in the entrained air -> rolling orange billows
             float fire = wall * smoothstep(0.45, 0.85, turb) * smoothstep(0.15, 0.6, cool) * after;
             float3 e = cStag * stag * 45.0 + cHot * wall * 9.0 * (0.6 + 0.4 * after) * (1.0 - 0.5 * cool)
-                     + float3(1.0, 0.48, 0.16) * fire * 14.0
-                     + float3(1.0, 0.52, 0.26) * edge * (1.6 + 5.0 * after);
+                     + float3(1.0, 0.48, 0.20) * fire * 5.0
+                     + float3(0.95, 0.55, 0.50) * edge * (1.6 + 2.0 * after);
             if (ringAge < 0.5) {
                 float rr = rj + 55.0 * pow(ringAge, 0.7);
                 float ring = exp(-pow((r - rr) / (0.6 + rr * 0.08), 2.0)) * exp(-hgt / 0.8) * (1.0 - ringAge / 0.5);
                 e += float3(1.0, 0.75, 0.6) * ring * 10.0;
             }
-            float sigma = (wall * 0.6 + edge * 0.5 + stag * 0.3) * gf;
+            float sigma = (wall * 0.15 + edge * 0.25 + stag * 0.05) * gf;   // glowing gas, mostly transparent
             accum += T * e * bright * gf * dt;
             T *= exp(-sigma * dt);
             haze += (wall * 2.0 + stag * 2.0 + edge) * gf * dt;
@@ -357,4 +314,112 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
     o.color = float4(accum, 1.0 - T);
     o.distort = float4(min(haze * 0.12, 0.8), 0.0, 0.0, 0.0);
     return o;
+}
+
+// ================= full-resolution supersonic core + Mach-diamond train (additive, no temporal blur) =================
+// Drawn straight into the full-res HDR target after the half-res layer is composited, with (one, one) blending:
+// pure emission, so order against the translucent sheath does not matter, and nothing here goes through the
+// half-res march, the bilateral upsample or the temporal resolve — the diamonds stay crisp and bloom picks
+// them up. The march is confined to the thin cylinder (radius ≈ exit radius) around the first few shock cells,
+// so it only runs on the few thousand pixels the core covers.
+//   uniforms: the jet's PlumeUniforms, with boundsMin/Max = the core capsule's AABB, boundsMin.w = core
+//   cylinder radius, boundsMax.w = core length (m below the exit plane), anim.z = steps.
+
+inline float sceneDistanceFull(depth2d<float> depth, float4 fragPos, constant FrameUniforms& f) {
+    uint2 px = min(uint2(fragPos.xy), uint2(depth.get_width() - 1, depth.get_height() - 1));
+    float dz = depth.read(px);
+    if (dz >= 1.0) return 1e9;
+    float2 uv = (float2(px) + 0.5) * f.screen.zw;
+    float4 w = f.invViewProj * float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, dz, 1.0);
+    return length(w.xyz / w.w);
+}
+
+/// Emission of the shock core at (z below the exit plane, r from the axis). Shared shape with the CPU preview
+/// (work/preview/core_preview.py).
+inline float3 shockCoreEmission(float z, float r, float s, float Rj, float dstr, float rich, float copper, float time) {
+    float zc = z / s;
+    float k = floor(zc);
+    float uu = zc - k;
+    float decay = pow(0.74, k);
+    // Mach diamond in each cell: long taper from an apex upstream, widest at the Mach disk, short close downstream
+    const float a0 = 0.10, up = 0.64, a1 = 0.93;
+    float prof = uu < up ? (uu - a0) / (up - a0) : (a1 - uu) / (a1 - up);
+    prof = clamp(prof, 0.0, 1.0);
+    float wD = Rj * (k < 0.5 ? 0.40 : 0.34) * (1.0 + 0.06 * k);
+    float rD = wD * pow(prof, 0.8);
+    float edge = 0.018 + 0.12 * rD;                     // crisp rim, a few cm
+    float dia = smoothstep(rD + 0.5 * edge, rD - edge, r) * step(1e-3, prof) * (0.30 + 0.70 * prof);
+    // the Mach disk itself: a thin bright lens at the widest point
+    float dd = (uu - up) / 0.045;
+    float disk = exp(-dd * dd) * smoothstep(wD * 1.05, wD * 0.6, r);
+    dia = (dia + 0.8 * disk) * decay;
+    // saturated blue/cyan supersonic core, breathing with the shock cells, fading over ~4 cells
+    float rc = Rj * (0.60 + 0.20 * cos(6.2831853 * (uu - up)));
+    float flick = 0.92 + 0.08 * sin(time * 47.0 + z * 3.1);
+    float core = smoothstep(rc, rc * 0.45, r) * exp(-z / (2.4 * s)) * (1.0 + 1.5 * exp(-z / (0.45 * s))) * flick;
+    float3 cCore = mix(float3(0.06, 0.32, 1.0), float3(1.0, 0.45, 0.12), rich);
+    // white-hot centre, blue rim
+    float3 cDia = mix(float3(0.62, 0.80, 1.0), float3(0.20, 0.45, 1.0), smoothstep(0.25, 1.0, r / max(wD, 1e-3)));
+    cDia = mix(cDia, float3(1.0, 0.75, 0.45), rich);
+    cCore = mix(cCore, float3(0.25, 1.0, 0.45), copper);
+    return cCore * core * 16.0 + cDia * dia * dstr * 48.0;
+}
+
+fragment float4 plumeCoreFragment(PlumeVOut in [[stage_in]],
+                                  constant FrameUniforms& f [[buffer(1)]],
+                                  constant PlumeUniforms& u [[buffer(2)]],
+                                  depth2d<float> depth [[texture(0)]]) {
+    float3 rd = normalize(in.worldPos);
+    float t0, t1;
+    if (!rayBox(float3(0.0), rd, u.boundsMin.xyz, u.boundsMax.xyz, t0, t1)) return float4(0.0);
+    t0 = max(t0, 0.0);
+    t1 = min(t1, sceneDistanceFull(depth, in.position, f));
+    float3 axis = u.axis.xyz;
+    float3 ex = u.exitPos.xyz;
+    float Rc = u.boundsMin.w;
+    float zEnd = u.boundsMax.w;
+    // clip the ray to the core cylinder (radius Rc around the axis) …
+    float3 oc = -ex;
+    float3 dperp = oc - axis * dot(oc, axis);
+    float3 rperp = rd - axis * dot(rd, axis);
+    float qa = dot(rperp, rperp);
+    if (qa > 1e-6) {
+        float qb = 2.0 * dot(dperp, rperp);
+        float qc = dot(dperp, dperp) - Rc * Rc;
+        float disc = qb * qb - 4.0 * qa * qc;
+        if (disc <= 0.0) return float4(0.0);
+        float sq = sqrt(disc);
+        t0 = max(t0, (-qb - sq) / (2.0 * qa));
+        t1 = min(t1, (-qb + sq) / (2.0 * qa));
+    }
+    // … and to the slab 0 ≤ z ≤ zEnd along it
+    float da = dot(rd, axis), z0 = -dot(ex, axis);       // z(t) = z0 + t·da
+    if (abs(da) > 1e-5) {
+        float ta = (0.0 - z0) / da, tb = (zEnd - z0) / da;
+        t0 = max(t0, min(ta, tb));
+        t1 = min(t1, max(ta, tb));
+    }
+    if (t1 <= t0) return float4(0.0);
+
+    float s = max(u.shape.y, 0.3);
+    float Rj = u.shape.x;
+    float dstr = u.shape.z;
+    float bright = u.look.y;
+    float air = 1.0 - u.look.x;
+    float copper = clamp(u.look.w, 0.0, 1.0);
+    float rich = u.ground3.w;
+    float time = u.anim.x;
+    int steps = max(int(u.anim.z), 6);
+    // fixed mid-point steps (no per-frame jitter: there is no temporal pass here to average it out)
+    float dt = (t1 - t0) / float(steps);
+    float3 acc = float3(0.0);
+    for (int i = 0; i < steps; i++) {
+        float t = t0 + (float(i) + 0.5) * dt;
+        float3 q = rd * t - ex;
+        float z = dot(q, axis);
+        float r = length(q - axis * z);
+        acc += shockCoreEmission(z, r, s, Rj, dstr, rich, copper, time);
+    }
+    // zEnd sits on a cell boundary (between diamonds) unless the pad cuts the train short
+    return float4(acc * dt * bright * air, 0.0);
 }

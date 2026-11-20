@@ -263,10 +263,10 @@ kernel void bloomUpsample(texture2d<float> low [[texture(0)]],
     dst.write(float4(base.sample(s, uv).rgb + c, 1.0), gid);
 }
 
-// ---------------- composite: exposure, bloom, heat haze, ACES, grain ----------------
+// ---------------- composite: exposure, bloom, heat haze, ACES (saturation-preserving for emission), grain ----------------
 struct CompositeParams {
     float4 p;   // x exposure, y bloom strength, z time, w haze strength
-    float4 q;   // x bloom levels, y vignette, z fxaa on, w unused
+    float4 q;   // x bloom levels, y vignette, z fxaa on, w saturation keep for saturated emission (0 = plain ACES)
 };
 
 inline float3 acesFitted(float3 v) {
@@ -277,6 +277,23 @@ inline float3 acesFitted(float3 v) {
     float3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
     v = a / b;
     return clamp(outM * v, 0.0, 1.0);
+}
+// ACES (fitted) desaturates bright, saturated emission toward white/cream: a magenta sheath at a few × the
+// exposure comes out pale peach. For strongly saturated pixels blend toward a hue-preserving curve (the same
+// shoulder applied to the max channel, ratios kept), so the blue core and magenta sheath keep their colour while
+// near-white diamonds and everything with ordinary saturation (sky, ground, steel) still get plain ACES.
+inline float acesCurve(float x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+inline float3 tonemapSaturated(float3 v, float keep) {
+    float3 a = acesFitted(v);
+    float m = max(v.r, max(v.g, v.b));
+    if (keep <= 0.0 || m <= 1e-5) return a;
+    float n = min(v.r, min(v.g, v.b));
+    float sat = (m - n) / m;
+    float3 h = v * (acesCurve(m) / m);
+    // let the very brightest saturated emission still roll gently toward white (bloom core), not clip to pure hue
+    h = mix(h, float3(acesCurve(m)), smoothstep(6.0, 40.0, m) * 0.5);
+    float w = keep * smoothstep(0.45, 0.85, sat);
+    return mix(a, h, w);
 }
 inline float3 linearToSRGB(float3 c) {
     float3 lo = c * 12.92;
@@ -303,7 +320,7 @@ fragment float4 compositeFragment(FSQOut in [[stage_in]],
     col += bloom.sample(s, uv).rgb * (c.p.y / max(c.q.x, 1.0));
     float2 vc = in.uv - 0.5;
     col *= 1.0 - c.q.y * dot(vc, vc) * 1.4;
-    col = acesFitted(col * 0.9);
+    col = tonemapSaturated(col * 0.9, c.q.w);
     float3 srgb = linearToSRGB(col);
     float grain = (hash21(in.position.xy + fract(c.p.z) * 517.0) - 0.5) / 255.0;
     srgb += grain;

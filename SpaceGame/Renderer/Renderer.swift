@@ -27,6 +27,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var shadowPipeline: MTLRenderPipelineState!
     private var aoApplyPipeline: MTLRenderPipelineState!
     private var plumePipeline: MTLRenderPipelineState!
+    private var plumeCorePipeline: MTLRenderPipelineState?   // full-res shock core + Mach diamonds (additive)
     private var particlePipeline: MTLRenderPipelineState!
     private var compositePipeline: MTLRenderPipelineState!
     private var compositeDrawablePipeline: MTLRenderPipelineState!
@@ -305,6 +306,14 @@ final class Renderer: NSObject, MTKViewDelegate {
             h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
             h.sourceAlphaBlendFactor = .zero; h.destinationAlphaBlendFactor = .one
         }
+        // full-res supersonic core + Mach diamonds: pure emission, additive onto the HDR image
+        plumeCorePipeline = makeRender("plumeVertex", "plumeCoreFragment", colors: [Renderer.hdrFormat], depth: .invalid) { d in
+            let c = d.colorAttachments[0]!
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        }
         particlePipeline = makeRender("particleVertex", "particleFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
             let c = d.colorAttachments[0]!
             c.isBlendingEnabled = true
@@ -551,13 +560,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         let pl = fs.plume
         let bright = Float(pl.brightness)
         let rich = Float(engine.sim?.richness ?? 0)
-        // warm light spill: pink-white column with amber afterburning (violet only in thin air)
-        var c0 = simd_mix(Vec3(0.70, 0.62, 1.0), Vec3(1.0, 0.70, 0.48), Vec3(repeating: Float(pl.afterburn) * 0.85))
+        // light spill from the emissive column: blue-violet core + magenta/pink sheath (no cream)
+        var c0 = simd_mix(Vec3(0.62, 0.58, 1.0), Vec3(1.0, 0.55, 0.80), Vec3(repeating: Float(pl.afterburn) * 0.85))
         c0 = simd_mix(c0, Vec3(1.0, 0.45, 0.15), Vec3(repeating: rich))
         fu.plumeLight0 = Vec4(fs.plumeExit + fs.plumeAxis * 1.5, 150 * bright + Float(pl.flash) * 1800)
         fu.plumeLight0Color = Vec4(c0, 1)
         fu.plumeLight1 = Vec4(fs.impingement + Vec3(0, 0.8, 0), 260 * bright * Float(pl.groundFactor))
-        fu.plumeLight1Color = Vec4(1.0, 0.58, 0.32, 1)
+        fu.plumeLight1Color = Vec4(1.0, 0.60, 0.62, 1)
         fu.sky = Vec4(altKm, fs.vacuum ? 1 : 0, Float(fs.time.truncatingRemainder(dividingBy: 1000)), 1.0)
         fu.screen = Vec4(Float(hdr.width), Float(hdr.height), 1 / Float(hdr.width), 1 / Float(hdr.height))
         let reVis = Float(RaptorMesh.exitRadius)
@@ -837,9 +846,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             let zImp = pl.groundFactor > 0.02 ? Float(pl.impingementDistance) : L
             let mid = fs.plumeExit + fs.plumeAxis * (0.35 * min(L, zImp + 1))
             let dist = pl.active > 0.01 ? max(simd_length(mid), 2) : max(simd_length(fs.plumeExit), 5)
-            // the plume flickers: keep 30 % of the new frame, clipped to its neighbourhood (no smear)
+            // the sheath flickers: keep 40 % of the new frame (the shock core is not in this layer), clipped to its neighbourhood (no smear)
             var tpar = TemporalParams(prevViewProj: pvp, camDelta: Vec4(camDelta, dist),
-                                      p: Vec4(0.30, transHistoryValid ? 1 : 0, 0, 0))
+                                      p: Vec4(0.40, transHistoryValid ? 1 : 0, 0, 0))
             if resolveTemporal(cb, fu: &fu, params: &tpar, current: trans, history: transHist[hiPrev], out: transHist[hi], pso: tpso) {
                 transOut = transHist[hi]
                 transHistoryValid = true
@@ -873,6 +882,21 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentTexture(depth, index: 1)
                 enc.setFragmentBytes(&ups, length: MemoryLayout<UpsampleParams>.stride, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            }
+            // crisp shock core + Mach-diamond train at FULL resolution (skips the half-res march, upsample and
+            // temporal resolve); additive, so it can go after the translucent layer
+            if pl.active > 0.01, pl.vacuumness < 0.98, let pso = plumeCorePipeline {
+                var core = plumeUniforms(fs, mode: 2, steps: q.coreSteps, rjVis: rjVis, rich: rich)
+                if core.boundsMax.w > 0.2 {
+                    enc.setRenderPipelineState(pso)
+                    enc.setCullMode(.front)
+                    enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                    enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                    enc.setVertexBytes(&core, length: MemoryLayout<PlumeUniforms>.stride, index: 2)
+                    enc.setFragmentBytes(&core, length: MemoryLayout<PlumeUniforms>.stride, index: 2)
+                    enc.setFragmentTexture(depth, index: 0)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36)
+                }
             }
             enc.endEncoding()
         }
@@ -919,7 +943,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         // ---------- composite (→ LDR → FXAA, or straight to the drawable when FXAA is off) ----------
         var cpar = CompositeParams(p: Vec4(exposure, 0.9, Float(fs.time.truncatingRemainder(dividingBy: 1000)), 1.0),
-                                   q: Vec4(Float(max(bloomDown.count, 1)) * 0.5, 0.35, q.fxaa ? 1 : 0, 0))
+                                   q: Vec4(Float(max(bloomDown.count, 1)) * 0.5, 0.35, q.fxaa ? 1 : 0, 0.75))
         let useFXAA = q.fxaa || isSimulator
         if useFXAA {
             let cp = MTLRenderPassDescriptor()
@@ -1054,7 +1078,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         u.axis = Vec4(fs.plumeAxis, L)
         u.axisFar = Vec4(fs.plumeAxisFar, zImp)
         let reScale = re / max(fs.exitRadius, 0.01)
-        u.shape = Vec4(rjVis, Float(pl.shockSpacing) * reScale, Float(pl.diamondStrength), spreadTan)
+        // visual shock-cell spacing: sea-level methalox shows diamonds ~1–1.5 exit diameters apart; allow
+        // them to stretch out as the jet becomes under-expanded with altitude
+        let vacF = Float(pl.vacuumness)
+        let sVis = clampf(Float(pl.shockSpacing) * reScale, 2 * re * 1.0, 2 * re * (1.5 + 4.5 * vacF))
+        u.shape = Vec4(rjVis, sVis, Float(pl.diamondStrength), spreadTan)
         u.look = Vec4(Float(pl.vacuumness), Float(pl.brightness), Float(pl.afterburn), Float(engine.sim?.engineRich ?? 0))
         u.anim = Vec4(Float(fs.time.truncatingRemainder(dividingBy: 1000)), Float(pl.flash), Float(steps), Float(mode))
         u.ground = Vec4(fs.impingement, gf)
@@ -1064,7 +1092,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         u.ground2 = Vec4(Float(pl.wallJetRadius), Float(pl.wallJetSpeed) * 0.16, fs.shockRingAge, hl)
         u.ground3 = Vec4(hn.x, hn.y, Float(fs.cameraWorld.y), rich)
         let camY = Float(fs.cameraWorld.y)
-        if mode == 0 {
+        if mode == 2 {
+            // shock core capsule: first 6 cells (ends between two diamonds), cut short by the pad
+            let rc = max(re, rjVis) * 1.05
+            let len = max(min(6 * sVis, zImp - 0.3), 0)
+            let a = fs.plumeExit
+            let b = fs.plumeExit + fs.plumeAxis * len
+            u.boundsMin = Vec4(simd_min(a, b) - Vec3(repeating: rc), rc)
+            u.boundsMax = Vec4(simd_max(a, b) + Vec3(repeating: rc), len)
+        } else if mode == 0 {
             let reach = min(L, zImp + 1)
             var rmax = max(re, rjVis) * 4.0 + 0.2 * reach
             rmax = max(rmax, (re + reach * spreadTan) * Float(pl.vacuumness))
