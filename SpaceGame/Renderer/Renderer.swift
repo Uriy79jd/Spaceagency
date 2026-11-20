@@ -21,6 +21,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var pbrPipelines: [Int: MTLRenderPipelineState] = [:]
     private var skyPipelines: [Int: MTLRenderPipelineState] = [:]
     private var grassPipelines: [Int: MTLRenderPipelineState] = [:]
+    private var treePipelines: [Int: MTLRenderPipelineState] = [:]
+    private var treeImpostorPipelines: [Int: MTLRenderPipelineState] = [:]
+    private var treeMesh: GPUMesh?
     private var shadowPipeline: MTLRenderPipelineState!
     private var aoApplyPipeline: MTLRenderPipelineState!
     private var plumePipeline: MTLRenderPipelineState!
@@ -247,6 +250,22 @@ final class Renderer: NSObject, MTKViewDelegate {
         return p
     }
 
+    private func treePipeline(samples: Int) -> MTLRenderPipelineState? {
+        if let p = treePipelines[samples] { return p }
+        let p = makeRender("treeVertex", "treeFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true)
+        treePipelines[samples] = p
+        return p
+    }
+
+    private func treeImpostorPipeline(samples: Int) -> MTLRenderPipelineState? {
+        if let p = treeImpostorPipelines[samples] { return p }
+        let p = makeRender("treeImpostorVertex", "treeImpostorFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+            d.isAlphaToCoverageEnabled = samples > 1          // soft silhouette edge with MSAA, no sorting needed
+        }
+        treeImpostorPipelines[samples] = p
+        return p
+    }
+
     private func skyPipeline(samples: Int) -> MTLRenderPipelineState? {
         if let p = skyPipelines[samples] { return p }
         let p = makeRender("skyVertex", "skyFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
@@ -347,6 +366,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
         }
         unitCylinder = GPUMesh(device: device, data: MeshBuilder.cylinder(radius: 1, height: 1, segments: 20), material: .polishedSteel)
+        treeMesh = GPUMesh(device: device, data: TreeMesh.build(), material: .darkSteel, castsShadow: false)
     }
 
     // MARK: targets
@@ -646,6 +666,33 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentTexture(shadowMap, index: 0)
                 enc.setFragmentTexture(envSpec, index: 1)          // image-based irradiance, as on the ground
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 7, instanceCount: n * n)
+                enc.setCullMode(.back)
+            }
+            // South-Texas scrub trees: near instanced meshes + far impostors around the camera (skipped high up)
+            if outdoor && fs.cameraWorld.y < 2500, let tm = treeMesh, let tp = treePipeline(samples: msaa),
+               let ip = treeImpostorPipeline(samples: msaa) {
+                let cell: Float = 16
+                let camXZ = SIMD2<Float>(Float(fs.cameraWorld.x), Float(fs.cameraWorld.z))
+                let c = (camXZ / cell).rounded(.toNearestOrAwayFromZero) * cell
+                let nearHalf = Float(q.treeNear) * cell * 0.5
+                let farHalf = Float(q.treeFar) * cell * 0.5
+                let tmisc = Vec4(Float(fs.time.truncatingRemainder(dividingBy: 1000)), fs.wind.x, fs.wind.z, q.treeDensity)
+                let tlod = Vec4(nearHalf * 0.55, nearHalf * 0.85, farHalf * 0.95, 0)
+                var near = TreeParams(grid: Vec4(c.x, c.y, cell, Float(q.treeNear)), misc: tmisc, lod: tlod)
+                var far = TreeParams(grid: Vec4(c.x, c.y, cell, Float(q.treeFar)), misc: tmisc, lod: tlod)
+                enc.setCullMode(.none)
+                enc.setRenderPipelineState(tp)
+                enc.setVertexBuffer(tm.vertexBuffer, offset: 0, index: 0)
+                enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                enc.setVertexBytes(&near, length: MemoryLayout<TreeParams>.stride, index: 2)
+                enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                enc.setFragmentTexture(shadowMap, index: 0)
+                enc.setFragmentTexture(envSpec, index: 1)
+                enc.drawIndexedPrimitives(type: .triangle, indexCount: tm.indexCount, indexType: .uint32, indexBuffer: tm.indexBuffer,
+                                          indexBufferOffset: 0, instanceCount: q.treeNear * q.treeNear)
+                enc.setRenderPipelineState(ip)
+                enc.setVertexBytes(&far, length: MemoryLayout<TreeParams>.stride, index: 2)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: q.treeFar * q.treeFar)
                 enc.setCullMode(.back)
             }
             if let sky = skyPipeline(samples: msaa) {

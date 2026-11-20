@@ -75,6 +75,13 @@ struct CloudParams {
     var q = Vec4.zero
 }
 
+/// Mirrors TreeParams in Shaders/Trees.metal.
+struct TreeParams {
+    var grid = Vec4.zero
+    var misc = Vec4.zero
+    var lod = Vec4.zero
+}
+
 /// Mirrors GrassParams in Shaders/Grass.metal.
 struct GrassParams {
     var grid = Vec4.zero
@@ -99,6 +106,9 @@ struct QualityLevel {
     var cloudLightSteps: Int = 2
     var grassCells: Int = 220          // blades per side of the camera-centred grass patch
     var grassCell: Float = 0.32        // m between blades
+    var treeNear: Int = 28             // near-mesh tree grid cells per side (16 m cells)
+    var treeFar: Int = 100             // impostor grid cells per side
+    var treeDensity: Float = 0.8       // fraction of eligible (clumped) cells that hold a tree
 
     /// GPU budget per frame is ~12 ms on a recent iPhone. The plume / particles are drawn at half of the
     /// render resolution; Low must hold 60 fps while firing on its own.
@@ -107,11 +117,14 @@ struct QualityLevel {
     /// Build 180 rendered at 0.60–0.75 of a 2× drawable (1.2–1.5 px/pt) with no MSAA on Low.
     static let levels: [QualityLevel] = [
         QualityLevel(name: "Low", renderScale: 1.30, msaa: 2, shadowSize: 1024, shadowTaps: 0, ssao: false, bloomLevels: 4,
-                     plumeSteps: 18, groundSteps: 12, particleCap: 1024, particleRate: 0.5, fxaa: false, cloudSteps: 14, cloudLightSteps: 1, grassCells: 150, grassCell: 0.45),
+                     plumeSteps: 18, groundSteps: 12, particleCap: 1024, particleRate: 0.5, fxaa: false, cloudSteps: 14, cloudLightSteps: 1, grassCells: 150, grassCell: 0.45,
+                     treeNear: 18, treeFar: 70, treeDensity: 0.6),
         QualityLevel(name: "Medium", renderScale: 1.50, msaa: 2, shadowSize: 1536, shadowTaps: 1, ssao: false, bloomLevels: 5,
-                     plumeSteps: 24, groundSteps: 14, particleCap: 1536, particleRate: 0.75, fxaa: false, cloudSteps: 20, cloudLightSteps: 2, grassCells: 220, grassCell: 0.32),
+                     plumeSteps: 24, groundSteps: 14, particleCap: 1536, particleRate: 0.75, fxaa: false, cloudSteps: 20, cloudLightSteps: 2, grassCells: 220, grassCell: 0.32,
+                     treeNear: 26, treeFar: 100, treeDensity: 0.8),
         QualityLevel(name: "High", renderScale: 1.75, msaa: 2, shadowSize: 2048, shadowTaps: 1, ssao: true, bloomLevels: 5,
-                     plumeSteps: 30, groundSteps: 18, particleCap: 2048, particleRate: 1.0, fxaa: false, cloudSteps: 28, cloudLightSteps: 3, grassCells: 290, grassCell: 0.26),
+                     plumeSteps: 30, groundSteps: 18, particleCap: 2048, particleRate: 1.0, fxaa: false, cloudSteps: 28, cloudLightSteps: 3, grassCells: 290, grassCell: 0.26,
+                     treeNear: 34, treeFar: 130, treeDensity: 1.0),
     ]
     static let maxParticles = 2048
 }
