@@ -76,6 +76,7 @@ struct TV1Telemetry: Equatable {
     var timelineProgress: Double = 0
     var autopilot = true
     var missionTime: Double = -1
+    var countdown: Double? = nil        // autopilot countdown clock (s relative to T-0), nil without one
     var mach: Double = 0
     var dynPressureKPa: Double = 0
 }

@@ -19,6 +19,7 @@ enum TestScenario: String, CaseIterable {
 
 enum TV1Phase: String {
     case idle = "READY"
+    case countdown = "COUNTDOWN"
     case startup = "ENGINE START"
     case ascent = "ASCENT"
     case hover = "HOVER"
@@ -77,9 +78,17 @@ final class TV1Flight {
     private var hoverTimer = 0.0
     private var attitudeTarget = DVec3(0, 1, 0)
     private var ballisticHop = false
+    /// Autopilot countdown clock, seconds relative to T-0 (−10 … 0 …); nil when launched without a countdown.
+    private(set) var countdownClock: Double? = nil
+    static let countdownLength = 10.0
+    /// Engine start command lead so mainstage + the clamped health check complete right at T-0:
+    /// chill-down + spin start 0.9 + preburners 0.6 + main ignition 0.25 + ramp 1.45 + health check 0.6.
+    var engineStartLead: Double { engine.chillDuration + 0.9 + 0.6 + 0.25 + 1.45 + 0.6 }
+    /// Countdown clock time of main-chamber ignition (for the HUD timeline).
+    var ignitionLead: Double { 1.45 + 0.6 + 0.25 }
     let substeps = 2                             // 2 × 1/120 s → 240 Hz rigid body
 
-    static let timelineEvents = ["LIFTOFF", "MECO", "APOGEE", "COAST", "LANDING BURN", "TOUCHDOWN", "SAFING"]
+    static let timelineEvents = ["STARTUP", "IGNITION", "LIFTOFF", "MECO", "APOGEE", "LANDING BURN", "TOUCHDOWN", "SAFING"]
 
     init(engine: RaptorSim, surfaces: ImpingementSystem, pad: DVec3, landingZone: DVec3, profile: FlightProfile, scenario: TestScenario) {
         self.engine = engine
@@ -145,24 +154,50 @@ final class TV1Flight {
     private func event(_ e: String) { if !events.contains(e) { events.append(e) } }
     private func enter(_ p: TV1Phase) { phase = p; phaseTime = 0 }
 
+    /// 0…(events − 1) along the HUD timeline; −0.5 before STARTUP (nothing lit). Fractional between STARTUP,
+    /// IGNITION and LIFTOFF while the countdown runs so the arc fills in step with the clock.
     var timelineProgress: Double {
         let ev = TV1Flight.timelineEvents
         var last = -1
         for (i, e) in ev.enumerated() where events.contains(e) { last = i }
-        return Double(max(last, 0)) + (last < 0 ? 0 : 0.0)
+        if last < 0 { return -0.5 }
+        if let c = countdownClock, missionTime < 0 {
+            if last == 0 {
+                let span = max(engineStartLead - ignitionLead, 0.1)
+                return clampd((c + engineStartLead) / span, 0, 0.95)
+            }
+            if last == 1 { return 1 + clampd((c + ignitionLead) / ignitionLead, 0, 0.95) }
+        }
+        return Double(last)
     }
 
     // MARK: commands
 
+    /// Immediate autopilot start (no countdown; the clamps open as soon as the health check passes).
     func begin() {
         guard phase == .idle else { return }
         engine.requestStart()
         vehicle.holdDown = true
+        event("STARTUP")
         enter(.startup)
+    }
+
+    /// START AUTOPILOT: T-10 countdown. The autopilot takes control and closes the tank vents at T-10, commands
+    /// engine start at T-`engineStartLead` (chill-down → spin start → preburners → ignition → ramp), runs the
+    /// clamped health check and opens the clamps at T-0. ABORT before engine start recycles to READY.
+    func startCountdown() {
+        guard phase == .idle else { return }
+        autopilot = true
+        countdownClock = -TV1Flight.countdownLength
+        vehicle.holdDown = true
+        vehicle.tanks.setVents(false)
+        enter(.countdown)
     }
 
     /// Manual engine start / relight.
     func manualStart() {
+        if phase == .countdown { return }
+        event("STARTUP")
         if everLit { engine.requestRelight() } else { engine.requestStart() }
         if phase == .idle { enter(.startup) }
     }
@@ -170,7 +205,15 @@ final class TV1Flight {
 
     /// Abort: on the pad shut down; in flight go straight to the landing logic with what is left.
     func abort() {
-        if missionTime < 0 { engine.requestShutdown(); enter(.aborted); return }
+        if phase == .countdown {
+            // engine not started yet: hold and recycle to READY (START AUTOPILOT is available again)
+            warn(String(format: "HOLD · COUNTDOWN ABORTED AT T-%02.0f", max(0, -(countdownClock ?? 0)).rounded(.up)))
+            countdownClock = nil
+            events.removeAll()
+            enter(.idle)
+            return
+        }
+        if missionTime < 0 { engine.requestShutdown(); countdownClock = nil; enter(.aborted); return }
         warn("ABORT COMMANDED")
         if engine.phase.isRunning { enter(.landingBurn) } else { enter(.descent) }
     }
@@ -208,6 +251,8 @@ final class TV1Flight {
     func step(dt: Double) {
         phaseTime += dt
         if missionTime >= 0 { missionTime += dt }
+        // the countdown clock holds at T-0 while the clamps are still closed (e.g. a no-light recycle)
+        if let c = countdownClock { countdownClock = (vehicle.holdDown && c >= 0 && phase != .aborted) ? 0 : c + dt }
         let v = vehicle
         let alt = max(v.position.y, 0)
         let amb = Atmosphere.sample(altitude: alt)
@@ -216,7 +261,7 @@ final class TV1Flight {
         engine.freestreamVelocity = windW - v.velocity
         engine.impingement = surfaces.cast(origin: exitWorld, direction: exhaustAxisWorld)
         maxAltitude = max(maxAltitude, alt)
-        if engine.combustion > 0.5 { everLit = true }
+        if engine.combustion > 0.5 { everLit = true; event("IGNITION") }
 
         if autopilot { runAutopilot(dt: dt) } else { runManual(dt: dt) }
         applyScenario(dt: dt)
@@ -321,6 +366,13 @@ final class TV1Flight {
         switch phase {
         case .idle, .done, .aborted, .lost:
             break
+        case .countdown:
+            engine.throttleCmd = 0.9
+            if let c = countdownClock, c >= -engineStartLead {
+                engine.requestStart()
+                event("STARTUP")
+                enter(.startup)
+            }
         case .startup:
             engine.throttleCmd = 0.9
             if (engine.phase == .ramp || engine.phase == .mainstage) && pcFrac > 1.12 * max(engine.throttleActualValue, 0.4) && missionTime < 0 {
@@ -341,7 +393,9 @@ final class TV1Flight {
             } else if engine.phase == .mainstage {
                 // healthy-engine check on the clamps, then release
                 hoverTimer = max(hoverTimer, 0) + dt
-                if abs(pcFrac - engine.throttleActualValue) < 0.08 && hoverTimer > 0.6 {
+                // with a countdown the clamps hold until T-0 even when the engine is healthy earlier
+                let atT0 = (countdownClock ?? 0) >= -0.02
+                if abs(pcFrac - engine.throttleActualValue) < 0.08 && hoverTimer > 0.6 && atT0 {
                     vehicle.holdDown = false
                     hoverTimer = 0
                     enter(profile == .tenK ? .ascent : .hover)

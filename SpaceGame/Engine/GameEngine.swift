@@ -151,6 +151,7 @@ final class GameEngine {
     /// Cycle STAND → TV-1 PAD → HANGAR (only while nothing is firing / flying).
     func cycleSite() {
         if let s = sim, s.phase != .safed && s.phase != .purge { return }
+        if let f = flight, f.phase == .countdown { return }
         if let f = flight, f.missionTime >= 0 && f.phase != .done && f.phase != .lost && f.phase != .aborted { return }
         if tv1Mode { setScene(outdoor: false) }
         else if outdoor { enterPad() }
@@ -202,16 +203,20 @@ final class GameEngine {
         ui.starting = false
     }
 
+    /// LAUNCH button: START AUTOPILOT runs the T-10 countdown; with the autopilot off it is a manual ignition.
     func tv1Launch() {
         guard let f = flight else { return }
-        if f.autopilot { f.begin() } else { f.manualStart() }
+        if f.autopilot { f.startCountdown() } else { f.manualStart() }
     }
     func tv1Abort() { flight?.abort() }
     func tv1EngineStart() { flight?.manualStart() }
     func tv1EngineStop() { flight?.manualShutdown() }
     func tv1SetAutopilot(_ on: Bool) {
         guard let f = flight else { return }
-        if on { f.resumeAutopilot() } else { f.autopilot = false }
+        if on { f.resumeAutopilot() } else {
+            if f.phase == .countdown { f.abort() }          // turning the autopilot off holds the count
+            f.autopilot = false
+        }
     }
 
     func resetCamera() {
@@ -782,8 +787,13 @@ final class GameEngine {
         t.throttleActual = s.throttleActualValue
         t.shockSpacing = s.plume.shockSpacing
         // webcast clock + timeline
-        if tv1Mode, let fl = flight, fl.missionTime >= 0 {
+        if tv1Mode, let fl = flight, let c = fl.countdownClock, fl.phase != .aborted {
+            // autopilot countdown: T- to the clamp release, then T+ on the same clock
+            t.clockText = c < 0 ? "T- " + GameEngine.clock((-c).rounded(.up)) : "T+ " + GameEngine.clock(c)
+        } else if tv1Mode, let fl = flight, fl.missionTime >= 0 {
             t.clockText = "T+ " + GameEngine.clock(fl.missionTime)
+        } else if tv1Mode, let fl = flight, fl.phase == .idle {
+            t.clockText = "T- " + GameEngine.clock(TV1Flight.countdownLength)
         } else if let cd = s.countdownToIgnition {
             t.clockText = "T- " + GameEngine.clock(cd)
         } else if s.timeSinceIgnition >= 0 {
@@ -877,6 +887,7 @@ final class GameEngine {
         t.timelineProgress = fl.timelineProgress
         t.autopilot = fl.autopilot
         t.missionTime = fl.missionTime
+        t.countdown = fl.countdownClock
         t.mach = v.mach
         t.dynPressureKPa = v.dynamicPressure / 1000
         if t != ui.tv1 { ui.tv1 = t }

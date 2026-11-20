@@ -126,11 +126,23 @@ struct TV1Panel: View {
                     Spacer()
                     TinyLabel(text: "Test vehicle 1")
                 }
+                if ui.tv1Autopilot {
+                    // START AUTOPILOT → T-10 countdown (clock + timeline on the HUD), engine start at the right
+                    // time, clamps open at T-0. ABORT below holds the count.
+                    Button(action: { engine.tv1Launch() }) {
+                        Text(launchTitle(t))
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(HUDButtonStyle(prominent: true))
+                    .disabled(t.phase != "READY")
+                    .opacity(t.phase != "READY" && t.phase != "COUNTDOWN" ? 0.4 : 1)
+                }
                 HStack(spacing: 6) {
-                    Button(ui.tv1Autopilot ? "LAUNCH" : "IGNITE") { engine.tv1Launch() }
-                        .buttonStyle(HUDButtonStyle(prominent: true))
-                        .disabled(t.phase != "READY" && ui.tv1Autopilot)
-                        .opacity(t.phase != "READY" && ui.tv1Autopilot ? 0.4 : 1)
+                    if !ui.tv1Autopilot {
+                        Button("IGNITE") { engine.tv1Launch() }
+                            .buttonStyle(HUDButtonStyle(prominent: true))
+                    }
                     Button("ABORT") { engine.tv1Abort() }
                         .buttonStyle(HUDButtonStyle(destructive: true))
                     Button("RESET") { engine.resetFlight() }
@@ -185,6 +197,12 @@ struct TV1Panel: View {
             }
         }
         .frame(width: UIMetrics.panelWidth)
+    }
+
+    private func launchTitle(_ t: TV1Telemetry) -> String {
+        if t.phase == "COUNTDOWN", let c = t.countdown { return String(format: "COUNTDOWN  T-%02.0f", (-c).rounded(.up)) }
+        if t.phase == "ENGINE START" { return "ENGINE START" }
+        return "START AUTOPILOT"
     }
 
     private func chip(_ k: String, _ v: String) -> some View {
