@@ -231,23 +231,31 @@ final class GameEngine {
                                        : [.plane(point: DVec3(0, 0, 0), normal: DVec3(0, 1, 0))]
     }
 
+    /// Orbit pivot on the stand / in the hangar: the middle of the placed engine (the selectable object).
+    private var standPivot: DVec3? { engineEntity.map { $0.position + DVec3(0, -1.5, 0) } }
+    /// Default lens shift around the pivot so the engine and its plume down to the deflector are framed.
+    private var standScreenOffset: SIMD2<Double> { SIMD2(0, outdoor ? -11.5 : -1.8) }
+
     func frameCamera() {
-        camera.panOffset = .zero
+        camera.stopFollowing()
         if tv1Mode, let f = flight {
             camera.maxDistance = 3000
-            camera.follow(f.vehicle.comWorld + DVec3(0, 2, 0))
-            camera.target = f.vehicle.comWorld + DVec3(0, 2, 0)
             camera.yaw = 0.55; camera.pitch = 0.10; camera.distance = 48
+            camera.screenOffset = SIMD2(0, 2)
+            camera.follow(f.vehicle.comWorld)           // orbit pivot = vehicle CoM
             return
         }
         camera.maxDistance = 120
-        camera.stopFollowing()
-        camera.panCenter = outdoor ? DVec3(0, 30, 0) : DVec3(0, 30, 0)
+        camera.panCenter = DVec3(0, 30, 0)
         if outdoor {
             // real-scale tripod: engine 38 m up, frame the engine and the plume down to the deflector
             camera.target = DVec3(0, 25, 0); camera.yaw = 0.42; camera.pitch = 0.07; camera.distance = 52
         } else {
             camera.target = DVec3(0, 5.0, 0); camera.yaw = 0.5; camera.pitch = 0.05; camera.distance = 15
+        }
+        if let p = standPivot {
+            camera.screenOffset = standScreenOffset
+            camera.follow(p)                            // orbit pivot = the engine
         }
     }
 
@@ -737,7 +745,7 @@ final class GameEngine {
                 // vehicle's CoM + the player's pan offset, so orbit / pinch-zoom / pan stay free while it tracks.
                 // (Build 180 lerped the target and the stand-centred pan clamp of ±60 m around the origin then
                 // yanked it back toward the test stand on any pinch/pan: the pad is at x = −400.)
-                camera.follow(v.comWorld + DVec3(0, 2, 0))
+                camera.follow(v.comWorld)
                 // keep the whole vehicle in frame when it is far up / fast (zoom eases out, never in)
                 let speed = simd_length(v.velocity)
                 let want = 48 + min(speed * 0.08, 40)
@@ -745,7 +753,13 @@ final class GameEngine {
             }
             return
         }
-        camera.stopFollowing()
+        // stand / hangar: swipes orbit around the placed engine; without one, the free site camera
+        if let p = standPivot {
+            if camera.followAnchor == nil { camera.screenOffset = standScreenOffset }
+            camera.follow(p)
+        } else {
+            camera.stopFollowing()
+        }
         if mode > 0 && mode <= StandCameras.mounts.count, engineEntity != nil {
             let m = StandCameras.mounts[mode - 1]
             camera.override = CameraRigMath.pose(m, origin: mountPoint, orientation: simd_quatd(ix: 0, iy: 0, iz: 0, r: 1),

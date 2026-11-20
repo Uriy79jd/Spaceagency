@@ -28,47 +28,63 @@ final class OrbitCamera {
     func orbit(dx: Double, dy: Double) {
         yaw -= dx * 0.008
         pitch = clampd(pitch + dy * 0.006, -0.35, 1.45)
+        applyPivot()            // the view shift rotates with the camera; the pivot stays on the object
     }
 
-    /// Follow anchor (world): while set, the orbit target is `followAnchor + panOffset`, so the camera tracks a
-    /// moving vehicle and a two-finger pan only offsets the view around it (limited to `followPanRadius`).
-    /// The site-wide pan box below is only used without an anchor (stand / hangar, which sit at the origin).
+    /// Orbit pivot (world): while set, swipes orbit AROUND this point (the vehicle's CoM, the engine on the
+    /// stand) in a frame centred on it, and pinch zooms toward it. A two-finger pan is a screen-space shift of
+    /// the view (`screenOffset`, metres along the camera's right / up), so it re-frames without moving the
+    /// pivot: orbiting after a pan still circles the object. The site pan box is only used without a pivot.
     var followAnchor: DVec3? = nil
-    var panOffset = DVec3.zero
+    var screenOffset = SIMD2<Double>(0, 0)
     var followPanRadius: Double = 40
-    /// Site pan box (world) used without a follow anchor.
-    var panCenter = DVec3.zero
-    var panHalfExtent = DVec3(60, 30, 60)       // y: target stays within panCenter.y ± … (and ≥ 0.5)
+    /// Site pan box (world) used without a pivot.
+    var panCenter = DVec3(0, 30, 0)
+    var panHalfExtent = DVec3(60, 30, 60)
+
+    /// Camera right / up for the current yaw and pitch (independent of the target, so no feedback loop).
+    private var basis: (right: DVec3, up: DVec3) {
+        let cp = cos(pitch)
+        let back = DVec3(cp * sin(yaw), sin(pitch), cp * cos(yaw))       // pivot → eye
+        let fwd = -back
+        let right = simd_normalize(simd_cross(fwd, DVec3(0, 1, 0)))
+        return (right, simd_cross(right, fwd))
+    }
+
+    private func applyPivot() {
+        guard let a = followAnchor else { return }
+        let b = basis
+        target = a + b.right * screenOffset.x + b.up * screenOffset.y
+    }
 
     func pan(dx: Double, dy: Double, viewHeight: Double) {
+        let scale = distance * 2 * tan(Double(fovY) / 2) / max(viewHeight, 1)
+        if followAnchor != nil {
+            screenOffset += SIMD2(-dx, dy) * scale
+            let l = simd_length(screenOffset)
+            if l > followPanRadius { screenOffset *= followPanRadius / l }
+            applyPivot()
+            return
+        }
         let fwd = simd_normalize(target - eye)
         let right = simd_normalize(simd_cross(fwd, DVec3(0, 1, 0)))
         let up = simd_cross(right, fwd)
-        let scale = distance * 2 * tan(Double(fovY) / 2) / max(viewHeight, 1)
-        let delta = (-right * dx + up * dy) * scale
-        if let a = followAnchor {
-            panOffset += delta
-            let l = simd_length(panOffset)
-            if l > followPanRadius { panOffset *= followPanRadius / l }
-            target = a + panOffset
-            return
-        }
-        target += delta
+        target += (-right * dx + up * dy) * scale
         let lo = panCenter - panHalfExtent, hi = panCenter + panHalfExtent
         target.x = clampd(target.x, lo.x, hi.x)
         target.y = clampd(target.y, max(lo.y, 0.5), hi.y)
         target.z = clampd(target.z, lo.z, hi.z)
     }
 
-    /// Move the follow anchor (called every frame by the camera rig); the user's pan offset rides along.
+    /// Set / move the orbit pivot (the camera rig calls this every frame for a moving vehicle).
     func follow(_ anchor: DVec3) {
         followAnchor = anchor
-        target = anchor + panOffset
+        applyPivot()
     }
 
     func stopFollowing() {
         followAnchor = nil
-        panOffset = .zero
+        screenOffset = .zero
     }
 
     func zoom(scale: Double) {
