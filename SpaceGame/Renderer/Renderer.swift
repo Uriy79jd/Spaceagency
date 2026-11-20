@@ -641,6 +641,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setVertexBytes(&gpar, length: MemoryLayout<GrassParams>.stride, index: 2)
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setFragmentTexture(shadowMap, index: 0)
+                enc.setFragmentTexture(envSpec, index: 1)          // image-based irradiance, as on the ground
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 7, instanceCount: n * n)
                 enc.setCullMode(.back)
             }
