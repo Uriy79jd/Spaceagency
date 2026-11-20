@@ -130,9 +130,9 @@ vertex ParticleVOut particleVertex(uint vid [[vertex_id]], uint iid [[instance_i
     if (kind == 0) {
         color = float4(0.92, 0.94, 0.97, 0.30 * fadeIn * (1.0 - t) * (1.0 - t));
     } else if (kind == 1) {
-        color = float4(0.50, 0.45, 0.39, 0.42 * fadeIn * (1.0 - t));
+        color = float4(0.55, 0.50, 0.45, 0.20 * fadeIn * (1.0 - t));
     } else if (kind == 2) {
-        float a = 0.26 * fadeIn * (1.0 - t) * min(1.0, (1.0 - t) * 3.0);
+        float a = 0.20 * fadeIn * (1.0 - t) * min(1.0, (1.0 - t) * 3.0);
         color = float4(0.82, 0.80, 0.78, a);
     } else if (kind == 3) {
         float heat = 1.0 - t;

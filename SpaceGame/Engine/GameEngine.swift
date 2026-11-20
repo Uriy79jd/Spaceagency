@@ -345,7 +345,7 @@ final class GameEngine {
                 let pos = imp + Vec3(d.x * rr, 0.05 + r.unit() * 0.25, d.y * rr)
                 let sp = uVis * asym * (0.5 + r.unit() * 0.6)
                 return Particle(pos: pos, vel: Vec3(d.x * sp, 0.5 + r.unit() * 2.0, d.y * sp), age: 0, life: 1.0 + r.unit() * 1.4,
-                                size0: 0.25, size1: 1.6 + r.unit() * 2.2, kind: .dust, rot: r.unit() * 6.28, seed: r.unit())
+                                size0: 0.2, size1: 0.9 + r.unit() * 1.3, kind: .dust, rot: r.unit() * 6.28, seed: r.unit())
             }
             // steam / smoke billows rolling out with the wall jet, deflected upward at the edges
             particles.emit(.cloud, rate: 32 * gf * min(thr, 1.2), dt: fdt) { r in

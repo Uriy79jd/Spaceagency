@@ -221,15 +221,15 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
 
                         // mixing column: dense billowy pink-white / lavender, warming to amber/orange at the
                         // ragged edges and further down (afterburning with ambient air)
-                        float billow = soft * (0.25 + 1.6 * turb * turb);
+                        float billow = soft * (0.45 + 1.5 * turb * turb);
                         float far = max(smoothstep(1.8 * s, 4.5 * s, z) * after, smoothstep(0.25 * L, 0.8 * L, z));
                         float3 cMix = mix(float3(0.90, 0.80, 1.0), float3(1.0, 0.72, 0.86), smoothstep(1.0 * s, 3.0 * s, z));
                         cMix = mix(cMix, float3(1.0, 0.58, 0.30), far * (0.35 + 0.5 * after));
                         cMix = mix(cMix, float3(1.0, 0.60, 0.30), smoothstep(0.45, 1.05, x) * 0.55 * (0.3 + 0.7 * after));
                         cMix = mix(cMix, float3(1.0, 0.45, 0.15), rich);
                         float colDens = billow * mixT * fade;
-                        e += cMix * colDens * 5.5 * bright;
-                        sigma += colDens * 0.45;
+                        e += cMix * colDens * 10.0 * bright;
+                        sigma += colDens * 0.6;
 
                         // vacuum: wide, faint, smooth
                         float vplume = soft * vac * exp(-z / (0.35 * L));
