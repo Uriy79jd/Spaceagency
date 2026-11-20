@@ -138,11 +138,16 @@ vertex ParticleVOut particleVertex(uint vid [[vertex_id]], uint iid [[instance_i
     } else if (kind == 3) {
         float heat = 1.0 - t;
         color = float4(14.0 * heat + 2.0, 6.0 * heat * heat + 0.6, 1.5 * heat * heat * heat + 0.1, 0.0);
+        // engine-rich: hot sparks pick up the copper-green of the eroding liner
+        color.rgb = mix(color.rgb, float3(3.0 * heat + 0.4, 12.0 * heat + 1.2, 3.5 * heat * heat + 0.3), clamp(rich, 0.0, 1.0) * 0.7);
         lit = 0.0; softEdge = 0.0;
     } else if (kind == 5) {
-        // copper burning: vivid green / white sparks
+        // copper burning: vivid green / white sparks; brighter and greener the more engine-rich the mixture
+        // (the green-spark emitter only runs while engineRich > 0.15, so this ramps from its onset)
         float heat = 1.0 - t;
-        color = float4(2.0 * heat * heat + 0.3, 16.0 * heat + 1.5, 5.0 * heat * heat + 0.4, 0.0);
+        float rk = clamp(rich, 0.0, 1.0);
+        color = float4(2.0 * heat * heat + 0.3, 16.0 * heat + 1.5, 5.0 * heat * heat + 0.4, 0.0) * (0.55 + 0.9 * rk);
+        color.rgb = mix(color.rgb, color.ggg * float3(0.85, 1.0, 0.9), (1.0 - heat) * 0.25 * (1.0 - rk));   // cooling: whiter
         lit = 0.0; softEdge = 0.0;
     } else {
         // debris: dark, glowing green-hot while the liner burns

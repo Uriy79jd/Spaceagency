@@ -37,7 +37,11 @@ struct ArcGauge: View {
                 .rotationEffect(.degrees(135))
                 .shadow(color: .white.opacity(0.6), radius: 2)
             VStack(spacing: 0) {
+                // one line, shrinks to fit the 48 pt ring ("ALTITUDE" wrapped to "ALTITUD / E" in build 180)
                 TinyLabel(text: title)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(value)
                     .font(.system(size: valueSize, weight: .light))
                     .monospacedDigit()
@@ -47,7 +51,7 @@ struct ArcGauge: View {
                     .shadow(color: .white.opacity(0.35), radius: 3)
                 TinyLabel(text: unit)
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 4)
         }
         .frame(width: UIMetrics.gauge, height: UIMetrics.gauge)
     }

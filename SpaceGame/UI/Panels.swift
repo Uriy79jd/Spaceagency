@@ -99,8 +99,9 @@ struct HUDButtonStyle: ButtonStyle {
             .font(.system(size: 9, weight: .semibold))
             .tracking(0.6)
             .lineLimit(1)
+            .minimumScaleFactor(0.65)           // never truncate to "LAU…" in a narrow row
             .foregroundColor(prominent ? .black : .white)
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 7)
             .padding(.vertical, 5)
             .background(
                 Capsule().fill(prominent ? Color.white : (destructive ? Color.red.opacity(0.55) : Color.white.opacity(0.14)))

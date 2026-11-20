@@ -115,6 +115,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let isSimulator: Bool
     private let lock = NSLock()
     private var gpuTimeLatest: Double = 0
+    private var frameMsAvg: Double = 16.7
 
     init?(view: MTKView, engine: GameEngine) {
         guard let device = view.device ?? MTLCreateSystemDefaultDevice(),
@@ -482,6 +483,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let fs = engine.frame(now: now)
         engine.updateAudio()
         let frameDt = Float(lastDrawTime > 0 ? min(max(now - lastDrawTime, 0.001), 0.05) : 1.0 / 60.0)
+        frameMsAvg += (Double(frameDt) * 1000 - frameMsAvg) * 0.1
         lastDrawTime = now
         // frame pacing: 60 fps cap while anything is happening, 30 fps when the scene is idle (less heat)
         let busy = fs.plume.active > 0.01 || fs.plume.flash > 0.01 || fs.vent > 0.01 || now - fs.lastInteraction < 3
@@ -493,7 +495,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let sem = inFlight
         cb.addCompletedHandler { [weak self] buf in
             let t = buf.gpuEndTime - buf.gpuStartTime
-            if let s = self { s.lock.lock(); s.gpuTimeLatest = t; s.lock.unlock() }
+            // keep the last valid reading: a buffer without timestamps (0) must not zero the readout
+            if t > 0, let s = self { s.lock.lock(); s.gpuTimeLatest = t; s.lock.unlock() }
             sem.signal()
         }
         guard let hdr = hdr, let depth = depth, let distort = distort, let trans = trans, let ldr = ldr, let shadowMap = shadowMap else { cb.commit(); return }
@@ -1066,7 +1069,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             lastQualityChange = CACurrentMediaTime()
             gpuTimes.removeAll()
         }
-        lock.lock(); let gms = gpuTimeLatest * 1000; lock.unlock()
+        // GPU time from the command buffer; when the driver reports none (simulator, or a frame whose handler
+        // carried no timestamps) show the measured frame interval instead of "0.0 MS"
+        lock.lock(); var gms = gpuTimeLatest * 1000; lock.unlock()
+        if gms < 0.05 { gms = frameMsAvg }
         DispatchQueue.main.async { [weak self] in
             guard let ui = self?.engine.ui else { return }
             if ui.thermalName != name { ui.thermalName = name }

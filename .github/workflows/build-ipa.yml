@@ -96,15 +96,15 @@ jobs:
             # 1) Raptor mounted in the hangar
             xcrun simctl launch "$UDID" com.camren.spacegame -demoScreenshot
             sleep 14
-            xcrun simctl io "$UDID" screenshot shots/01_hangar_raptor.png
+            xcrun simctl io "$UDID" screenshot --mask=ignored shots/01_hangar_raptor.png
             xcrun simctl terminate "$UDID" com.camren.spacegame || true
             sleep 2
             # 2) engine started at sea level
             xcrun simctl launch "$UDID" com.camren.spacegame -demoScreenshot -demoFire
             sleep 9
-            xcrun simctl io "$UDID" screenshot shots/02_firing_sea_level.png
+            xcrun simctl io "$UDID" screenshot --mask=ignored shots/02_firing_sea_level.png
             sleep 4
-            xcrun simctl io "$UDID" screenshot shots/03_firing_later.png
+            xcrun simctl io "$UDID" screenshot --mask=ignored shots/03_firing_later.png
             xcrun simctl terminate "$UDID" com.camren.spacegame || true
           }
           for i in 1 2 3; do
