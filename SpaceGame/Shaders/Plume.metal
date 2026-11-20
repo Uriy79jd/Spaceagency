@@ -105,6 +105,7 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
     float gf = u.ground.w;
     float flash = u.anim.y;
     float rich = u.ground3.w;
+    float copper = clamp(u.look.w, 0.0, 1.0);    // engine-rich copper erosion: green emission
     float air = 1.0 - vac;
     // distance LOD: a far plume covers few pixels, so it gets fewer steps
     float camDist = length(u.exitPos.xyz);
@@ -196,7 +197,7 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                         float fade = exp(-z / (0.42 * L)) * (1.0 - smoothstep(0.7 * L, L, z));
 
                         // supersonic cone: translucent blue / blue-violet
-                        float3 cCone = mix(float3(0.42, 0.45, 1.0), float3(1.0, 0.55, 0.22), rich);
+                        float3 cCone = mix(mix(float3(0.42, 0.45, 1.0), float3(1.0, 0.55, 0.22), rich), float3(0.3, 1.0, 0.5), copper);
                         float cone = core * (1.0 - mixT) * exp(-z / (1.6 * s));
                         e += cCone * cone * 4.5 * bright;
                         sigma += cone * 0.03;
@@ -238,6 +239,7 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                         float edgeW = smoothstep(0.40, 1.10, x + 0.25 * (turb - 0.5));
                         cMix = mix(cMix, float3(1.0, 0.52, 0.22), edgeW * 0.75 * (0.3 + 0.7 * after));
                         cMix = mix(cMix, float3(1.0, 0.45, 0.15), rich);
+                        cMix = mix(cMix, float3(0.35, 1.0, 0.45), copper * (0.55 + 0.45 * turb));
                         float colDens = billow * mixT * fade;
                         e += cMix * colDens * 22.0 * bright;
                         sigma += colDens * 1.5;

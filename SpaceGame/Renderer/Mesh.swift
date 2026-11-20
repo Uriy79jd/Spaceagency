@@ -24,6 +24,8 @@ enum MaterialKind: Float {
     case nozzleInterior = 9     // liner: white-hot while the chamber is lit
     case grass = 10             // instanced grass blades (own pipeline)
     case frostedSteel = 11      // brushed stainless with frost (cryogenic run tank)
+    case water = 12             // flowing trench water (animated normals, fresnel)
+    case landingPad = 13        // concrete with painted landing target
 }
 
 struct Material {

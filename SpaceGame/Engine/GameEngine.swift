@@ -46,6 +46,13 @@ struct FrameState {
     var time: Double = 0
     var thrustFraction: Float = 0
     var vent: Float = 0
+    // TV-1
+    var vehicleModel: float4x4? = nil             // camera-relative
+    var vehicleFrost: Float = 1
+    var vehicleDent: Float = 0
+    var shadowCenter: Vec3? = nil                 // world, when the shadow map should follow a vehicle
+    var vehicleKey = SIMD4<Float>(0, 0, 0, 0)     // changes whenever the vehicle moved (shadow cache key)
+    var copper: Float = 0
 }
 
 /// Game/editor core: owns the world, fixed-timestep simulation, camera, input and selection.
@@ -60,6 +67,10 @@ final class GameEngine {
     private(set) var sim: RaptorSim?
     private var nextId = 1
     private(set) var outdoor = true
+    /// TV-1 launch-pad site: the engine rides the vehicle, the flight sim drives everything.
+    private(set) var tv1Mode = false
+    private(set) var flight: TV1Flight?
+    private var followTarget: DVec3? = nil
     var mountPoint: DVec3 { DVec3(0, Double(outdoor ? TestSiteMesh.mountHeight : HangarMesh.mountHeight), 0) }
 
     // fixed timestep
@@ -117,9 +128,84 @@ final class GameEngine {
     /// Switch between the outdoor McGregor-style test stand and the indoor hangar (only while the engine is safed).
     func setScene(outdoor o: Bool) {
         if let s = sim, s.phase != .safed { return }
+        if tv1Mode { leavePad() }
         outdoor = o
         configureImpingementSurfaces()
         if let e = engineEntity { e.position = mountPoint }
+        frameCamera()
+        ui.site = o ? "stand" : "hangar"
+    }
+
+    /// Cycle STAND → TV-1 PAD → HANGAR (only while nothing is firing / flying).
+    func cycleSite() {
+        if let s = sim, s.phase != .safed && s.phase != .purge { return }
+        if let f = flight, f.missionTime >= 0 && f.phase != .done && f.phase != .lost && f.phase != .aborted { return }
+        if tv1Mode { setScene(outdoor: false) }
+        else if outdoor { enterPad() }
+        else { setScene(outdoor: true) }
+    }
+
+    func enterPad() {
+        outdoor = true
+        tv1Mode = true
+        configureImpingementSurfaces()
+        if engineEntity == nil { placeEngine(at: mountPoint) }
+        resetFlight()
+        ui.site = "pad"
+        ui.outdoor = true
+        ui.cameraNames = ["MAIN"] + TV1Cameras.mounts.map { $0.name }
+        ui.cameraMode = 0
+        frameCamera()
+    }
+
+    private func leavePad() {
+        tv1Mode = false
+        flight = nil
+        if let e = engineEntity {
+            let s = RaptorSim(def: e.def)
+            sim = s
+            applyAltitude()
+            e.position = mountPoint
+        }
+        ui.cameraNames = ["MAIN"] + StandCameras.mounts.map { $0.name }
+        ui.cameraMode = 0
+        camera.override = nil
+        camera.overrideFov = nil
+        camera.maxDistance = 120
+    }
+
+    /// New TV-1 flight on the pad with the selected profile / scenario (fresh engine, full tanks for the profile).
+    func resetFlight() {
+        guard tv1Mode, let e = engineEntity else { return }
+        let s = RaptorSim(def: e.def)
+        sim = s
+        let f = TV1Flight(engine: s, surfaces: impingement, pad: TV1Site.padCenter, landingZone: TV1Site.landingZone,
+                          profile: ui.tv1Profile, scenario: ui.tv1Scenario)
+        if ui.tv1Profile == .tenK { f.landAtPad = ui.tv1LandAtPad }
+        f.autopilot = ui.tv1Autopilot
+        flight = f
+        e.position = f.vehicle.mountWorld
+        followTarget = nil
+        ui.running = false
+        ui.starting = false
+    }
+
+    func tv1Launch() {
+        guard let f = flight else { return }
+        if f.autopilot { f.begin() } else { f.manualStart() }
+    }
+    func tv1Abort() { flight?.abort() }
+    func tv1EngineStart() { flight?.manualStart() }
+    func tv1EngineStop() { flight?.manualShutdown() }
+    func tv1SetAutopilot(_ on: Bool) {
+        guard let f = flight else { return }
+        if on { f.resumeAutopilot() } else { f.autopilot = false }
+    }
+
+    func resetCamera() {
+        ui.cameraMode = 0
+        camera.override = nil
+        camera.overrideFov = nil
         frameCamera()
     }
 
@@ -129,6 +215,13 @@ final class GameEngine {
     }
 
     func frameCamera() {
+        if tv1Mode, let f = flight {
+            camera.maxDistance = 3000
+            camera.target = f.vehicle.comWorld + DVec3(0, 2, 0)
+            camera.yaw = 0.55; camera.pitch = 0.10; camera.distance = 48
+            return
+        }
+        camera.maxDistance = 120
         if outdoor {
             camera.target = DVec3(0, 5.8, 0); camera.yaw = 0.42; camera.pitch = 0.06; camera.distance = 23
         } else {
@@ -263,6 +356,20 @@ final class GameEngine {
             demoStarted = true
             s.requestStart()
         }
+        if tv1Mode, let f = flight, let e = engineEntity {
+            f.manualThrottle = ui.throttle
+            f.manualStick = joystick
+            f.assistAttitude = ui.tv1AssistAttitude
+            f.assistHover = ui.tv1AssistHover
+            f.step(dt: dt)
+            e.position = f.vehicle.mountWorld
+            let geo = engineGeometry(e, f.engine)
+            farAxis += (geo.axis - farAxis) * (1 - exp(-dt / 0.25))
+            farAxis = simd_normalize(farAxis)
+            emitParticles(dt: dt, sim: f.engine, geo: geo)
+            emitTV1Particles(dt: dt, flight: f, geo: geo)
+            return
+        }
         gimbalCommand()
         guard let s = sim, let e = engineEntity else { return }
         let geo = engineGeometry(e, s)
@@ -284,6 +391,13 @@ final class GameEngine {
     }
 
     private func engineGeometry(_ e: Entity, _ s: RaptorSim) -> EngineGeometry {
+        if tv1Mode, let f = flight {
+            let hit = s.impingement
+            let axis = f.exhaustAxisWorld
+            let exit = f.exitWorld
+            return EngineGeometry(exit: exit, axis: axis, impingement: hit.hit ? hit.point : exit + axis * 200,
+                                  rotation: f.vehicle.orientation * s.gimbal.rotation, hit: hit)
+        }
         let q = s.gimbal.rotation
         let pivot = DVec3(0, Double(RaptorMesh.pivotY), 0)
         let exitLocal = DVec3(0, -Double(RaptorMesh.height), 0)
@@ -337,7 +451,8 @@ final class GameEngine {
             return (a, d, max(asym, 0.25))
         }
 
-        if gf > 0.02 {
+        let onWater = tv1Mode && geo.hit.hit && TV1Site.isWater(geo.hit.point)
+        if gf > 0.02 && !onWater {
             // dust / grit stripped off the pad by the stagnation flow
             particles.emit(.dust, rate: 170 * gf * min(thr, 1.2), dt: fdt) { r in
                 let (_, d, asym) = radialDir(&r)
@@ -388,6 +503,74 @@ final class GameEngine {
 
     }
 
+    /// TV-1 effects: steam where the plume flashes the trench water, deluge spray, tank vents (relief and
+    /// post-landing depressurisation), RCS puffs.
+    private func emitTV1Particles(dt: Double, flight f: TV1Flight, geo: EngineGeometry) {
+        let fdt = Float(dt)
+        let v = f.vehicle
+        let s = f.engine
+        let thr = Float(s.thrust / s.def.thrustSeaLevelN)
+        let wind = v.wind.velocity(altitude: 5, time: v.time).float
+        let qv = v.orientation
+        func world(_ p: Vec3) -> Vec3 { v.toWorld(p.double).float }
+        func dirW(_ d: Vec3) -> Vec3 { simd_act(qv, d.double).float }
+        // steam: plume hitting the trench water flashes it to big white billows, rate ∝ interaction strength
+        if s.plume.active > 0.05 && geo.hit.hit && TV1Site.isWater(geo.hit.point) {
+            let strength = Float(geo.hit.strength) * min(thr, 1.2)
+            let hp = geo.hit.point.float
+            particles.emit(.cloud, rate: 150 * strength, dt: fdt) { r in
+                let pos = hp + Vec3(r.signed() * 2.5 + 1.5, 0.3 + r.unit() * 1.2, r.signed() * 1.6)
+                let vel = Vec3(8 + r.unit() * 18, 5 + r.unit() * 10, r.signed() * 3) + wind
+                return Particle(pos: pos, vel: vel, age: 0, life: 6 + r.unit() * 6, size0: 2.5, size1: 10 + r.unit() * 10,
+                                kind: .cloud, rot: r.unit() * 6.28, seed: r.unit())
+            }
+        }
+        // deluge: water pouring from the trench headers while the engine runs near the pad
+        let nearPad = simd_length(v.position - TV1Site.padCenter) < 30 && v.position.y < 40
+        if nearPad && (s.phase.isStarting || s.phase.isRunning) {
+            let tc = TV1Site.trenchCenter.float, th = TV1Site.trenchHalf.float
+            particles.emit(.vapor, rate: 70, dt: fdt) { r in
+                let side: Float = r.unit() < 0.5 ? -1 : 1
+                let pos = Vec3(tc.x - th.x + r.unit() * 12, 0.4, tc.z + side * (th.z + 0.3))
+                return Particle(pos: pos, vel: Vec3(r.signed() * 0.5, -1.5 - r.unit() * 2, -side * (1.5 + r.unit() * 2)), age: 0,
+                                life: 1.2 + r.unit(), size0: 0.3, size1: 1.4, kind: .vapor, rot: r.unit() * 6.28, seed: r.unit())
+            }
+        }
+        // tank vents: relief-valve bursts and the post-landing depressurisation blast
+        let vent = Float(min(v.tanks.ventRate / 6, 1))
+        let boil = f.missionTime < 0 ? Float(0.12) : 0
+        if vent + boil > 0.01 {
+            for (pos, dir) in TV1Mesh.vents {
+                let pw = world(pos), dw = dirW(dir)
+                particles.emit(.vapor, rate: (vent * 140 + boil * 30) / Float(TV1Mesh.vents.count), dt: fdt) { r in
+                    let sp: Float = 6 + 18 * vent + r.unit() * 6
+                    let jitter = Vec3(r.signed(), r.signed(), r.signed()) * 0.25
+                    return Particle(pos: pw, vel: (dw + jitter) * sp + wind * 0.5, age: 0, life: 1.6 + r.unit() * 2.2,
+                                    size0: 0.2, size1: 1.8 + 2.5 * vent, kind: .vapor, rot: r.unit() * 6.28, seed: r.unit())
+                }
+            }
+        }
+        // RCS: short white N2 puffs from the firing pods
+        for (i, fire) in v.rcs.podFiring.enumerated() where simd_length(fire) > 1 {
+            let pw = world(TV1Mesh.rcsPods[i]), dw = dirW(simd_normalize(fire).float)
+            particles.emit(.vapor, rate: 90, dt: fdt) { r in
+                let jitter = Vec3(r.signed(), r.signed(), r.signed()) * 0.2
+                return Particle(pos: pw + dw * 0.3, vel: (dw + jitter) * (25 + r.unit() * 15) + v.velocity.float, age: 0,
+                                life: 0.35 + r.unit() * 0.3, size0: 0.1, size1: 1.1, kind: .vapor, rot: r.unit() * 6.28, seed: r.unit())
+            }
+        }
+        // copper erosion: green sparks / molten bits out of the nozzle when engine-rich
+        if s.engineRich > 0.15 && s.combustion > 0.3 {
+            let ex = geo.exit.float, ax = geo.axis.float
+            particles.emit(.greenSpark, rate: 90 * Float(s.engineRich), dt: fdt) { r in
+                let side = Vec3(r.signed(), r.signed() * 0.3, r.signed()) * 0.4
+                let vel = (ax + side * 0.3) * (60 + r.unit() * 120)
+                return Particle(pos: ex + side, vel: vel, age: 0, life: 0.6 + r.unit() * 0.8, size0: 0.06, size1: 0.03,
+                                kind: .greenSpark, rot: 0, seed: r.unit())
+            }
+        }
+    }
+
     /// Flow-field / collision parameters for the GPU particle kernel (world space).
     private func particleSimUniforms(geo: EngineGeometry, sim s: RaptorSim) -> ParticleSimUniforms {
         let p = s.plume
@@ -403,10 +586,20 @@ final class GameEngine {
         u.counts = Vec4(0, 0, Float(s.engineRich), Float(p.active))
         u.axis = Vec4(axis, outdoor ? 1 : 0)
         u.exitPos = Vec4(geo.exit.float, 0)
+        if let f = flight, tv1Mode {
+            u.wind = Vec4(f.vehicle.wind.velocity(altitude: 6, time: f.vehicle.time).float, 0)
+        } else {
+            u.wind = Vec4(1.2, 0, 0.4, 0)
+        }
         return u
     }
 
     private(set) var lastInteraction: CFTimeInterval = 0
+    /// A TV-1 flight is in progress (keeps the frame rate at 60 even while the engine is off in a coast).
+    var flightActive: Bool {
+        guard tv1Mode, let f = flight else { return false }
+        return f.missionTime >= 0 && f.phase != .done && f.phase != .aborted
+    }
     /// Touch / gesture activity (keeps the frame rate at 60 while the user is moving the camera).
     func noteInteraction() { lastInteraction = CACurrentMediaTime() }
 
@@ -417,10 +610,11 @@ final class GameEngine {
         f.time = simTime
         f.outdoor = outdoor
         // camera shake: thrust-scaled, boosted by ground reflection, falls off with distance
+        updateCameraRig()
         if let s = sim {
             let thr = s.thrust / s.def.thrustSeaLevelN
             let air = clampd(s.ambient.pressure / Atmosphere.p0, 0, 1)
-            let dist = simd_length(camera.eye - mountPoint)
+            let dist = simd_length(camera.eye - (engineEntity?.position ?? mountPoint))
             let ring = s.shockRingAge < 1.0 ? (1 - s.shockRingAge) * 2.5 : 0
             let base: Double = 0.010 * thr * (0.25 + 0.75 * air) * (1 + 0.8 * s.plume.groundFactor)
             let jolt: Double = 0.02 * s.flash + 0.01 * ring * s.plume.groundFactor
@@ -430,7 +624,7 @@ final class GameEngine {
             let sx: Double = sin(t * 71.3) + 0.5 * sin(t * 113.7)
             let sy: Double = sin(t * 89.1) + 0.5 * sin(t * 131.9)
             let sz: Double = sin(t * 97.7)
-            camera.shake = DVec3(sx, sy, sz) * amp
+            camera.shake = camera.override != nil ? .zero : DVec3(sx, sy, sz) * amp
         } else {
             camera.shake = .zero
         }
@@ -443,10 +637,24 @@ final class GameEngine {
         f.engineDef = engineEntity?.def ?? PartCatalog.shared.part("raptor3")
 
         let pivot = Vec3(0, RaptorMesh.pivotY, 0)
+        // body rotation of whatever the engine is mounted on (identity on the stand)
+        var qBody = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+        if tv1Mode, let fl = flight {
+            let v = fl.vehicle
+            let qd = v.orientation
+            qBody = simd_quatf(ix: Float(qd.imag.x), iy: Float(qd.imag.y), iz: Float(qd.imag.z), r: Float(qd.real))
+            f.vehicleModel = float4x4(translation: (v.position - cam).float) * float4x4(qBody)
+            f.vehicleFrost = Float(v.frost)
+            f.vehicleDent = Float(v.dent)
+            f.shadowCenter = v.comWorld.float
+            let p = v.position
+            f.vehicleKey = SIMD4<Float>(Float((p.x * 50).rounded()), Float((p.y * 50).rounded()), Float((p.z * 50).rounded()),
+                                        Float((qd.imag.x * 2000).rounded() + (qd.imag.z * 2000).rounded() * 0.001))
+        }
         if let e = engineEntity, let s = sim {
             let q = s.gimbal.rotation
             let qf = simd_quatf(ix: Float(q.imag.x), iy: Float(q.imag.y), iz: Float(q.imag.z), r: Float(q.real))
-            let base = float4x4(translation: (e.position - cam).float)
+            let base = float4x4(translation: (e.position - cam).float) * float4x4(qBody)
             f.engineFixedModel = base
             f.engineGimbalModel = base * float4x4(translation: pivot) * float4x4(qf) * float4x4(translation: -pivot)
             f.engineHighlight = ui.engineSelected ? 1 : 0
@@ -464,9 +672,10 @@ final class GameEngine {
             f.shockRingAge = Float(s.shockRingAge)
             f.thrustFraction = Float(s.thrust / s.def.thrustSeaLevelN)
             f.vent = Float(s.vent)
+            f.copper = Float(s.engineRich)
             for i in 0..<2 {
-                let standEnd: DVec3 = e.position + RaptorMesh.actuatorStandEnds[i].double
-                let engLocal: Vec3 = pivot + simd_act(qf, RaptorMesh.actuatorEngineEnds[i] - pivot)
+                let standEnd: DVec3 = e.position + simd_act(qBody, RaptorMesh.actuatorStandEnds[i]).double
+                let engLocal: Vec3 = simd_act(qBody, pivot + simd_act(qf, RaptorMesh.actuatorEngineEnds[i] - pivot))
                 let engEnd: DVec3 = e.position + engLocal.double
                 let pair: (Vec3, Vec3) = ((standEnd - cam).float, (engEnd - cam).float)
                 if i == 0 { f.actuator0 = pair } else { f.actuator1 = pair }
@@ -482,6 +691,43 @@ final class GameEngine {
         return f
     }
 
+    /// MAIN follows the vehicle (free orbit/zoom around it); other modes ride a named mount with thrust shake.
+    private func updateCameraRig() {
+        let mode = ui.cameraMode
+        let vib: Double = {
+            guard let s = sim else { return 0 }
+            return s.thrust / s.def.thrustSeaLevelN + s.flash
+        }()
+        if tv1Mode, let fl = flight {
+            let v = fl.vehicle
+            if mode > 0 && mode <= TV1Cameras.mounts.count {
+                let m = TV1Cameras.mounts[mode - 1]
+                camera.override = CameraRigMath.pose(m, origin: v.position, orientation: v.orientation, vibration: vib, time: simTime)
+                camera.overrideFov = m.fovY
+            } else {
+                camera.override = nil
+                camera.overrideFov = nil
+                // follow: the orbit target glides with the vehicle; the player still orbits / zooms freely
+                let want = v.comWorld + DVec3(0, 2, 0)
+                let ft = followTarget ?? want
+                let next = ft + (want - ft) * 0.25
+                camera.target += next - ft
+                followTarget = next
+                if v.position.y > 200 && camera.distance < 60 { camera.distance += (60 - camera.distance) * 0.02 }
+            }
+            return
+        }
+        if mode > 0 && mode <= StandCameras.mounts.count, engineEntity != nil {
+            let m = StandCameras.mounts[mode - 1]
+            camera.override = CameraRigMath.pose(m, origin: mountPoint, orientation: simd_quatd(ix: 0, iy: 0, iz: 0, r: 1),
+                                                 vibration: vib, time: simTime)
+            camera.overrideFov = m.fovY
+        } else {
+            camera.override = nil
+            camera.overrideFov = nil
+        }
+    }
+
     private func pushUI(now: CFTimeInterval) {
         lastUIPush = now
         if fpsAccum > 0.5 {
@@ -490,6 +736,7 @@ final class GameEngine {
             if abs(ui.fps - fps) > 0.5 { ui.fps = fps }
         }
         guard let s = sim else { return }
+        if tv1Mode, let fl = flight { pushTV1(fl) }
         var t = Telemetry()
         t.phase = s.phase.rawValue
         t.chamberPressureBar = s.chamberPressureBar
@@ -511,7 +758,9 @@ final class GameEngine {
         t.throttleActual = s.throttleActualValue
         t.shockSpacing = s.plume.shockSpacing
         // webcast clock + timeline
-        if let cd = s.countdownToIgnition {
+        if tv1Mode, let fl = flight, fl.missionTime >= 0 {
+            t.clockText = "T+ " + GameEngine.clock(fl.missionTime)
+        } else if let cd = s.countdownToIgnition {
             t.clockText = "T- " + GameEngine.clock(cd)
         } else if s.timeSinceIgnition >= 0 {
             if s.phase != .safed { lastClock = "T+ " + GameEngine.clock(s.timeSinceIgnition) }
@@ -538,6 +787,70 @@ final class GameEngine {
         if ui.starting != starting { ui.starting = starting }
     }
 
+    private var lastLoxBar = 0.0, lastCh4Bar = 0.0
+
+    private func tankReadout(_ k: CryoTank, history: [Float], last: inout Double) -> TankReadout {
+        var r = TankReadout()
+        r.name = k.name
+        r.bar = k.pressure / 1e5
+        r.psi = k.pressure / 6894.757
+        r.liquidK = k.liquidTemp
+        r.ullageK = k.ullageTemp
+        r.wallK = k.wallTemp
+        r.fillPct = k.fillFraction * 100
+        r.massKg = k.liquidMass
+        let d = r.bar - last
+        r.trend = d > 0.004 ? 1 : (d < -0.004 ? -1 : 0)
+        last = r.bar
+        r.history = history
+        r.venting = k.ventRate > 0.05
+        return r
+    }
+
+    private func pushTV1(_ fl: TV1Flight) {
+        let v = fl.vehicle
+        let e = fl.engine
+        var t = TV1Telemetry()
+        t.phase = fl.phase.rawValue
+        t.altitude = max(fl.altitudeAGL, 0)
+        t.vSpeed = v.velocity.y
+        t.hSpeed = simd_length(DVec3(v.velocity.x, 0, v.velocity.z))
+        t.maxAltitude = fl.maxAltitude
+        t.targetApogee = fl.targetApogee
+        let tgt = fl.landAtPad ? fl.padCenter : fl.landingZone
+        let d = DVec3(tgt.x - v.position.x, 0, tgt.z - v.position.z)
+        t.lzDistance = simd_length(d)
+        var b = atan2(d.x, -d.z) * 180 / .pi
+        if b < 0 { b += 360 }
+        t.lzBearing = b
+        t.accuracy = fl.landingAccuracy
+        t.touchdownSpeed = v.touchdownSpeed
+        t.marginKg = fl.propellantMarginKg
+        t.tw = fl.thrustToWeight
+        t.massT = v.mass / 1000
+        t.lox = tankReadout(v.tanks.lox, history: v.tanks.loxHistory, last: &lastLoxBar)
+        t.ch4 = tankReadout(v.tanks.ch4, history: v.tanks.ch4History, last: &lastCh4Bar)
+        t.burnTime = v.tanks.burnTime(massFlow: e.massFlow, mixtureRatio: e.def.mixtureRatio)
+        t.n2Pct = v.rcs.n2Mass / v.rcs.n2Capacity * 100
+        var avail = DVec3.zero
+        for a in v.actuators { avail += a.authority(v, e) }
+        let dist = max(simd_length(DVec3(v.aeroTorqueBody.x, 0, v.aeroTorqueBody.z)), 1)
+        t.authority = simd_length(DVec3(avail.x, 0, avail.z)) / dist
+        let ach = simd_length(v.achievedTorque)
+        t.gimbalShare = ach > 1 ? max(0, 1 - simd_length(v.rcs.lastTorqueBody) / ach) : 0
+        t.warnings = fl.warnings
+        if let td = v.touchdownSpeed, td > 2.5, !t.warnings.contains(where: { $0.hasPrefix("HARD") }) {
+            t.warnings.append(String(format: "HARD TOUCHDOWN · %.1f M/S", td))
+        }
+        t.timelineProgress = fl.timelineProgress
+        t.autopilot = fl.autopilot
+        t.missionTime = fl.missionTime
+        t.mach = v.mach
+        t.dynPressureKPa = v.dynamicPressure / 1000
+        if t != ui.tv1 { ui.tv1 = t }
+        if ui.tv1Autopilot != fl.autopilot { ui.tv1Autopilot = fl.autopilot }
+    }
+
     /// Audio parameters, called every frame.
     func updateAudio() {
         guard let s = sim else {
@@ -553,7 +866,11 @@ final class GameEngine {
         p.ground = Float(s.plume.groundFactor)
         p.ignitionEvents = s.ignitionEvents
         p.popEvents = s.popEvents
-        let dist = Float(simd_length(camera.eye - mountPoint))
+        if let fl = flight, tv1Mode {
+            let rcs = fl.vehicle.rcs.podFiring.contains { simd_length($0) > 1 } ? Float(0.5) : 0
+            p.vent = max(p.vent, max(rcs, Float(min(fl.vehicle.tanks.ventRate / 5, 1))))
+        }
+        let dist = Float(simd_length(camera.eye - (engineEntity?.position ?? mountPoint)))
         p.distanceGain = min(1.0, 14 / max(dist, 4))
         audio.update(p)
     }

@@ -54,12 +54,24 @@ struct ContentView: View {
                     .padding(.trailing, 10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
 
-                // left side: altitude slider + gimbal joystick
+                // camera selection (MAIN / vehicle-mounted cameras)
+                CameraBar(ui: ui)
+                    .padding(.top, 40)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+                // left side: altitude slider + gimbal joystick (stand) / TV-1 telemetry + manual stick (pad)
                 HStack(alignment: .bottom, spacing: 10) {
-                    AltitudeSlider(value: $ui.altitudeSlider)
-                        .frame(height: 124)
-                    if ui.gimbalMode && ui.enginePlaced {
-                        GimbalJoystick { v in controller.engine.joystick = v }
+                    if ui.site == "pad" {
+                        TV1LeftPanel(ui: ui)
+                        if !ui.tv1Autopilot {
+                            GimbalJoystick { v in controller.engine.joystick = v }
+                        }
+                    } else {
+                        AltitudeSlider(value: $ui.altitudeSlider)
+                            .frame(height: 124)
+                        if ui.gimbalMode && ui.enginePlaced {
+                            GimbalJoystick { v in controller.engine.joystick = v }
+                        }
                     }
                 }
                 .padding(.bottom, 84)
@@ -78,7 +90,9 @@ struct ContentView: View {
     }
 
     @ViewBuilder private var rightPanel: some View {
-        if ui.engineSelected && ui.enginePlaced {
+        if ui.site == "pad" {
+            TV1Panel(ui: ui, engine: controller.engine)
+        } else if ui.engineSelected && ui.enginePlaced {
             EnginePanel(ui: ui, engine: controller.engine)
         } else {
             PartsTray(ui: ui, engine: controller.engine)
@@ -89,7 +103,7 @@ struct ContentView: View {
         HStack(alignment: .center, spacing: 6) {
             VStack(alignment: .leading, spacing: 1) {
                 Text("SPACE AGENCY").font(.system(size: 10, weight: .semibold)).tracking(1.6).foregroundColor(.white)
-                TinyLabel(text: ui.outdoor ? "McGregor · Vertical test stand" : "Hangar · Test stand A")
+                TinyLabel(text: ui.site == "pad" ? "McGregor · TV-1 launch pad" : (ui.outdoor ? "McGregor · Vertical test stand" : "Hangar · Test stand A"))
             }
             .fixedSize()
             Spacer(minLength: 8)
@@ -105,12 +119,11 @@ struct ContentView: View {
             }
             if !ui.uiHidden {
             Button {
-                let o = !ui.outdoor
-                controller.engine.setScene(outdoor: o)
+                controller.engine.cycleSite()
                 ui.outdoor = controller.engine.outdoor
                 UserDefaults.standard.set(ui.outdoor, forKey: "sceneOutdoor")
             } label: {
-                Text(ui.outdoor ? "HANGAR" : "TEST STAND")
+                Text(ui.site == "stand" ? "TV-1 PAD" : (ui.site == "pad" ? "HANGAR" : "TEST STAND"))
                     .font(.system(size: 8.5, weight: .semibold)).tracking(0.8).foregroundColor(.white)
                     .padding(.horizontal, 8).frame(height: 26)
                     .background(Capsule().fill(Color.black.opacity(0.45)))

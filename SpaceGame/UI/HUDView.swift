@@ -102,19 +102,21 @@ struct TimelineArcShape: Shape {
 }
 
 struct WebcastTimeline: View {
-    let progress: Double   // 0..4
+    let progress: Double   // 0..(events.count − 1)
     let clock: String
-    private let events = ["CHILL-DOWN", "SPIN START", "IGNITION", "MAINSTAGE", "SHUTDOWN"]
+    var events = ["CHILL-DOWN", "SPIN START", "IGNITION", "MAINSTAGE", "SHUTDOWN"]
+    var title = "Raptor 3 static fire"
 
     var body: some View {
         GeometryReader { geo in
             let rect = CGRect(x: 0, y: 11, width: geo.size.width, height: 22)
-            let f = { (i: Double) -> Double in 0.08 + 0.84 * i / 4 }
+            let last = Double(max(events.count - 1, 1))
+            let f = { (i: Double) -> Double in 0.08 + 0.84 * i / last }
             ZStack(alignment: .topLeading) {
                 TimelineArcShape()
                     .path(in: rect)
                     .stroke(Color.white.opacity(0.22), lineWidth: 1)
-                TimelineArcShape(from: 0, to: f(max(0, min(4, progress))))
+                TimelineArcShape(from: 0, to: f(max(0, min(last, progress))))
                     .path(in: rect)
                     .stroke(Color.white, lineWidth: 1.4)
                     .shadow(color: .white.opacity(0.6), radius: 2)
@@ -135,7 +137,7 @@ struct WebcastTimeline: View {
                 }
                 VStack(spacing: 1) {
                     clockView
-                    TinyLabel(text: "Raptor 3 static fire")
+                    TinyLabel(text: title)
                 }
                 .frame(width: geo.size.width)
                 .offset(y: 22)
@@ -198,13 +200,26 @@ struct WebcastHUD: View {
                     EngineStatusCircle(state: ui.enginePlaced ? t.engineState : 0)
                     TinyLabel(text: "Raptor 3")
                 }
-                ArcGauge(title: "Altitude", value: vac ? "VAC" : String(format: alt < 10_000 ? "%.1f" : "%.0f", alt / 1000),
-                         unit: vac ? "vacuum" : "km", fraction: vac ? 1 : alt / 120_000)
-                    .padding(.bottom, 9)
+                if ui.site == "pad" {
+                    ArcGauge(title: "Altitude", value: String(format: "%.2f", ui.tv1.altitude / 1000), unit: "km",
+                             fraction: ui.tv1.altitude / 10_000)
+                        .padding(.bottom, 9)
+                } else {
+                    ArcGauge(title: "Altitude", value: vac ? "VAC" : String(format: alt < 10_000 ? "%.1f" : "%.0f", alt / 1000),
+                             unit: vac ? "vacuum" : "km", fraction: vac ? 1 : alt / 120_000)
+                        .padding(.bottom, 9)
+                }
                 Spacer(minLength: 12)
-                WebcastTimeline(progress: t.timelineProgress, clock: t.clockText)
-                    .frame(maxWidth: 330)
-                    .padding(.bottom, 2)
+                if ui.site == "pad" {
+                    WebcastTimeline(progress: ui.tv1.timelineProgress, clock: t.clockText, events: TV1Flight.timelineEvents,
+                                    title: "TV-1 · " + ui.tv1Profile.rawValue + " · " + ui.tv1Scenario.rawValue)
+                        .frame(maxWidth: 360)
+                        .padding(.bottom, 2)
+                } else {
+                    WebcastTimeline(progress: t.timelineProgress, clock: t.clockText)
+                        .frame(maxWidth: 330)
+                        .padding(.bottom, 2)
+                }
                 Spacer(minLength: 12)
                 ArcGauge(title: "Thrust", value: Self.grouped(t.thrustLbf), unit: "lbf", fraction: t.thrustLbf / 680_000, valueSize: 10)
                     .padding(.bottom, 9)

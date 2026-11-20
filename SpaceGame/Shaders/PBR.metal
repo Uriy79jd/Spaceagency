@@ -314,7 +314,7 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         m.rough = mix(m.rough, 0.45, bead);
         h += bead * 0.0015 * (1.0 - seamD / 0.012);
         bool vehicle = d.extra.z > 0.5;
-        float hN = vehicle ? clamp((lp.y - 4.2) / 19.4, 0.0, 1.0)
+        float hN = vehicle ? clamp((lp.y - 4.6) / 5.7, 0.0, 1.0)
                            : clamp((p.y - 14.0) / 14.6, 0.0, 1.0);   // 0 at the tank base, 1 at the top
         float fn = fbm3(p * float3(1.6, 0.8, 1.6), 5);
         float frost = smoothstep(0.62 - 0.45 * (1.0 - hN), 0.70 - 0.40 * (1.0 - hN), fn);
@@ -326,6 +326,38 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         m.metallic = mix(m.metallic, 0.0, frost);
         m.rough = mix(m.rough, 0.75, frost);
         h += frost * (0.002 + 0.002 * crystals);
+    } else if (kind == 12) {
+        // ---- flowing trench water: scrolling ripples along +X, foam where the plume hits it ----
+        float2 p = wpAbs.xz;
+        float t = f.sky.z;
+        float h1 = fbm2(float2(p.x * 0.9 - t * 2.4, p.y * 1.6), 3);
+        float h2 = vnoise2(float2(p.x * 3.1 - t * 3.6, p.y * 4.0 + t * 0.4));
+        h = (h1 - 0.5) * 0.05 + (h2 - 0.5) * 0.015;
+        float boil = f.pad2.z * (1.0 - smoothstep(1.5, 9.0, length(p - f.pad.xy)));
+        float foam = clamp(smoothstep(0.55, 0.8, h1 + 0.3 * h2) * 0.35 + boil * (0.6 + 0.4 * h2), 0.0, 1.0);
+        h += boil * (h2 - 0.5) * 0.08;
+        m.albedo = mix(m.albedo, float3(0.85, 0.87, 0.88), foam);
+        m.rough = mix(0.04, 0.6, foam);
+        m.metallic = 0.0;
+    } else if (kind == 13) {
+        // ---- landing zone: concrete with a painted target (ring, centre ring, cross) + scorch ----
+        float2 p = wpAbs.xz;
+        float2 q = p - float2(-400.0, -300.0);            // TV1Site.landingZone
+        float r = length(q);
+        float n1 = fbm2(p * 0.35, 4);
+        float n2 = fbm2(p * 3.1, 3);
+        m.albedo *= 0.82 + 0.28 * n1 + 0.1 * (n2 - 0.5);
+        float4 dt = detailTex.sample(detS, p * 0.07);
+        m.albedo *= 1.0 - 0.4 * dt.g;
+        h -= dt.g * 0.004;
+        float ring = smoothstep(0.03, 0.0, abs(r - 9.2) - 0.3) + smoothstep(0.03, 0.0, abs(r - 2.6) - 0.18);
+        float crossMark = smoothstep(0.03, 0.0, min(abs(q.x), abs(q.y)) - 0.18) * step(r, 6.5) * step(3.2, r);
+        float paint = clamp(ring + crossMark, 0.0, 1.0) * (1.0 - 0.35 * smoothstep(0.6, 0.8, n2));
+        m.albedo = mix(m.albedo, float3(0.86, 0.86, 0.84), paint);
+        m.rough = mix(m.rough, 0.55, paint);
+        float rr = length(p - f.pad.xy);
+        float scorch = f.pad.w * (1.0 - smoothstep(1.0, 7.0, rr + (n1 - 0.5) * 2.0));
+        m.albedo = mix(m.albedo, float3(0.04, 0.035, 0.03), clamp(scorch, 0.0, 0.9));
     } else if (kind == 7) {
         // ---- ploughed field: furrows (faded with distance to avoid aliasing), clods, moisture patches ----
         float2 p = wpAbs.xz;

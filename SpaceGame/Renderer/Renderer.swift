@@ -50,6 +50,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var lastEnvOutdoor = true
     private var engineMeshes: [(GPUMesh, Bool, Bool)] = []    // (mesh, gimballed, interior liner: drawn double-sided)
     private var unitCylinder: GPUMesh?
+    private var tv1Meshes: [(GPUMesh, Bool, Bool)] = []    // (mesh, double-sided, frosted tank)
+    private var tv1SkirtMesh: GPUMesh?
+    private var tv1SkirtBase: [Vertex] = []
+    private var tv1LastDent: Float = 0
 
     // targets
     private var hdrMSAA: MTLTexture?
@@ -304,8 +308,14 @@ final class Renderer: NSObject, MTKViewDelegate {
         for part in HangarMesh.buildHangar() + HangarMesh.buildStand() {
             if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { hangarMeshes.append(m) }
         }
-        for part in TestSiteMesh.buildSite() {
+        for part in TestSiteMesh.buildSite() + TV1SiteMesh.build() {
             if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { siteMeshes.append(m) }
+        }
+        let tv1 = TV1Mesh.build()
+        for (i, (part, twoSided)) in tv1.parts.enumerated() {
+            guard let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) else { continue }
+            tv1Meshes.append((m, twoSided, part.material.kind == .frostedSteel))
+            if i == tv1.skirtIndex { tv1SkirtMesh = m; tv1SkirtBase = part.data.vertices }
         }
         let def = PartCatalog.shared.part("raptor3") ?? PartDefinition.raptor3Fallback
         for part in PartMeshLibrary.build(def.mesh) {
@@ -445,7 +455,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         lastDrawTime = now
         // frame pacing: 60 fps cap while anything is happening, 30 fps when the scene is idle (less heat)
         let busy = fs.plume.active > 0.01 || fs.plume.flash > 0.01 || fs.vent > 0.01 || now - fs.lastInteraction < 3
-            || engine.ui.dragging || (engine.sim.map { $0.phase != .safed } ?? false)
+            || engine.ui.dragging || (engine.sim.map { $0.phase != .safed } ?? false) || engine.flightActive
         let wantFPS = (busy && thermalCap > 0) || fs.lastInteraction > now - 3 ? 60 : 30
         if view.preferredFramesPerSecond != wantFPS { view.preferredFramesPerSecond = wantFPS }
 
@@ -479,8 +489,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.lightColor = Vec4(1.0, 0.94, 0.86, 1)
         fu.scene = Vec4(outdoor ? 1 : 0, 0, 0, 0)
         // light matrix in absolute world space, then shifted to camera-relative (stable shadows)
-        let center = outdoor ? Vec3(0, 9, 0) : Vec3(0, 4, 0)
-        let ext: Float = outdoor ? 30 : 22
+        let center = fs.shadowCenter ?? (outdoor ? Vec3(0, 9, 0) : Vec3(0, 4, 0))
+        let ext: Float = fs.shadowCenter != nil ? 26 : (outdoor ? 30 : 22)
         let lv = float4x4.lookAt(eye: center + lightDir * 80, center: center, up: Vec3(0, 1, 0))
         let lp = float4x4.orthographic(left: -ext, right: ext, bottom: -ext, top: ext, near: 1, far: 180)
         fu.lightViewProj = lp * lv * float4x4(translation: fs.cameraWorld.float)
@@ -503,8 +513,16 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.pad2 = Vec4(rjVis * 1.2, Float(pl.wallJetRadius), Float(pl.groundFactor), fs.shockRingAge)
         fu.misc = Vec4(1 / Float(shadowMap.width), Float(envMips), exposure, q.shadowTaps)
 
+        // TV-1 skirt crumple after a hard landing: rewrite the skirt vertices once per new dent
+        if abs(fs.vehicleDent - tv1LastDent) > 0.002, let sk = tv1SkirtMesh, !tv1SkirtBase.isEmpty {
+            tv1LastDent = fs.vehicleDent
+            let verts = TV1Mesh.dentSkirt(tv1SkirtBase, dent: fs.vehicleDent)
+            verts.withUnsafeBytes { raw in
+                if let b = raw.baseAddress { sk.vertexBuffer.contents().copyMemory(from: b, byteCount: min(raw.count, sk.vertexBuffer.length)) }
+            }
+        }
         // ---------- shadow pass (only when the engine moved / scene changed: the sun and stand are static) ----------
-        var key = SIMD4<Float>(fs.outdoor ? 1 : 0, fs.engineFixedModel == nil ? 0 : 1, 0, 0)
+        var key = SIMD4<Float>(fs.outdoor ? 1 : 0, fs.engineFixedModel == nil ? 0 : 1, 0, 0) + fs.vehicleKey * 1e-3
         if let g = fs.engineGimbalModel {
             let c2 = g.columns.2
             let c3 = g.columns.3 + Vec4(fs.cameraWorld.float, 0)
@@ -767,7 +785,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     // MARK: drawing helpers
 
     private func drawMesh(_ enc: MTLRenderCommandEncoder, _ m: GPUMesh, model: float4x4, highlight: Float = 0, ghost: Bool = false,
-                          wallTemp: Float = 293, materialOverride: Material? = nil, combustion: Float = 0) {
+                          wallTemp: Float = 293, materialOverride: Material? = nil, combustion: Float = 0,
+                          extraZW: SIMD2<Float> = .zero) {
         let mat = materialOverride ?? m.material
         var du = DrawUniforms()
         du.model = model
@@ -775,7 +794,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         du.baseColor = Vec4(mat.baseColor, 1)
         du.params = Vec4(mat.metallic, mat.roughness, mat.kind.rawValue, highlight)
         du.emissive = Vec4(mat.emissive, wallTemp)
-        du.extra = Vec4(ghost ? 1 : 0, combustion, 0, 0)
+        du.extra = Vec4(ghost ? 1 : 0, combustion, extraZW.x, extraZW.y)
         enc.setVertexBuffer(m.vertexBuffer, offset: 0, index: 0)
         enc.setVertexBytes(&du, length: MemoryLayout<DrawUniforms>.stride, index: 2)
         enc.setFragmentBytes(&du, length: MemoryLayout<DrawUniforms>.stride, index: 2)
@@ -786,6 +805,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         let rel = float4x4(translation: -fs.cameraWorld.float)
         for m in (fs.outdoor ? siteMeshes : hangarMeshes) where (!shadowPass || m.castsShadow) {
             drawMesh(enc, m, model: rel)
+        }
+        if let vm = fs.vehicleModel {
+            for (m, twoSided, frosted) in tv1Meshes {
+                if twoSided && !shadowPass { enc.setCullMode(.none) }
+                drawMesh(enc, m, model: vm, extraZW: frosted ? SIMD2<Float>(1, fs.vehicleFrost) : .zero)
+                if twoSided && !shadowPass { enc.setCullMode(.back) }
+            }
         }
         if let fixed = fs.engineFixedModel, let gim = fs.engineGimbalModel {
             for (m, gimballed, inner) in engineMeshes {
@@ -830,7 +856,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         u.axisFar = Vec4(fs.plumeAxisFar, zImp)
         let reScale = re / max(fs.exitRadius, 0.01)
         u.shape = Vec4(rjVis, Float(pl.shockSpacing) * reScale, Float(pl.diamondStrength), spreadTan)
-        u.look = Vec4(Float(pl.vacuumness), Float(pl.brightness), Float(pl.afterburn), Float(pl.coreLength) * reScale)
+        u.look = Vec4(Float(pl.vacuumness), Float(pl.brightness), Float(pl.afterburn), Float(engine.sim?.engineRich ?? 0))
         u.anim = Vec4(Float(fs.time.truncatingRemainder(dividingBy: 1000)), Float(pl.flash), Float(steps), Float(mode))
         u.ground = Vec4(fs.impingement, gf)
         let h = SIMD2<Float>(fs.plumeAxis.x, fs.plumeAxis.z)
@@ -848,13 +874,13 @@ final class Renderer: NSObject, MTKViewDelegate {
             let b = fs.plumeExit + fs.plumeAxis * reach
             var lo = simd_min(a, b) - Vec3(repeating: rmax)
             let hi = simd_max(a, b) + Vec3(repeating: rmax)
-            lo.y = max(lo.y, -camY - 0.01)
+            lo.y = max(lo.y, -camY - 4.0)          // down into the TV-1 flame trench
             u.boundsMin = Vec4(lo, rmax)                       // w: bounding-cylinder radius around the axis
             u.boundsMax = Vec4(hi, 0)
         } else {
             let rw = max(Float(pl.wallJetRadius), 2) * 1.3
             let c = fs.impingement
-            u.boundsMin = Vec4(c.x - rw, -camY - 0.01, c.z - rw, 0)
+            u.boundsMin = Vec4(c.x - rw, min(c.y - 0.5, -camY - 0.01), c.z - rw, 0)
             u.boundsMax = Vec4(c.x + rw, c.y + max(3.0, 0.40 * rw), c.z + rw, 0)
         }
         return u

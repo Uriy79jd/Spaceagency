@@ -69,6 +69,7 @@ struct ParticleSimUniforms {
     float4 counts;           // x capacity, y spawn count, z engine-rich 0..1, w jet active 0..1
     float4 axis;             // xyz exhaust axis (world), w outdoor site (1) / hangar floor only (0)
     float4 exitPos;          // xyz nozzle exit (world), w unused
+    float4 wind;             // xyz wind velocity (world, m/s) that drifting gas/steam relaxes toward
 };
 
 struct VertexIn {
@@ -197,9 +198,17 @@ inline float sdCurbs(float3 p) {
     float3 sp = float3(abs(p.x), p.y, p.z);
     return min(d, sdBox(sp, kCurbSideC, kCurbSideH));
 }
-/// Signed distance to the nearest solid surface of the stand base (pad, deflector curbs, legs).
+// TV-1 pad flame trench + water (mirrors Physics/TV1Site.swift: trench centre/half extents, water box)
+constant float3 kTrenchC = float3(-387.0, -1.75, 0.0);
+constant float3 kTrenchH = float3(15.5, 1.75, 2.0);
+constant float3 kWaterC = float3(-387.0, -3.05, 0.0);
+constant float3 kWaterH = float3(15.5, 0.45, 2.0);
+
+/// Signed distance to the nearest solid surface: ground (with the TV-1 trench cut out), trench water,
+/// stand deflector curbs and legs.
 inline float siteSDF(float3 p) {
-    return min(p.y, min(sdCurbs(p), sdLegs(p)));
+    float ground = max(p.y, -sdBox(p, kTrenchC + float3(0.0, 1.0, 0.0), kTrenchH + float3(0.0, 1.0, 0.0)));
+    return min(min(ground, sdBox(p, kWaterC, kWaterH)), min(sdCurbs(p), sdLegs(p)));
 }
 inline float3 siteNormal(float3 p) {
     const float e = 0.05;

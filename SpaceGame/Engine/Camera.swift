@@ -10,10 +10,15 @@ final class OrbitCamera {
     var distance: Double = 15
     var fovY: Float = 0.92
     var near: Float = 0.05
-    var far: Float = 2000
+    var far: Float = 60000
     var shake = DVec3.zero
+    /// Vehicle-mounted camera pose (world eye, forward, up) — replaces the orbit while set.
+    var override: (eye: DVec3, forward: DVec3, up: DVec3)? = nil
+    var overrideFov: Float? = nil
+    var maxDistance: Double = 120
 
     var eye: DVec3 {
+        if let o = override { return o.eye }
         let cp = cos(pitch)
         var e = target + distance * DVec3(cp * sin(yaw), sin(pitch), cp * cos(yaw))
         e.y = max(e.y, 0.25)
@@ -37,18 +42,23 @@ final class OrbitCamera {
     }
 
     func zoom(scale: Double) {
-        distance = clampd(distance / max(scale, 0.01), 2.5, 120)
+        distance = clampd(distance / max(scale, 0.01), 2.5, maxDistance)
     }
 
     /// View matrix in camera-relative space (camera at origin) — avoids float precision loss far from origin.
     func viewMatrixRelative() -> float4x4 {
+        if let o = override {
+            return float4x4.lookAt(eye: .zero, center: o.forward.float, up: o.up.float)
+        }
         let e = eye
         let f = (target + shake * 0.5 - e).float
         return float4x4.lookAt(eye: .zero, center: f, up: Vec3(0, 1, 0))
     }
 
     func projection(aspect: Float) -> float4x4 {
-        float4x4.perspective(fovyRadians: fovY, aspect: aspect, near: near, far: far)
+        // near plane scales with the orbit distance so a 10 km flight keeps depth precision; mounted cameras sit close
+        let n: Float = override != nil ? 0.05 : max(near, Float(distance) * 0.004)
+        return float4x4.perspective(fovyRadians: overrideFov ?? fovY, aspect: aspect, near: n, far: far)
     }
 
     /// World-space ray through a point in view coordinates (points, origin top-left).

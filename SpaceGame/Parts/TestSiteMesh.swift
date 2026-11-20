@@ -220,7 +220,7 @@ enum TestSiteMesh {
                 apron.indices += [a, b, a + 1, a + 1, b, b + 1]
             }
         }
-        let F: Float = 1500, A = apronHalf
+        let F: Float = 30000, A = apronHalf      // ground out to the horizon for 10 km flights
         field.append(MeshBuilder.plane(minX: -F, maxX: F, minZ: A, maxZ: F, y: -0.02))
         field.append(MeshBuilder.plane(minX: -F, maxX: F, minZ: -F, maxZ: -A, y: -0.02))
         field.append(MeshBuilder.plane(minX: -F, maxX: -A, minZ: -A, maxZ: A, y: -0.02))

@@ -32,6 +32,50 @@ struct Telemetry: Equatable {
     var sideForceLbf: Double { sideForceKN * 1000 * Telemetry.lbfPerNewton }
 }
 
+/// One propellant tank as shown on the HUD.
+struct TankReadout: Equatable {
+    var name = ""
+    var psi: Double = 0
+    var bar: Double = 0
+    var liquidK: Double = 0
+    var ullageK: Double = 0
+    var wallK: Double = 0
+    var fillPct: Double = 0
+    var massKg: Double = 0
+    var trend: Int = 0                  // −1 falling, 0 steady, 1 rising (pressure)
+    var history: [Float] = []           // pressure (bar) sparkline
+    var venting = false
+}
+
+/// TV-1 flight telemetry (pushed at ~10 Hz).
+struct TV1Telemetry: Equatable {
+    var phase = "READY"
+    var altitude: Double = 0            // m above ground
+    var vSpeed: Double = 0
+    var hSpeed: Double = 0
+    var maxAltitude: Double = 0
+    var targetApogee: Double = 0
+    var lzDistance: Double = 0
+    var lzBearing: Double = 0           // deg, 0 = north (−Z), clockwise
+    var accuracy: Double? = nil
+    var touchdownSpeed: Double? = nil
+    var marginKg: Double = 0
+    var tw: Double = 0
+    var massT: Double = 0
+    var lox = TankReadout()
+    var ch4 = TankReadout()
+    var burnTime: Double = 0
+    var n2Pct: Double = 100
+    var authority: Double = 0           // available control torque / disturbance torque
+    var gimbalShare: Double = 0         // fraction of the achieved torque from the gimbal
+    var warnings: [String] = []
+    var timelineProgress: Double = 0
+    var autopilot = true
+    var missionTime: Double = -1
+    var mach: Double = 0
+    var dynPressureKPa: Double = 0
+}
+
 /// SwiftUI-facing state. Updated by `GameEngine` at ~10 Hz (telemetry) or on events.
 final class GameUIModel: ObservableObject {
     @Published var enginePlaced = false
@@ -52,6 +96,17 @@ final class GameUIModel: ObservableObject {
     @Published var showHint = true
     @Published var outdoor = true
     @Published var uiHidden = false
+    // TV-1 (launch pad site)
+    @Published var site = "stand"                 // "stand", "pad", "hangar"
+    @Published var tv1 = TV1Telemetry()
+    @Published var tv1Autopilot = true
+    @Published var tv1AssistAttitude = true
+    @Published var tv1AssistHover = false
+    @Published var tv1Profile: FlightProfile = .tenK
+    @Published var tv1Scenario: TestScenario = .nominal
+    @Published var tv1LandAtPad = false
+    @Published var cameraMode = 0                 // 0 = MAIN, then the vehicle's mounts
+    @Published var cameraNames: [String] = ["MAIN", "ENGINE"]
 
     /// Slider → altitude (m). Quadratic so low altitudes get resolution; last 3 % = vacuum.
     static func altitude(forSlider t: Double) -> (Double, Bool) {

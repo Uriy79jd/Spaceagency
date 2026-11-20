@@ -39,6 +39,7 @@ struct ParticleSimUniforms {
     var counts = Vec4.zero
     var axis = Vec4.zero
     var exitPos = Vec4.zero
+    var wind = Vec4.zero
 }
 
 /// Particle emitter front-end. Particles live entirely on the GPU in a fixed-size ring buffer

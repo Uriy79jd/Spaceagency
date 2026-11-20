@@ -34,7 +34,10 @@ final class GameMTKView: MTKView, UIGestureRecognizerDelegate {
         pan.maximumNumberOfTouches = 2
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(onPinch(_:)))
         let tap = UITapGestureRecognizer(target: self, action: #selector(onTap(_:)))
-        for g in [orbit, pan, pinch, tap] as [UIGestureRecognizer] {
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(onDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        tap.require(toFail: doubleTap)
+        for g in [orbit, pan, pinch, tap, doubleTap] as [UIGestureRecognizer] {
             g.delegate = self
             addGestureRecognizer(g)
         }
@@ -68,6 +71,11 @@ final class GameMTKView: MTKView, UIGestureRecognizerDelegate {
         if g.state == .began { lastPinch = 1 }
         engine?.camera.zoom(scale: Double(g.scale / lastPinch))
         lastPinch = g.scale
+    }
+
+    @objc private func onDoubleTap(_ g: UITapGestureRecognizer) {
+        engine?.noteInteraction()
+        engine?.resetCamera()
     }
 
     @objc private func onTap(_ g: UITapGestureRecognizer) {

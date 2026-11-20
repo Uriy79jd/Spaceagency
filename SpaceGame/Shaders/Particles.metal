@@ -28,10 +28,10 @@ inline float3 flowAt(float3 pos, constant ParticleSimUniforms& u) {
     if (hgt < delta * 3.0 && r < rw * 1.8) {
         float sp = u0 * asym * pow(min(1.0, rj / r), 0.8) * exp(-hgt / (delta * 2.0));
         float lift = r > rw * 0.6 ? 0.35 * sp : 0.05 * sp;
-        return float3(er.x * sp, lift, er.y * sp) * u.counts.w;
+        return float3(er.x * sp, lift, er.y * sp) * u.counts.w + u.wind.xyz;
     }
-    // entrainment toward the jet column higher up, weak buoyant drift everywhere
-    return float3(-er.x * 0.8, 0.4, -er.y * 0.8) * u.counts.w;
+    // entrainment toward the jet column higher up, weak buoyant drift everywhere, carried by the wind
+    return float3(-er.x * 0.8, 0.4, -er.y * 0.8) * u.counts.w + u.wind.xyz;
 }
 
 kernel void particleUpdate(device GPUParticle* parts [[buffer(0)]],
