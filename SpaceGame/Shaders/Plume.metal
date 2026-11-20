@@ -176,24 +176,33 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                 float Rb = Rj + (Re - Rj) * cos(6.2831853 * z / s) * exp(-z / (2.5 * s));
                 // shear layer grows fast once the column mixes: wide, billowy body (Raptor test-stand footage)
                 float zm = max(z - 0.6 * s, 0.0);
-                float mixGrow = (0.15 + 0.06 * gf) * min(zm, 18.0) + 0.07 * max(zm - 18.0, 0.0) + 0.35 * Re * smoothstep(0.5 * s, 2.0 * s, z);
+                // far field keeps widening steadily (≈ 6° half-angle) like the reference footage, not a tube
+                float mixGrow = (0.15 + 0.06 * gf) * min(zm, 18.0) + 0.085 * max(zm - 18.0, 0.0) + 0.35 * Re * smoothstep(0.5 * s, 2.0 * s, z);
                 float R = mix(Rb + mixGrow, Re + z * spreadTan, vac);
                 float nearG = smoothstep(zImp - 2.6 * Rj, zImp, z) * gf;          // flattens into the plate shock
                 R *= 1.0 + 1.8 * nearG * nearG;
                 R = max(R, 0.05);
-                if (r < R * 1.6) {
-                    // turbulence: domain-warped Perlin-Worley scrolling downstream (2 texture samples)
+                // far-field blend: 0 in the near field (unchanged look), 1 from ~6 shock cells downstream
+                float farT = smoothstep(3.0 * s, 9.0 * s, z) * air;
+                if (r < R * mix(1.6, 1.9, farT)) {
+                    // turbulence: domain-warped Perlin-Worley scrolling downstream (2 texture samples). Far field:
+                    // eddies scale with the local jet width and are stretched along the flow (streamwise
+                    // striations + big billows), convecting slower as the jet decelerates.
                     float scale = 1.0 / (2.8 + 0.18 * z);
-                    float3 tp = float3(qc.x * scale, z * 0.55 * scale - time * 2.6, qc.z * scale);
-                    float w = noiseDetail(detailTex, tp * 2.1 + float3(0.0, time * 0.7, 0.0)) - 0.5;
-                    float2 nb = noiseBase(noiseTex, tp + w * 0.30);
+                    float3 tpN = float3(qc.x * scale, z * 0.55 * scale - time * 2.6, qc.z * scale);
+                    float Rn = max(R, 0.6);
+                    float3 tpF = float3(qc.x / (1.5 * Rn), z / (4.2 * Rn) - time * 2.6 / (1.0 + 0.05 * z), qc.z / (1.5 * Rn));
+                    float3 tp = mix(tpN, tpF, farT);
+                    float w = noiseDetail(detailTex, tp * mix(2.1, 3.2, farT) + float3(0.0, time * 0.7, 0.0)) - 0.5;
+                    float2 nb = noiseBase(noiseTex, tp + w * mix(0.30, 0.55, farT));
                     float turb = clamp((nb.r - 0.35) * 1.6, 0.0, 1.0);
-                    float edgeNoise = (turb - 0.5) * (0.12 + 1.0 * smoothstep(0.3 * s, 2.5 * s, z));
+                    // ragged, eroded edge: amplitude grows downstream (wispy, fibrous boundary, no hard shell)
+                    float edgeNoise = (turb - 0.5) * (0.12 + 1.0 * smoothstep(0.3 * s, 2.5 * s, z) + 0.35 * farT) + w * 0.35 * farT;
                     float x = r / R + edgeNoise;
-                    if (x < 1.45) {
+                    if (x < mix(1.45, 1.8, farT)) {
                         float core = smoothstep(1.0, 0.0, x);
-                        // crisp, opaque body: short edge falloff instead of a wide soft fog
-                        float soft = smoothstep(1.02, 0.62, x);
+                        // crisp body near the engine; downstream the edge softens into a wide feathered boundary
+                        float soft = smoothstep(mix(1.02, 1.25, farT), mix(0.62, 0.15, farT), x);
                         float mixT = smoothstep(0.6 * s, 1.9 * s, z) * air;
                         float fade = exp(-z / (0.42 * L)) * (1.0 - smoothstep(0.7 * L, L, z));
 
@@ -232,7 +241,8 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
 
                         // mixing column: dense billowy pink-white / lavender, warming to amber/orange at the
                         // ragged edges and further down (afterburning with ambient air)
-                        float billow = soft * (0.8 + 1.7 * turb * turb);
+                        // far field: patchy, high-contrast billows (gaps between eddies) instead of a uniform fill
+                        float billow = soft * mix(0.8 + 1.7 * turb * turb, smoothstep(0.08, 0.80, turb + 0.40 * (1.0 - x)) * 1.9, farT);
                         float far = max(smoothstep(1.6 * s, 4.0 * s, z) * after, smoothstep(0.2 * L, 0.7 * L, z));
                         // hot core: pink-white -> pink-lavender, warming outward/downstream to orange
                         float3 cMix = mix(float3(0.96, 0.84, 1.0), float3(1.0, 0.70, 0.92), smoothstep(0.8 * s, 2.6 * s, z));
@@ -241,9 +251,23 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                         cMix = mix(cMix, float3(1.0, 0.52, 0.22), edgeW * 0.75 * (0.3 + 0.7 * after));
                         cMix = mix(cMix, float3(1.0, 0.45, 0.15), rich);
                         cMix = mix(cMix, float3(0.35, 1.0, 0.45), copper * (0.55 + 0.45 * turb));
+                        // far field cools: salmon/orange afterburning glow, lavender-pink in daylight air
+                        cMix = mix(cMix, mix(float3(1.0, 0.62, 0.62), float3(1.0, 0.50, 0.26), 0.35 + 0.65 * after), farT * 0.8);
+                        // ground approach: the column turns orange-brown and smoky before it hits the pad
+                        cMix = mix(cMix, float3(1.0, 0.47, 0.20), nearG * 0.6);
                         float colDens = billow * mixT * fade;
-                        e += cMix * colDens * 22.0 * bright;
-                        sigma += colDens * 1.5;
+                        // energy spreads as the jet widens: emission per metre falls ~ 1/R (otherwise a wider far
+                        // plume integrates to the same flat white as the core), with faint luminous knots that
+                        // persist downstream (shock-cell remnants)
+                        float spread = mix(1.0, clamp(3.0 * Rj / R, 0.22, 1.0), farT);
+                        float knots = 1.0 + 0.10 * farT * sin(6.2831853 * z / (1.35 * s) + 9.0 * w + 4.0 * turb);
+                        e += cMix * colDens * 22.0 * bright * spread * knots;
+                        // translucent glowing gas: absorption falls off downstream (background shows through)
+                        sigma += colDens * mix(1.5, 0.35, farT);
+                        // smoke envelope: thin, dim, slightly absorbing brown-grey veil at the ragged edge
+                        float veil = smoothstep(1.7, 0.9, x) * (1.0 - smoothstep(0.85, 0.55, x)) * farT * mixT * (0.4 + 0.6 * turb) * (1.0 - smoothstep(0.75 * L, L, z));
+                        e += mix(float3(0.55, 0.40, 0.36), float3(0.9, 0.45, 0.22), after) * veil * 0.6 * bright;
+                        sigma += veil * (0.05 + 0.25 * nearG);
                         // afterburning billows: orange fire balls rolling out of the column where it meets the pad
                         float burn = nearG * soft * smoothstep(0.35, 0.85, turb) * after;
                         e += float3(1.0, 0.50, 0.18) * burn * 16.0 * bright;
