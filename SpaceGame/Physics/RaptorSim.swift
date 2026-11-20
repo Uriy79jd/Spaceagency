@@ -1,4 +1,5 @@
 import Foundation
+import simd
 
 enum EnginePhase: String {
     case safed = "Safed"
@@ -40,6 +41,10 @@ struct PlumeState {
     var wallJetSpeed: Double = 0      // m/s at the stagnation edge
     var stagnationPressure: Double = 0 // Pa (estimate at the pad)
     var flash: Double = 0
+    // oncoming airflow (retro-propulsion hook, not visualised yet): freestream velocity in the engine/world
+    // frame (m/s) and dynamic pressure ½ρv² (Pa). Zero on the test stand.
+    var freestreamVelocity = DVec3.zero
+    var dynamicPressure: Double = 0
 }
 
 /// Raptor-class full-flow staged-combustion engine model: time-based start/shutdown state machine,
@@ -106,6 +111,8 @@ final class RaptorSim {
     // ambient & geometry
     var ambient = Atmosphere.sample(altitude: 0)
     var exitHeight: Double = 5.2                 // m, nozzle exit above pad (untilted)
+    var impingement = ImpingementHit()           // from ImpingementSystem (generic surface raycast)
+    var freestreamVelocity = DVec3.zero          // m/s, oncoming air (vehicle milestone drives this)
     var gimbal = GimbalState()
 
     // outputs
@@ -353,8 +360,13 @@ final class RaptorSim {
         // Ground interaction
         let axis = gimbal.exhaustAxis
         let down = max(-axis.y, 0.2)
-        p.impingementDistance = exitHeight / down
-        p.groundFactor = combustion * pow(clampd(pa / 20_000, 0, 1), 0.5)
+        _ = down
+        let hit = impingement
+        p.impingementDistance = hit.hit ? hit.distance : 1e4
+        p.groundFactor = hit.hit ? combustion * pow(clampd(pa / 20_000, 0, 1), 0.5) * hit.strength : 0
+        p.freestreamVelocity = freestreamVelocity
+        let v2 = simd_length_squared(freestreamVelocity)
+        p.dynamicPressure = 0.5 * ambient.density * v2
         // Jet centreline dynamic pressure decays past the supersonic core (~ 8 exit diameters here).
         let coreLen = 2 * re * 8
         let decay = p.impingementDistance < coreLen ? 1 : coreLen / p.impingementDistance

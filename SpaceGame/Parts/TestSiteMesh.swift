@@ -31,6 +31,21 @@ enum TestSiteMesh {
         ]
     }
 
+    /// Collidable surfaces for plume impingement (mirrors `siteSDF` in ShaderCommon.h): pad/apron plane,
+    /// deflector curbs, the four legs.
+    static func impingementSurfaces() -> [ImpingementSurface] {
+        var s: [ImpingementSurface] = [.plane(point: DVec3(0, 0, 0), normal: DVec3(0, 1, 0))]
+        s.append(.box(center: DVec3(0, 0.35, -5.8), halfExtents: DVec3(6.1, 0.35, 0.3)))
+        s.append(.box(center: DVec3(5.8, 0.25, 0), halfExtents: DVec3(0.3, 0.25, 5.5)))
+        s.append(.box(center: DVec3(-5.8, 0.25, 0), halfExtents: DVec3(0.3, 0.25, 5.5)))
+        for sx in [-1.0, 1.0] {
+            for sz in [-1.0, 1.0] {
+                s.append(.box(center: DVec3(sx * Double(legX), 6, sz * Double(legZ)), halfExtents: DVec3(0.85, 6, 0.85)))
+            }
+        }
+        return s
+    }
+
     /// Tapered leg as a box-like frustum (bottom size → top size), built from a 4-sided lathe so normals are clean.
     static func taperedLeg(base: Vec3, height: Float, bottom: Float, top: Float) -> MeshData {
         var m = MeshData()

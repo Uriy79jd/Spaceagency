@@ -54,6 +54,7 @@ final class GameEngine {
     let camera = OrbitCamera()
     let particles = ParticleSystem()
     let audio = SynthAudio()
+    let impingement = ImpingementSystem()
 
     private(set) var engineEntity: Entity?
     private(set) var sim: RaptorSim?
@@ -100,6 +101,7 @@ final class GameEngine {
         outdoor = UserDefaults.standard.object(forKey: "sceneOutdoor") as? Bool ?? true
         if args.contains("-hangar") { outdoor = false }
         ui.outdoor = outdoor
+        configureImpingementSurfaces()
         frameCamera()
         if demoScreenshot {
             placeEngine(at: mountPoint)
@@ -116,8 +118,14 @@ final class GameEngine {
     func setScene(outdoor o: Bool) {
         if let s = sim, s.phase != .safed { return }
         outdoor = o
+        configureImpingementSurfaces()
         if let e = engineEntity { e.position = mountPoint }
         frameCamera()
+    }
+
+    private func configureImpingementSurfaces() {
+        impingement.surfaces = outdoor ? TestSiteMesh.impingementSurfaces()
+                                       : [.plane(point: DVec3(0, 0, 0), normal: DVec3(0, 1, 0))]
     }
 
     func frameCamera() {
@@ -259,6 +267,7 @@ final class GameEngine {
         guard let s = sim, let e = engineEntity else { return }
         let geo = engineGeometry(e, s)
         s.exitHeight = max(geo.exit.y, 0.5)
+        s.impingement = geo.hit
         s.step(dt: dt)
         // far plume lags the nozzle (gas inertia / transport delay)
         farAxis += (s.gimbal.exhaustAxis - farAxis) * (1 - exp(-dt / 0.25))
@@ -271,6 +280,7 @@ final class GameEngine {
         var axis: DVec3
         var impingement: DVec3
         var rotation: simd_quatd
+        var hit: ImpingementHit
     }
 
     private func engineGeometry(_ e: Entity, _ s: RaptorSim) -> EngineGeometry {
@@ -279,10 +289,9 @@ final class GameEngine {
         let exitLocal = DVec3(0, -Double(RaptorMesh.height), 0)
         let exit = e.position + pivot + simd_act(q, exitLocal - pivot)
         let axis = s.gimbal.exhaustAxis
-        let t = exit.y / max(-axis.y, 0.2)
-        var imp = exit + axis * t
-        imp.y = 0
-        return EngineGeometry(exit: exit, axis: axis, impingement: imp, rotation: q)
+        let hit = impingement.cast(origin: exit, direction: axis)
+        let imp: DVec3 = hit.hit ? hit.point : exit + axis * 200
+        return EngineGeometry(exit: exit, axis: axis, impingement: imp, rotation: q, hit: hit)
     }
 
     private func emitParticles(dt: Double, sim s: RaptorSim, geo: EngineGeometry) {
