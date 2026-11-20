@@ -34,7 +34,8 @@ enum TestSiteMesh {
     /// Collidable surfaces for plume impingement (mirrors `siteSDF` in ShaderCommon.h): pad/apron plane,
     /// deflector curbs, the four legs.
     static func impingementSurfaces() -> [ImpingementSurface] {
-        var s: [ImpingementSurface] = [.plane(point: DVec3(0, 0, 0), normal: DVec3(0, 1, 0))]
+        // ground (with the TV-1 pad's flame trench carved out) + trench water + landing zone, then the stand
+        var s: [ImpingementSurface] = TV1Site.surfaces()
         s.append(.box(center: DVec3(0, 0.35, -5.8), halfExtents: DVec3(6.1, 0.35, 0.3)))
         s.append(.box(center: DVec3(5.8, 0.25, 0), halfExtents: DVec3(0.3, 0.25, 5.5)))
         s.append(.box(center: DVec3(-5.8, 0.25, 0), halfExtents: DVec3(0.3, 0.25, 5.5)))

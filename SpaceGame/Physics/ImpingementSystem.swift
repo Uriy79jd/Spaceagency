@@ -6,16 +6,25 @@ import simd
 enum ImpingementSurface {
     case plane(point: DVec3, normal: DVec3)           // infinite plane (ground, landing pad)
     case box(center: DVec3, halfExtents: DVec3)       // axis-aligned solid (deck, curbs, legs, walls)
+    case groundWithTrench(trenchCenter: DVec3, trenchHalf: DVec3)   // y = 0 ground with a box trench cut out
+
+    static func boxDistance(_ p: DVec3, _ c: DVec3, _ h: DVec3) -> Double {
+        let q = simd_abs(p - c) - h
+        let outside = simd_length(simd_max(q, DVec3.zero))
+        let inside = min(max(q.x, max(q.y, q.z)), 0)
+        return outside + inside
+    }
 
     func distance(_ p: DVec3) -> Double {
         switch self {
         case let .plane(point, normal):
             return simd_dot(p - point, normal)
         case let .box(c, h):
-            let q = simd_abs(p - c) - h
-            let outside = simd_length(simd_max(q, DVec3.zero))
-            let inside = min(max(q.x, max(q.y, q.z)), 0)
-            return outside + inside
+            return ImpingementSurface.boxDistance(p, c, h)
+        case let .groundWithTrench(c, h):
+            // subtract the trench from the half-space below y = 0 (extended upward so the cut is open at the top)
+            let cut = ImpingementSurface.boxDistance(p, c + DVec3(0, 1, 0), h + DVec3(0, 1, 0))
+            return max(p.y, -cut)
         }
     }
 }

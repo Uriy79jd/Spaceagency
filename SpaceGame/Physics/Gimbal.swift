@@ -14,6 +14,7 @@ struct GimbalState {
     var maxRate: Double = 25 * .pi / 180
     var naturalFreq: Double = 11      // rad/s
     var damping: Double = 0.55        // < 0.7 → small overshoot then settle
+    var pitchStuck = false            // failure injection: actuator seized (holds its last angle)
 
     mutating func step(dt: Double) {
         func axis(_ x: inout Double, _ v: inout Double, _ cmd: Double) {
@@ -22,7 +23,7 @@ struct GimbalState {
             v = clampd(v + a * dt, -maxRate, maxRate)
             x = clampd(x + v * dt, -maxAngle * 1.02, maxAngle * 1.02)
         }
-        axis(&pitch, &pitchRate, cmdPitch)
+        if pitchStuck { pitchRate = 0 } else { axis(&pitch, &pitchRate, cmdPitch) }
         axis(&yaw, &yawRate, cmdYaw)
     }
 

@@ -93,6 +93,14 @@ final class RaptorSim {
     private(set) var failureEvents: Int = 0
     private var jitterRng = XorShift(seed: 77)
     private var jitter: Double = 0
+    // vehicle feed / test-scenario hooks
+    /// When true the propellant comes from an external tank model (vehicle) instead of the stand run tank.
+    var externalFeed = false
+    var externalFuelStarve: Double = 0           // 0…1 fuel-side starvation imposed by the feed system / scenario
+    var externalOxStarve: Double = 0             // 0…1 LOX starvation (flame-out when it reaches 1)
+    var startOvershoot: Double = 0               // hard-start scenario: chamber-pressure spike during ramp
+    var ignitionFailures: Int = 0                // slow/failed-ignition scenario: next N main ignitions do not light
+    private(set) var noLightEvents: Int = 0
     private(set) var timeSinceIgnition: Double = -1   // s since main ignition (−1 = not lit this run)
     var chillDuration: Double { fastStart ? 1.2 : 4.0 }
     /// Seconds until main-chamber ignition while starting (for the T− clock), nil otherwise.
@@ -215,6 +223,13 @@ final class RaptorSim {
             approach(&pcFrac, 0.10, 0.25)
             if phaseTime > 0.6 { enter(.mainIgnition) }
         case .mainIgnition:
+            if ignitionFailures > 0 {
+                // no light: torch fires but the chamber does not ignite → automatic abort to purge
+                approach(&pcFrac, 0.06, 0.1)
+                combustion = 0
+                if phaseTime > 0.5 { ignitionFailures -= 1; noLightEvents += 1; enter(.purge) }
+                break
+            }
             // Torch igniters light the gas-gas main chamber.
             approach(&vent, 0.0, 0.2)
             approach(&pcFrac, 0.28, 0.08)
@@ -224,7 +239,11 @@ final class RaptorSim {
         case .ramp:
             let t = clampd(phaseTime / 1.4, 0, 1)
             let s = t * t * (3 - 2 * t)
-            let target = 0.28 + (throttleActual - 0.28) * s
+            var target = 0.28 + (throttleActual - 0.28) * s
+            if startOvershoot > 0 {
+                // hard start: pressure spike as excess propellant lights at once, rough combustion
+                target *= 1 + startOvershoot * exp(-pow((phaseTime - 1.15) / 0.22, 2)) + 0.1 * startOvershoot * sin(phaseTime * 90)
+            }
             approach(&pcFrac, target, 0.06)
             approach(&combustion, 1, 0.05)
             approach(&rpmFrac, sqrt(pcFrac), 0.12)
@@ -232,13 +251,14 @@ final class RaptorSim {
         case .mainstage:
             // fuel starvation: as the CH4 run tank empties, fuel-pump inlet pressure falls and the
             // mixture ratio climbs oxidiser-rich; chamber pressure sags and becomes rough
-            let starve = smoothstepd(0.10, 0.0, ch4Level)
+            let starve = fuelStarve
             jitter += (jitterRng.unitD() * 2 - 1 - jitter) * min(1, dt * 25)
             let pcTarget = throttleActual * (1 - 0.55 * starve) * (1 + 0.18 * instability * jitter)
             approach(&pcFrac, pcTarget, 0.12)
             combustion = 1
             approach(&rpmFrac, sqrt(pcFrac), 0.12)
-            if ch4Level <= 0.0005 || (richTime > 4.0 && engineRich > 0.85) { enter(.failure) }
+            if (!externalFeed && ch4Level <= 0.0005) || externalFuelStarve >= 0.999 || externalOxStarve >= 0.999
+                || (richTime > 4.0 && engineRich > 0.85) { enter(.failure) }
         case .shutdown:
             // Main valves close: chamber pressure tail-off of a few hundred ms, pumps spin down.
             pcFrac *= exp(-dt / 0.12)
@@ -269,8 +289,11 @@ final class RaptorSim {
         computePlume()
     }
 
+    /// Fuel-side starvation from the stand run tank or the vehicle feed system.
+    var fuelStarve: Double { max(externalFeed ? 0 : smoothstepd(0.10, 0.0, ch4Level), externalFuelStarve) }
+
     private func computePropellant(dt: Double) {
-        let starve = smoothstepd(0.10, 0.0, ch4Level)
+        let starve = fuelStarve
         // O/F: nominal 3.6 → up to ~8 as fuel flow collapses
         let mrTarget = def.mixtureRatio + 4.6 * starve * starve
         mixtureRatio += (mrTarget - mixtureRatio) * min(1, dt * 3)
@@ -281,8 +304,10 @@ final class RaptorSim {
         richTime = engineRich > 0.6 ? richTime + dt : max(0, richTime - dt * 2)
         let fuelMdot = massFlow / (1 + mixtureRatio)
         let oxMdot = massFlow - fuelMdot
-        ch4Level = max(0, ch4Level - fuelMdot * dt / ch4Capacity)
-        loxLevel = max(0, loxLevel - oxMdot * dt / loxCapacity)
+        if !externalFeed {
+            ch4Level = max(0, ch4Level - fuelMdot * dt / ch4Capacity)
+            loxLevel = max(0, loxLevel - oxMdot * dt / loxCapacity)
+        }
         let wallTarget = 293 + (650 + 2200 * engineRich) * combustion * max(pcFrac, 0.3)
         chamberWallTemp += (wallTarget - chamberWallTemp) * min(1, dt / (wallTarget > chamberWallTemp ? 1.5 : 12))
     }
