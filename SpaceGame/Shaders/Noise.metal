@@ -92,3 +92,68 @@ kernel void noiseDetailKernel(texture3d<float, access::write> out [[texture(0)]]
     out.write(float4(w, 0.0, 0.0, 1.0), gid);
 }
 
+
+// ---------------- 2D tileable material detail map (512² rgba16f, mipmapped), generated once ----------------
+// Procedural "texture set" for the PBR materials (no image assets):
+//   r = brushed-metal streaks (varies fast along texture y, slowly along x → streaks run along x)
+//   g = crack network (Worley F2−F1 edges, masked so only some cells crack)
+//   b = low-frequency fbm (stains, roughness variation)
+//   a = fine grain
+inline float vnoisePer(float2 p, int2 per, int salt) {
+    int2 i0 = int2(floor(p));
+    float2 f = p - floor(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    int2 i1 = i0 + int2(1, 1);
+    int2 a = ((i0 % per) + per) % per, b = ((i1 % per) + per) % per;
+    float v00 = rand3(int3(a.x, a.y, salt)).x, v10 = rand3(int3(b.x, a.y, salt)).x;
+    float v01 = rand3(int3(a.x, b.y, salt)).x, v11 = rand3(int3(b.x, b.y, salt)).x;
+    return mix(mix(v00, v10, u.x), mix(v01, v11, u.x), u.y);
+}
+inline float worleyEdge2(float2 p, int period) {
+    int2 i0 = int2(floor(p));
+    float2 f = p - floor(p);
+    float d1 = 8.0, d2 = 8.0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            int2 c = i0 + int2(x, y);
+            int2 w = ((c % period) + period) % period;
+            float2 r = rand3(int3(w.x, w.y, 7)).xy;
+            float2 d = float2(float(x), float(y)) + r - f;
+            float dd = dot(d, d);
+            if (dd < d1) { d2 = d1; d1 = dd; } else if (dd < d2) { d2 = dd; }
+        }
+    }
+    return sqrt(d2) - sqrt(d1);
+}
+
+kernel void materialDetailKernel(texture2d<float, access::write> outTex [[texture(0)]],
+                                 uint2 gid [[thread_position_in_grid]]) {
+    uint W = outTex.get_width(), H = outTex.get_height();
+    if (gid.x >= W || gid.y >= H) return;
+    float2 uv = (float2(gid) + 0.5) / float2(float(W), float(H));
+    // brushed streaks
+    float br = 0.0, amp = 0.5;
+    for (int o = 0; o < 3; o++) {
+        int2 per = int2(4 << o, 128 << o);
+        br += amp * vnoisePer(uv * float2(per), per, 11 + o);
+        amp *= 0.5;
+    }
+    br /= 0.875;
+    // cracks: two scales of cell edges, only where a low-frequency mask allows
+    float e1 = worleyEdge2(uv * 10.0, 10);
+    float e2 = worleyEdge2(uv * 26.0 + 3.7, 26);
+    float mask = vnoisePer(uv * 6.0, int2(6, 6), 3);
+    float crack = (1.0 - smoothstep(0.0, 0.045, e1)) * smoothstep(0.45, 0.65, mask)
+                + (1.0 - smoothstep(0.0, 0.035, e2)) * smoothstep(0.62, 0.8, mask) * 0.7;
+    crack = clamp(crack, 0.0, 1.0);
+    // stains / variation
+    float fb = 0.0; amp = 0.5;
+    for (int o = 0; o < 4; o++) {
+        int2 per = int2(4 << o, 4 << o);
+        fb += amp * vnoisePer(uv * float2(per), per, 21 + o);
+        amp *= 0.5;
+    }
+    fb /= 0.9375;
+    float grain = vnoisePer(uv * 128.0, int2(128, 128), 31) * 0.6 + vnoisePer(uv * 256.0, int2(256, 256), 32) * 0.4;
+    outTex.write(float4(br, crack, fb, grain), gid);
+}

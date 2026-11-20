@@ -116,6 +116,7 @@ inline float decalOne(float s, float t) {
 }
 
 struct MaterialSample {
+    float aniso;             // 0 isotropic, 1 brushed (highlights stretched across the brushing direction)
     float3 albedo;
     float metallic;
     float rough;
@@ -128,14 +129,17 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
                             constant FrameUniforms& f [[buffer(1)]],
                             constant DrawUniforms& d [[buffer(2)]],
                             depth2d<float> shadowMap [[texture(0)]],
-                            texturecube<float> envMap [[texture(1)]]) {
+                            texturecube<float> envMap [[texture(1)]],
+                            texture2d<float> detailTex [[texture(2)]]) {
     constexpr sampler envS(filter::linear, mip_filter::linear);
+    constexpr sampler detS(filter::linear, mip_filter::linear, address::repeat);
     float3 V = normalize(-in.worldPos);
     float3 Ng = normalize(in.normal);
     float3 wpAbs = in.worldPos + f.cameraWorld.xyz;
     int kind = int(d.params.z + 0.5);
 
     MaterialSample m;
+    m.aniso = 0.0;
     m.albedo = d.baseColor.rgb;
     m.metallic = d.params.x;
     m.rough = d.params.y;
@@ -160,6 +164,15 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         m.albedo *= 1.0 - 0.55 * joint;
         m.ao *= 1.0 - 0.5 * joint;
         h = -joint * 0.01 + (n3 - 0.5) * 0.0015 + (n2 - 0.5) * 0.002;
+        // procedural detail map: crack network (more cracking / spalling in the blast zone), grain
+        float4 dt = detailTex.sample(detS, p * 0.07);
+        float4 dg = detailTex.sample(detS, p * 0.9);
+        float blast = 1.0 - smoothstep(4.0, 14.0, length(p - f.pad.xy));
+        float crack = dt.g * (0.55 + 0.45 * blast);
+        m.albedo *= (1.0 - 0.45 * crack) * (0.9 + 0.2 * dg.a);
+        m.rough = clamp(m.rough + 0.1 * (dg.a - 0.5) + 0.1 * crack, 0.3, 1.0);
+        m.ao *= 1.0 - 0.35 * crack;
+        h += -crack * 0.006 + (dg.a - 0.5) * 0.0015;
         // tyre / oil stains
         float stain = smoothstep(0.62, 0.8, fbm2(p * 0.12 + 7.3, 3));
         m.albedo *= 1.0 - 0.25 * stain;
@@ -188,6 +201,16 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         float heatZone = smoothstep(-2.25, -1.62, lp.y) * (1.0 - smoothstep(-1.62, -1.5, lp.y));
         m.albedo = mix(m.albedo, float3(0.16, 0.085, 0.05), heatZone * (0.35 + 0.4 * n1));
         m.metallic = mix(m.metallic, 0.45, heatZone * 0.5);
+        // blue-gold heat discoloration of the bare alloy under the burnt coating (straw → bronze → purple → blue
+        // going down the bell), streaky along the flow
+        float4 dn = detailTex.sample(detS, float2(in.uv.x * 0.6, lp.y * 0.25));
+        float tintH = clamp((-1.9 - lp.y) / 1.15 + 0.25 * (dn.b - 0.5), 0.0, 1.0);
+        float bare = smoothstep(0.35, 0.65, dn.b + 0.35 * (1.0 - smoothstep(-2.0, -2.8, lp.y))) * step(lp.y, -1.9);
+        float3 tint = float3(0.62, 0.60, 0.56) * temperTint(tintH);
+        m.albedo = mix(m.albedo, tint, bare * 0.85);
+        m.metallic = mix(m.metallic, 0.9, bare);
+        m.rough = mix(m.rough, 0.32 + 0.1 * dn.r, bare);
+        m.aniso = bare * 0.6;
         // circumferential weld seams on the bell
         float v = lp.y;
         float seam = 0.0;
@@ -231,8 +254,9 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
     } else if (kind == 5) {
         // ---- brushed / machined metal: circumferential brushing, roughness variation, temper tint ----
         float3 lp = in.localPos;
-        float brush = vnoise2(float2(uv.x * 2.0, uv.y * 900.0));
-        float n1 = fbm3(lp * 5.0, 3);
+        float brush = detailTex.sample(detS, float2(uv.x * 0.8, uv.y * 3.0)).r;
+        float n1 = detailTex.sample(detS, lp.xz * 0.7 + lp.y * 0.31).b;
+        m.aniso = 1.0;
         m.rough = clamp(m.rough + 0.08 * (brush - 0.5) + 0.08 * (n1 - 0.5), 0.05, 0.95);
         h += (brush - 0.5) * 0.0002;
         float heat = in.uv.z;
@@ -276,12 +300,27 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         // ---- cryogenic run tank: brushed stainless with frost, thicker toward the bottom ----
         float3 p = wpAbs;
         float3 lp = in.localPos;
-        float brush = vnoise2(float2(atan2(lp.z, lp.x) * 400.0, lp.y * 3.0));
-        m.rough = clamp(m.rough + 0.08 * (brush - 0.5), 0.15, 0.5);
-        float hN = clamp((p.y - 14.0) / 14.6, 0.0, 1.0);        // 0 at the tank base, 1 at the top
+        // circumferential brushing (streaks along u = arc length), weld seams: rings every 1.8 m, vertical every ~3.5 m
+        float4 dtk = detailTex.sample(detS, float2(in.uv.x * 0.35, in.uv.y * 0.12));
+        float brush = dtk.r;
+        m.rough = clamp(m.rough + 0.10 * (brush - 0.5) + 0.06 * (dtk.b - 0.5), 0.12, 0.5);
+        m.aniso = 1.0;
+        float ringD = abs(fract(lp.y / 1.8 + 0.5) - 0.5) * 1.8;
+        float vertD = abs(fract(in.uv.x / 3.53 + 0.5) - 0.5) * 3.53;
+        float seamD = min(ringD, vertD);
+        float bead = 1.0 - smoothstep(0.004, 0.012, seamD);
+        float heatAff = 1.0 - smoothstep(0.01, 0.045, seamD);
+        m.albedo *= mix(float3(1.0), temperTint(0.25 + 0.4 * dtk.a), heatAff * 0.5);
+        m.rough = mix(m.rough, 0.45, bead);
+        h += bead * 0.0015 * (1.0 - seamD / 0.012);
+        bool vehicle = d.extra.z > 0.5;
+        float hN = vehicle ? clamp((lp.y - 4.2) / 19.4, 0.0, 1.0)
+                           : clamp((p.y - 14.0) / 14.6, 0.0, 1.0);   // 0 at the tank base, 1 at the top
         float fn = fbm3(p * float3(1.6, 0.8, 1.6), 5);
         float frost = smoothstep(0.62 - 0.45 * (1.0 - hN), 0.70 - 0.40 * (1.0 - hN), fn);
         frost = max(frost, smoothstep(0.25, 0.0, hN) * 0.85);
+        if (vehicle) frost *= clamp(d.extra.w, 0.0, 1.0) * (0.75 + 0.25 * (1.0 - hN));  // fades after depressurisation
+        m.aniso *= 1.0 - frost;
         float crystals = vnoise2(p.xy * 60.0 + p.z * 13.0);
         m.albedo = mix(m.albedo, float3(0.86, 0.88, 0.90) * (0.9 + 0.1 * crystals), frost);
         m.metallic = mix(m.metallic, 0.0, frost);
@@ -325,6 +364,9 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         h = form * 0.004 + (n2 - 0.5) * 0.004;
         m.rough = clamp(m.rough + 0.1 * (streak - 0.5), 0.6, 1.0);
         m.ao *= 0.85 + 0.15 * streak;
+        float lc = detailTex.sample(detS, float2(horiz, p.y) * 0.11).g;
+        m.albedo *= 1.0 - 0.4 * lc;
+        h -= lc * 0.004;
     }
 
     m.N = perturbNormal(Ng, in.worldPos, h);
@@ -348,7 +390,22 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
             float NoH = clamp(dot(N, H), 0.0, 1.0);
             float VoH = clamp(dot(V, H), 0.0, 1.0);
             float3 F = F_Schlick(f0, VoH);
-            float3 spec = D_GGX(NoH, a) * V_SmithGGXCorrelated(NoV, NoL, a) * F;
+            float D = D_GGX(NoH, a);
+            if (m.aniso > 0.01) {
+                // brushed metal: tangent along the brushing (horizontal around upright parts)
+                float3 Tg = cross(float3(0.0, 1.0, 0.0), N);
+                float tl = length(Tg);
+                if (tl > 0.2) {
+                    Tg /= tl;
+                    float3 Bg = cross(N, Tg);
+                    float at = max(a * mix(1.0, 0.45, m.aniso), 0.002);
+                    float ab = min(a * mix(1.0, 2.4, m.aniso), 1.0);
+                    float th = dot(Tg, H) / at, bh = dot(Bg, H) / ab;
+                    float dd = th * th + bh * bh + NoH * NoH;
+                    D = 1.0 / (M_PI_F * at * ab * dd * dd + 1e-7);
+                }
+            }
+            float3 spec = D * V_SmithGGXCorrelated(NoV, NoL, a) * F;
             float3 diff = diffColor * (1.0 / M_PI_F) * (1.0 - F);
             color += (diff + spec) * f.lightColor.rgb * f.lightDir.w * NoL * sh;
         }

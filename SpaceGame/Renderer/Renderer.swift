@@ -31,6 +31,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var particleUpdatePipeline: MTLComputePipelineState!
     private var noiseBasePipeline: MTLComputePipelineState!
     private var noiseDetailPipeline: MTLComputePipelineState!
+    private var materialDetailPipeline: MTLComputePipelineState!
     private var fxaaPipeline: MTLRenderPipelineState!
     private var envGenPipeline: MTLComputePipelineState!
     private var envPrefilterPipeline: MTLComputePipelineState!
@@ -60,6 +61,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var noiseBaseTex: MTLTexture?
     private var noiseDetailTex: MTLTexture?
     private var noiseReady = false
+    private var materialDetailTex: MTLTexture?       // 512² tileable procedural PBR detail map (mipmapped)
     private var aoTex: MTLTexture?
     private var ldr: MTLTexture?
     private var bloomDown: [MTLTexture] = []
@@ -179,6 +181,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         d.usage = [.shaderRead, .shaderWrite]
         d.storageMode = .private
         noiseDetailTex = device.makeTexture(descriptor: d)
+        let m = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 512, height: 512, mipmapped: true)
+        m.usage = [.shaderRead, .shaderWrite]
+        m.storageMode = .private
+        materialDetailTex = device.makeTexture(descriptor: m)
     }
 
     /// Generates the tileable 3D noise once (first frame).
@@ -191,7 +197,16 @@ final class Renderer: NSObject, MTKViewDelegate {
         enc.setComputePipelineState(dp)
         enc.setTexture(dt, index: 0)
         enc.dispatchThreads(MTLSize(width: 32, height: 32, depth: 32), threadsPerThreadgroup: MTLSize(width: 4, height: 4, depth: 4))
+        if let mp = materialDetailPipeline, let mt = materialDetailTex {
+            enc.setComputePipelineState(mp)
+            enc.setTexture(mt, index: 0)
+            enc.dispatchThreads(MTLSize(width: mt.width, height: mt.height, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        }
         enc.endEncoding()
+        if let mt = materialDetailTex, let blit = cb.makeBlitCommandEncoder() {
+            blit.generateMipmaps(for: mt)
+            blit.endEncoding()
+        }
         noiseReady = true
     }
 
@@ -262,6 +277,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         particleUpdatePipeline = makeCompute("particleUpdate")
         noiseBasePipeline = makeCompute("noiseBaseKernel")
         noiseDetailPipeline = makeCompute("noiseDetailKernel")
+        materialDetailPipeline = makeCompute("materialDetailKernel")
         fxaaPipeline = makeRender("fullscreenVertex", "fxaaFragment", colors: [.bgra8Unorm], depth: .invalid)
         envGenPipeline = makeCompute("envGenerate")
         envPrefilterPipeline = makeCompute("envPrefilter")
@@ -544,6 +560,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
             enc.setFragmentTexture(shadowMap, index: 0)
             enc.setFragmentTexture(envSpec, index: 1)
+            enc.setFragmentTexture(materialDetailTex, index: 2)
             drawScene(enc, fs: fs, shadowPass: false)
             if let sky = skyPipeline(samples: msaa) {
                 enc.setRenderPipelineState(sky)
