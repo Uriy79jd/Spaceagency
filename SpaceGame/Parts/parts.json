@@ -1,0 +1,26 @@
+{
+  "parts": [
+    {
+      "id": "raptor3",
+      "name": "Raptor 3",
+      "category": "engine",
+      "mesh": "raptor3",
+      "massKg": 1525,
+      "heightM": 3.10,
+      "exitDiameterM": 1.33,
+      "chamberPressureBar": 350,
+      "thrustSeaLevelN": 2745000,
+      "expansionRatio": 34.34,
+      "gamma": 1.20,
+      "cStar": 1830,
+      "mixtureRatio": 3.6,
+      "minThrottle": 0.40,
+      "maxGimbalDeg": 15,
+      "gimbalRateDegS": 25,
+      "oxPumpRPM": 20000,
+      "fuelPumpRPM": 30000,
+      "pickRadius": 0.75,
+      "description": "Full-flow staged combustion methalox engine, sea-level nozzle."
+    }
+  ]
+}

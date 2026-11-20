@@ -1,0 +1,60 @@
+name: Build unsigned IPA (Space Agency)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [space-game]
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        id: build
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          XC=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$XC" ] && sudo xcode-select -s "$XC"
+          xcodebuild -version | tee build.log
+          # Xcode 26 ships the Metal compiler as a separate component
+          xcodebuild -downloadComponent MetalToolchain 2>&1 | tail -3 | tee -a build.log || true
+          brew install xcodegen >/dev/null
+          xcodegen 2>&1 | tee -a build.log
+          xcodebuild build \
+            -project SpaceGame.xcodeproj -scheme SpaceGame \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            2>&1 | tee -a build.log
+
+      - name: Print errors
+        if: always()
+        run: |
+          echo "==== ERRORS ===="
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" build.log | sort -u | head -150 || true
+          echo "==== END ERRORS ===="
+
+      - name: Package IPA
+        if: steps.build.outcome == 'success'
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/SpaceGame.app Payload/
+          APP=Payload/SpaceGame.app
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" "$APP/Info.plist" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${{ github.run_number }}" "$APP/Info.plist"
+          codesign --force --sign - "$APP"
+          zip -qry SpaceAgency.ipa Payload
+
+      - name: Upload IPA artifact
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpaceAgency-ipa-${{ github.run_number }}
+          path: SpaceAgency.ipa
+
+      - name: Fail if build failed
+        if: steps.build.outcome != 'success'
+        run: exit 1
