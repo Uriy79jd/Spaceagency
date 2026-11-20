@@ -53,6 +53,7 @@ struct FrameState {
     var shadowCenter: Vec3? = nil                 // world, when the shadow map should follow a vehicle
     var vehicleKey = SIMD4<Float>(0, 0, 0, 0)     // changes whenever the vehicle moved (shadow cache key)
     var copper: Float = 0
+    var wind = Vec3(1.2, 0, 0.4)                  // surface wind (world, m/s) for grass / steam
 }
 
 /// Game/editor core: owns the world, fixed-timestep simulation, camera, input and selection.
@@ -681,6 +682,7 @@ final class GameEngine {
                 if i == 0 { f.actuator0 = pair } else { f.actuator1 = pair }
             }
             f.particleSim = particleSimUniforms(geo: geo, sim: s)
+            f.wind = Vec3(f.particleSim.wind.x, f.particleSim.wind.y, f.particleSim.wind.z)
         } else if let g = ghostPos {
             let base = float4x4(translation: (g - cam).float)
             f.engineFixedModel = base

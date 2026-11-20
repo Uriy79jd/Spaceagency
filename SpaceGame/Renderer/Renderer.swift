@@ -20,6 +20,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     // pipelines
     private var pbrPipelines: [Int: MTLRenderPipelineState] = [:]
     private var skyPipelines: [Int: MTLRenderPipelineState] = [:]
+    private var grassPipelines: [Int: MTLRenderPipelineState] = [:]
     private var shadowPipeline: MTLRenderPipelineState!
     private var aoApplyPipeline: MTLRenderPipelineState!
     private var plumePipeline: MTLRenderPipelineState!
@@ -228,6 +229,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let p = pbrPipelines[samples] { return p }
         let p = makeRender("pbrVertex", "pbrFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true)
         pbrPipelines[samples] = p
+        return p
+    }
+
+    private func grassPipeline(samples: Int) -> MTLRenderPipelineState? {
+        if let p = grassPipelines[samples] { return p }
+        let p = makeRender("grassVertex", "grassFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
+        grassPipelines[samples] = p
         return p
     }
 
@@ -588,6 +596,30 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setFragmentTexture(envSpec, index: 1)
             enc.setFragmentTexture(materialDetailTex, index: 2)
             drawScene(enc, fs: fs, shadowPass: false)
+            // instanced grass around the camera (skipped high above the ground)
+            if outdoor && fs.cameraWorld.y < 150, let gp = grassPipeline(samples: msaa) {
+                let n = q.grassCells
+                let cell = q.grassCell
+                let half = Float(n) * cell * 0.5
+                let fwd = Vec3(-viewM.columns.0.z, -viewM.columns.1.z, -viewM.columns.2.z)
+                var fl = SIMD2<Float>(fwd.x, fwd.z)
+                fl = simd_length(fl) > 1e-3 ? simd_normalize(fl) : SIMD2<Float>(0, -1)
+                let camXZ = SIMD2<Float>(Float(fs.cameraWorld.x), Float(fs.cameraWorld.z))
+                var c = camXZ + fl * half * 0.55
+                c = (c / cell).rounded(.toNearestOrAwayFromZero) * cell
+                let impW = fs.impingement + fs.cameraWorld.float
+                var gpar = GrassParams(grid: Vec4(c.x, c.y, cell, Float(n)),
+                                       blast: Vec4(impW.x, impW.z, Float(pl.wallJetRadius), Float(pl.groundFactor) * Float(pl.active)),
+                                       misc: Vec4(Float(fs.time.truncatingRemainder(dividingBy: 1000)), fs.wind.x, fs.wind.z, impW.y))
+                enc.setRenderPipelineState(gp)
+                enc.setCullMode(.none)
+                enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                enc.setVertexBytes(&gpar, length: MemoryLayout<GrassParams>.stride, index: 2)
+                enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                enc.setFragmentTexture(shadowMap, index: 0)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 7, instanceCount: n * n)
+                enc.setCullMode(.back)
+            }
             if let sky = skyPipeline(samples: msaa) {
                 enc.setRenderPipelineState(sky)
                 enc.setDepthStencilState(depthSky)
