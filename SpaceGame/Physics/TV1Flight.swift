@@ -76,6 +76,7 @@ final class TV1Flight {
     private var predictedStop = 1e9
     private var hoverTimer = 0.0
     private var attitudeTarget = DVec3(0, 1, 0)
+    private var ballisticHop = false
     let substeps = 2                             // 2 × 1/120 s → 240 Hz rigid body
 
     static let timelineEvents = ["LIFTOFF", "MECO", "APOGEE", "COAST", "LANDING BURN", "TOUCHDOWN", "SAFING"]
@@ -94,6 +95,7 @@ final class TV1Flight {
         }
         vehicle = TV1Vehicle(fill: fill)
         vehicle.place(at: pad + DVec3(0, -0.01, 0))
+        vehicle.holdDown = true                 // on the pad the hold-down clamps are closed until release
         if profile == .hover { landAtPad = true }
         engine.externalFeed = true
         engine.throttleSlew = 1.6
@@ -407,14 +409,30 @@ final class TV1Flight {
             setThrottleFor(accel: 1.6 * (vt - vy))
             holdHorizontal(target: padCenter, maxTilt: 0.06)
             if abs(h - targetApogee) < 2 && abs(vy) < 0.8 { hoverTimer += dt } else { hoverTimer = max(0, hoverTimer - dt * 0.5) }
-            if hoverTimer > 4 { hoverTimer = 0; enter(.divert); event("MECO") }
+            let lowProp = v.tanks.burnTime(massFlow: max(engine.massFlow, 1), mixtureRatio: engine.def.mixtureRatio) < 30
+            // a light vehicle can't hover: at minimum throttle it still out-thrusts its weight. Cut at the hop
+            // height and fly it like the 10 km profile (coast → predictor-timed relight → landing burn).
+            let twMin = engine.def.minThrottle * thrustFull / (v.mass * TV1Vehicle.g0)
+            if twMin > 1.0 && h > targetApogee - 8 && vy > 0 {
+                warn("T/W > 1 AT MIN THROTTLE · BALLISTIC HOP")
+                ballisticHop = true
+                engine.requestShutdown()
+                event("MECO")
+                enter(.coast)
+                break
+            }
+            if hoverTimer > 4 || phaseTime > 30 || lowProp { hoverTimer = 0; enter(.divert); event("MECO") }
         case .divert:
             let vt = clampd(0.45 * (targetApogee - h), -3, 3)
             setThrottleFor(accel: 1.6 * (vt - vy))
             let tgt = horizontalTarget()
             holdHorizontal(target: tgt, maxTilt: 0.14)
             let dxy = DVec3(tgt.x - v.position.x, 0, tgt.z - v.position.z)
-            if simd_length(dxy) < 1.5 && simd_length(DVec3(v.velocity.x, 0, v.velocity.z)) < 0.6 {
+            // settle over the target, but never hover indefinitely (gusts can keep it a few metres off and the
+            // landing guidance nulls the rest): go after 10 s within 6 m, after 20 s regardless, or on low propellant
+            let settled = simd_length(dxy) < 1.5 && simd_length(DVec3(v.velocity.x, 0, v.velocity.z)) < 0.6
+            let lowProp = v.tanks.burnTime(massFlow: max(engine.massFlow, 1), mixtureRatio: engine.def.mixtureRatio) < 25
+            if settled || (phaseTime > 10 && simd_length(dxy) < 6) || phaseTime > 20 || lowProp {
                 event("APOGEE"); event("COAST"); event("LANDING BURN")
                 enter(.landingBurn)
             }
@@ -450,7 +468,7 @@ final class TV1Flight {
         let vtd = 1.2
         let hEff = max(h - 0.05, 0.3)
         var aReq: Double
-        if profile == .hover && phase == .landingBurn {
+        if profile == .hover && phase == .landingBurn && !ballisticHop {
             let vt = -clampd(0.3 * h, 0.9, 6)
             aReq = 1.8 * (vt - vy)
         } else if vy < -vtd {
@@ -503,6 +521,8 @@ final class TV1Flight {
 
     private func runManual(dt: Double) {
         let v = vehicle
+        // manual launch: the clamps open once the engine reaches mainstage (the player then owns the throttle)
+        if v.holdDown && missionTime < 0 && engine.phase == .mainstage && engine.combustion > 0.9 { v.holdDown = false }
         attitudeTarget = DVec3(0, 1, 0)
         if assistHover && engine.phase.isRunning {
             let vt = 0.0

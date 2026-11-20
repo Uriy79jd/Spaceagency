@@ -9,13 +9,15 @@ enum TV1Site {
     static let landingZone = DVec3(-400, 0, -300)
     static let padHalf = 20.0
     static let lzRadius = 15.0
-    /// Flame trench: runs from just behind the vehicle axis out along +X, 4 m wide, 3.5 m deep.
+    /// Flame trench: runs from just behind the vehicle axis out along +X, 3.2 m wide, 3.5 m deep.
+    /// Narrower than the Ø5.44 m skirt foot ring on purpose: the ring must bear on the deck on both lips of the
+    /// trench (7 of its 8 contact points), otherwise the vehicle stands on a knife edge and tips into the trench.
     static var trenchCenter: DVec3 { padCenter + DVec3(13, -1.75, 0) }
-    static let trenchHalf = DVec3(15.5, 1.75, 2.0)
+    static let trenchHalf = DVec3(15.5, 1.75, 1.6)
     /// Flowing water in the trench (surface 2.6 m below the pad deck).
     static let waterLevel = -2.6
     static var waterCenter: DVec3 { padCenter + DVec3(13, waterLevel - 0.45, 0) }
-    static let waterHalf = DVec3(15.5, 0.45, 2.0)
+    static let waterHalf = DVec3(15.5, 0.45, 1.6)
 
     /// Ground with the trench carved out, the water body, the landing-zone slab.
     static func surfaces() -> [ImpingementSurface] {
