@@ -6,11 +6,11 @@ struct GlassPanel<Content: View>: View {
     init(@ViewBuilder _ content: () -> Content) { self.content = content() }
     var body: some View {
         content
-            .padding(12)
+            .padding(9)
             .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .fill(Color.black.opacity(0.55))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
             )
     }
 }
@@ -47,12 +47,12 @@ struct PartsTray: View {
 
     var body: some View {
         GlassPanel {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 7) {
                 TinyLabel(text: "Parts · Engines")
                 if ui.enginePlaced {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Raptor 3 is on the stand").font(.system(size: 13, weight: .medium)).foregroundColor(.white)
-                        Text("Tap the engine to open its controls.").font(.system(size: 11)).foregroundColor(.white.opacity(0.6))
+                        Text("Raptor 3 is on the stand").font(.system(size: 10, weight: .medium)).foregroundColor(.white)
+                        Text("Tap the engine to open its controls.").font(.system(size: 8.5)).foregroundColor(.white.opacity(0.6))
                         HStack {
                             Button("Controls") { ui.engineSelected = true }.buttonStyle(HUDButtonStyle(prominent: true))
                             Button("Remove") { engine.removeEngine() }.buttonStyle(HUDButtonStyle())
@@ -61,13 +61,13 @@ struct PartsTray: View {
                     }
                 } else {
                     VStack(spacing: 6) {
-                        RaptorGlyph().frame(width: 70, height: 88)
-                        Text("RAPTOR 3").font(.system(size: 12, weight: .semibold)).tracking(1).foregroundColor(.white)
-                        Text("280 tf · 617,000 lbf SL").font(.system(size: 9)).foregroundColor(.white.opacity(0.55))
+                        RaptorGlyph().frame(width: 50, height: 62)
+                        Text("RAPTOR 3").font(.system(size: 9.5, weight: .semibold)).tracking(0.8).foregroundColor(.white)
+                        Text("280 tf · 617,000 lbf SL").font(.system(size: 7)).foregroundColor(.white.opacity(0.55))
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(ui.dragging ? 0.14 : 0.06)))
+                    .padding(6)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(ui.dragging ? 0.14 : 0.06)))
                     .offset(dragOffset)
                     .gesture(
                         DragGesture(minimumDistance: 4, coordinateSpace: .global)
@@ -83,11 +83,11 @@ struct PartsTray: View {
                     )
                     .onTapGesture { engine.quickPlace() }
                     Text(ui.dragging ? (ui.dragSnaps ? "Release to mount on the stand" : "Drag onto the test stand") : "Drag onto the stand, or tap to place")
-                        .font(.system(size: 10)).foregroundColor(.white.opacity(0.6))
+                        .font(.system(size: 8)).foregroundColor(.white.opacity(0.6))
                 }
             }
         }
-        .frame(width: 210)
+        .frame(width: UIMetrics.panelWidth)
     }
 }
 
@@ -96,14 +96,17 @@ struct HUDButtonStyle: ButtonStyle {
     var destructive = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12, weight: .semibold))
-            .tracking(0.8)
+            .font(.system(size: 9, weight: .semibold))
+            .tracking(0.6)
+            .lineLimit(1)
             .foregroundColor(prominent ? .black : .white)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
             .background(
                 Capsule().fill(prominent ? Color.white : (destructive ? Color.red.opacity(0.55) : Color.white.opacity(0.14)))
             )
+            .frame(minHeight: UIMetrics.minTap)          // visual capsule is small, hit area stays 36 pt
+            .contentShape(Rectangle())
             .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }
@@ -115,20 +118,21 @@ struct EnginePanel: View {
 
     var body: some View {
         GlassPanel {
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("RAPTOR 3").font(.system(size: 14, weight: .semibold)).tracking(1.2).foregroundColor(.white)
-                        Text(ui.telemetry.phase.uppercased()).font(.system(size: 9, weight: .medium)).tracking(0.8)
+                        Text("RAPTOR 3").font(.system(size: 11, weight: .semibold)).tracking(1).foregroundColor(.white)
+                        Text(ui.telemetry.phase.uppercased()).font(.system(size: 7, weight: .medium)).tracking(0.6).lineLimit(1)
                             .foregroundColor(ui.running ? Color(red: 0.6, green: 0.8, blue: 1) : .white.opacity(0.55))
                     }
                     Spacer()
                     Button { ui.engineSelected = false } label: {
-                        Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundColor(.white.opacity(0.7))
-                            .frame(width: 26, height: 26).background(Circle().fill(Color.white.opacity(0.1)))
+                        Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundColor(.white.opacity(0.7))
+                            .frame(width: 20, height: 20).background(Circle().fill(Color.white.opacity(0.1)))
+                            .frame(width: 36, height: 36).contentShape(Rectangle())
                     }
                 }
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Button("START") { engine.start() }
                         .buttonStyle(HUDButtonStyle(prominent: true))
                         .disabled(ui.running || ui.starting)
@@ -142,18 +146,20 @@ struct EnginePanel: View {
                     HStack {
                         TinyLabel(text: "Throttle")
                         Spacer()
-                        Text(String(format: "%.0f%%", ui.throttle * 100)).font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundColor(.white)
+                        Text(String(format: "%.0f%%", ui.throttle * 100)).font(.system(size: 9, weight: .medium)).monospacedDigit().foregroundColor(.white)
                     }
                     Slider(value: $ui.throttle, in: 0.4...1.0)
                         .tint(.white)
+                        .controlSize(.mini)
                         .onChange(of: ui.throttle) { _, v in engine.setThrottle(v) }
                 }
                 Toggle(isOn: $ui.gimbalMode) {
-                    Text("GIMBAL MODE").font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(.white)
+                    Text("GIMBAL MODE").font(.system(size: 9, weight: .semibold)).tracking(0.6).foregroundColor(.white)
                 }
                 .tint(Color(red: 0.4, green: 0.65, blue: 1))
+                .controlSize(.mini)
                 if ui.gimbalMode {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 3) {
                         TinyLabel(text: "Test")
                         ForEach(GimbalPattern.allCases, id: \.self) { p in
                             Button(p.rawValue.uppercased()) { ui.gimbalPattern = p }
@@ -166,18 +172,18 @@ struct EnginePanel: View {
                 } label: {
                     HStack {
                         TinyLabel(text: showDetails ? "Hide telemetry" : "Telemetry")
-                        Image(systemName: showDetails ? "chevron.up" : "chevron.down").font(.system(size: 8)).foregroundColor(.white.opacity(0.5))
+                        Image(systemName: showDetails ? "chevron.up" : "chevron.down").font(.system(size: 7)).foregroundColor(.white.opacity(0.5))
                     }
                 }
                 if showDetails {
                     ScrollView {
                         TelemetryList(t: ui.telemetry)
                     }
-                    .frame(maxHeight: 150)
+                    .frame(height: 110)
                 }
             }
         }
-        .frame(width: 236)
+        .frame(width: UIMetrics.panelWidth)
     }
 }
 
@@ -209,11 +215,11 @@ struct TelemetryList: View {
 
     private func row(_ k: String, _ v: String, _ sub: String? = nil) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(k.uppercased()).font(.system(size: 8, weight: .semibold)).tracking(0.5).foregroundColor(.white.opacity(0.45))
+            Text(k.uppercased()).font(.system(size: 6.5, weight: .semibold)).tracking(0.4).foregroundColor(.white.opacity(0.45))
             Spacer(minLength: 6)
             VStack(alignment: .trailing, spacing: 0) {
-                Text(v).font(.system(size: 11, weight: .regular)).monospacedDigit().foregroundColor(.white)
-                if let s = sub { Text(s).font(.system(size: 8)).foregroundColor(.white.opacity(0.45)) }
+                Text(v).font(.system(size: 9, weight: .regular)).monospacedDigit().lineLimit(1).foregroundColor(.white)
+                if let s = sub { Text(s).font(.system(size: 6.5)).foregroundColor(.white.opacity(0.45)) }
             }
         }
     }
@@ -230,9 +236,9 @@ struct AltitudeSlider: View {
                 ZStack(alignment: .bottom) {
                     Capsule().fill(Color.white.opacity(0.12)).frame(width: 4)
                     Capsule().fill(Color.white.opacity(0.85)).frame(width: 4, height: max(4, h * value))
-                    Circle().fill(Color.white).frame(width: 18, height: 18)
+                    Circle().fill(Color.white).frame(width: 13, height: 13)
                         .shadow(color: .white.opacity(0.5), radius: 4)
-                        .offset(y: -h * value + 9)
+                        .offset(y: -h * value + 6.5)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .contentShape(Rectangle())
@@ -240,10 +246,10 @@ struct AltitudeSlider: View {
                     value = min(1, max(0, 1 - g.location.y / h))
                 })
             }
-            .frame(width: 40)
+            .frame(width: 36)
             TinyLabel(text: value >= 0.97 ? "Vac" : "SL")
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 7)
         .background(Capsule().fill(Color.black.opacity(0.4)))
     }
 }
@@ -252,18 +258,18 @@ struct AltitudeSlider: View {
 struct GimbalJoystick: View {
     let onChange: (SIMD2<Double>) -> Void
     @State private var knob: CGSize = .zero
-    private let radius: CGFloat = 54
+    private let radius: CGFloat = 40
 
     var body: some View {
         ZStack {
             Circle().fill(Color.black.opacity(0.35))
             Circle().stroke(Color.white.opacity(0.3), lineWidth: 1)
             Path { p in
-                p.move(to: CGPoint(x: radius, y: 8)); p.addLine(to: CGPoint(x: radius, y: radius * 2 - 8))
-                p.move(to: CGPoint(x: 8, y: radius)); p.addLine(to: CGPoint(x: radius * 2 - 8, y: radius))
+                p.move(to: CGPoint(x: radius, y: 6)); p.addLine(to: CGPoint(x: radius, y: radius * 2 - 6))
+                p.move(to: CGPoint(x: 6, y: radius)); p.addLine(to: CGPoint(x: radius * 2 - 6, y: radius))
             }
             .stroke(Color.white.opacity(0.15), lineWidth: 1)
-            Circle().fill(Color.white.opacity(0.9)).frame(width: 38, height: 38)
+            Circle().fill(Color.white.opacity(0.9)).frame(width: 26, height: 26)
                 .shadow(color: .white.opacity(0.4), radius: 5)
                 .offset(knob)
             VStack { Spacer(); TinyLabel(text: "Gimbal").padding(.bottom, 4) }

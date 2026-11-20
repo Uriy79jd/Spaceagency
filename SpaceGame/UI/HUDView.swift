@@ -10,8 +10,8 @@ struct TinyLabel: View {
     let text: String
     var body: some View {
         Text(text.uppercased())
-            .font(.system(size: 8, weight: .semibold))
-            .tracking(0.8)
+            .font(.system(size: 6.5, weight: .semibold))
+            .tracking(0.6)
             .foregroundColor(hudGrey)
     }
 }
@@ -22,7 +22,7 @@ struct ArcGauge: View {
     let value: String
     let unit: String
     let fraction: Double
-    var valueSize: CGFloat = 17
+    var valueSize: CGFloat = 13
 
     var body: some View {
         ZStack {
@@ -49,7 +49,7 @@ struct ArcGauge: View {
             }
             .padding(.horizontal, 6)
         }
-        .frame(width: 66, height: 66)
+        .frame(width: UIMetrics.gauge, height: UIMetrics.gauge)
     }
 }
 
@@ -64,13 +64,13 @@ struct EngineStatusCircle: View {
             ZStack {
                 Circle().fill(Color.black.opacity(0.25))
                 Circle().stroke(Color.white.opacity(0.35), lineWidth: 1.2)
-                Circle().stroke(Color.white.opacity(0.12), lineWidth: 1).padding(8)
+                Circle().stroke(Color.white.opacity(0.12), lineWidth: 1).padding(6)
                 Circle()
                     .fill(Color.white.opacity(level))
-                    .frame(width: 16, height: 16)
+                    .frame(width: 12, height: 12)
                     .shadow(color: .white.opacity(state == 0 ? 0 : 0.9 * level), radius: 5)
             }
-            .frame(width: 66, height: 66)
+            .frame(width: UIMetrics.gauge, height: UIMetrics.gauge)
         }
     }
 }
@@ -108,7 +108,7 @@ struct WebcastTimeline: View {
 
     var body: some View {
         GeometryReader { geo in
-            let rect = CGRect(x: 0, y: 14, width: geo.size.width, height: 30)
+            let rect = CGRect(x: 0, y: 11, width: geo.size.width, height: 22)
             let f = { (i: Double) -> Double in 0.08 + 0.84 * i / 4 }
             ZStack(alignment: .topLeading) {
                 TimelineArcShape()
@@ -124,33 +124,33 @@ struct WebcastTimeline: View {
                     Circle()
                         .strokeBorder(Color.white.opacity(passed ? 1 : 0.4), lineWidth: 1)
                         .background(Circle().fill(passed ? Color.white : Color.black.opacity(0.4)))
-                        .frame(width: 7, height: 7)
+                        .frame(width: 5, height: 5)
                         .position(p)
                     Text(events[i])
-                        .font(.system(size: 7.5, weight: .semibold))
-                        .tracking(0.6)
+                        .font(.system(size: 6, weight: .semibold))
+                        .tracking(0.4)
                         .foregroundColor(Color.white.opacity(passed ? 0.9 : 0.4))
                         .fixedSize()
-                        .position(x: p.x, y: p.y - 10)
+                        .position(x: p.x, y: p.y - 8)
                 }
                 VStack(spacing: 1) {
                     clockView
                     TinyLabel(text: "Raptor 3 static fire")
                 }
                 .frame(width: geo.size.width)
-                .offset(y: 30)
+                .offset(y: 22)
             }
         }
-        .frame(height: 84)
+        .frame(height: 62)
     }
 
     private var clockView: some View {
         let sign = String(clock.prefix(2))
         let digits = String(clock.dropFirst(3))
         return HStack(alignment: .firstTextBaseline, spacing: 3) {
-            Text(sign).font(.system(size: 15, weight: .regular)).foregroundColor(.white)
+            Text(sign).font(.system(size: 11, weight: .regular)).foregroundColor(.white)
             Text(digits)
-                .font(.system(size: 26, weight: .light))
+                .font(.system(size: 19, weight: .light))
                 .monospacedDigit()
                 .foregroundColor(.white)
                 .shadow(color: .white.opacity(0.35), radius: 4)
@@ -171,14 +171,14 @@ struct GimbalIcon: View {
                 p.addLine(to: CGPoint(x: 0.10, y: -0.12)); p.addLine(to: CGPoint(x: 0.30, y: 0.42))
                 p.addLine(to: CGPoint(x: -0.30, y: 0.42)); p.addLine(to: CGPoint(x: -0.10, y: -0.12)); p.closeSubpath()
             }
-            .applying(CGAffineTransform(scaleX: 38, y: 38))
+            .applying(CGAffineTransform(scaleX: 28, y: 28))
             .fill(Color.white.opacity(0.9))
             .frame(width: 1, height: 1)
             .rotationEffect(.degrees(-yawDeg * 2), anchor: .center)
             .scaleEffect(x: 1, y: 1 - min(abs(pitchDeg) / 60, 0.25))
             .offset(y: 2)
         }
-        .frame(width: 66, height: 66)
+        .frame(width: UIMetrics.gauge, height: UIMetrics.gauge)
     }
 }
 
@@ -191,30 +191,30 @@ struct WebcastHUD: View {
         let vac = GameUIModel.altitude(forSlider: ui.altitudeSlider).1
         ZStack(alignment: .bottom) {
             LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.55), Color.black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
-                .frame(height: 120)
+                .frame(height: 86)
                 .allowsHitTesting(false)
-            HStack(alignment: .bottom, spacing: 10) {
-                VStack(spacing: 3) {
+            HStack(alignment: .bottom, spacing: 8) {
+                VStack(spacing: 2) {
                     EngineStatusCircle(state: ui.enginePlaced ? t.engineState : 0)
                     TinyLabel(text: "Raptor 3")
                 }
                 ArcGauge(title: "Altitude", value: vac ? "VAC" : String(format: alt < 10_000 ? "%.1f" : "%.0f", alt / 1000),
                          unit: vac ? "vacuum" : "km", fraction: vac ? 1 : alt / 120_000)
-                    .padding(.bottom, 13)
+                    .padding(.bottom, 9)
                 Spacer(minLength: 12)
                 WebcastTimeline(progress: t.timelineProgress, clock: t.clockText)
-                    .frame(maxWidth: 440)
+                    .frame(maxWidth: 330)
                     .padding(.bottom, 2)
                 Spacer(minLength: 12)
-                ArcGauge(title: "Thrust", value: Self.grouped(t.thrustLbf), unit: "lbf", fraction: t.thrustLbf / 680_000, valueSize: 13)
-                    .padding(.bottom, 13)
-                VStack(spacing: 3) {
+                ArcGauge(title: "Thrust", value: Self.grouped(t.thrustLbf), unit: "lbf", fraction: t.thrustLbf / 680_000, valueSize: 10)
+                    .padding(.bottom, 9)
+                VStack(spacing: 2) {
                     GimbalIcon(pitchDeg: t.gimbalPitchDeg, yawDeg: t.gimbalYawDeg)
                     TinyLabel(text: "Gimbal")
                 }
             }
-            .padding(.horizontal, 26)
-            .padding(.bottom, 6)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 4)
             .allowsHitTesting(false)
         }
     }
