@@ -392,6 +392,7 @@ final class GameEngine {
         if tv1Mode, let f = flight, let e = engineEntity {
             f.manualThrottle = ui.throttle
             f.manualStick = joystick
+            f.manualTranslate = ui.tv1Translate
             f.assistAttitude = ui.tv1AssistAttitude
             f.assistHover = ui.tv1AssistHover
             f.step(dt: dt)

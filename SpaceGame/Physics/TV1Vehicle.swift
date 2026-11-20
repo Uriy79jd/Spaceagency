@@ -19,6 +19,12 @@ struct WindModel {
 struct ControlRequest {
     var torque = DVec3.zero          // body frame, N·m (x pitch, y roll, z yaw)
     var throttle: Double = 0
+    /// Pilot RCS translation, body frame x / z, −1…1 (the RCS fires top and skirt pods together so the
+    /// force passes through the CoM: translation without rotation).
+    var translate = SIMD2<Double>(0, 0)
+    /// Split the torque between the actuators in proportion to their authority (manual flight: the stick
+    /// visibly drives the gimbal AND the RCS) instead of gimbal-first (autopilot: saves N₂).
+    var parallel = false
 }
 
 /// Something that turns part of a torque request into real forces on the body. The allocator runs them in
@@ -65,8 +71,12 @@ final class RCSActuator: ControlActuator {
     let n2Capacity = 420.0
     var enabled = true
     var deadband = 0.04                  // fraction of authority below which nothing fires
-    /// Last firing per pod (for puffs/sound): body-frame force vectors at the 4 pods.
-    private(set) var podFiring: [DVec3] = [.zero, .zero, .zero, .zero]
+    /// Pilot translation command, body x / z, −1…1.
+    var translate = SIMD2<Double>(0, 0)
+    /// Last firing per pod (for puffs/sound), body frame: the EXHAUST direction × thrust (N) — opposite to the
+    /// force it puts on the vehicle. Pods 0–3 at the top (+x, −x, +z, −z), 4–7 on the skirt (same order);
+    /// matches TV1Mesh.rcsPods.
+    private(set) var podFiring: [DVec3] = Array(repeating: .zero, count: 8)
     private(set) var lastForceBody = DVec3.zero
     private(set) var lastTorqueBody = DVec3.zero
 
@@ -77,10 +87,12 @@ final class RCSActuator: ControlActuator {
     }
 
     func allocate(_ r: DVec3, _ v: TV1Vehicle, _ e: RaptorSim, dt: Double) -> DVec3 {
-        podFiring = [.zero, .zero, .zero, .zero]
+        podFiring = Array(repeating: .zero, count: 8)
         lastForceBody = .zero; lastTorqueBody = .zero
         guard enabled, n2Mass > 0 else { return .zero }
-        let arm = TV1Vehicle.rcsHeight - v.comHeight
+        let com = v.comHeight
+        let armT = TV1Vehicle.rcsHeight - com          // top pods above the CoM (> 0)
+        let armB = TV1Vehicle.rcsLowHeight - com       // skirt pods below it (< 0)
         let a = authority(v, e)
         // deadband + proportional-width firing (PWM averaged over the step)
         func duty(_ want: Double, _ maxT: Double) -> Double {
@@ -89,18 +101,36 @@ final class RCSActuator: ControlActuator {
             return abs(x) < deadband ? 0 : clampd(x, -1, 1)
         }
         let dp = duty(r.x, a.x), dr = duty(r.y, a.y), dy = duty(r.z, a.z)
-        // lateral force at the top pod: F along +z gives torque (arm ŷ × F ẑ) = +x·arm·F → pitch
-        let fz = dp * thrusterForce * (arm >= 0 ? 1 : -1)
-        let fx = -dy * thrusterForce * (arm >= 0 ? 1 : -1)
-        let force = DVec3(fx, 0, fz)
-        let torque = DVec3(arm * fz, dr * a.y, -arm * fx)
-        let used = (abs(dp) + abs(dy) + 2 * abs(dr)) * thrusterForce / (isp * 9.80665) * dt
+        // rotation: lateral force at the top pods. F along +z → torque (armT ŷ × F ẑ) = +x → pitch;
+        // F along +x → torque −z·armT → yaw
+        let sgn = armT >= 0 ? 1.0 : -1.0
+        var fTop = DVec3(-dy * thrusterForce * sgn, 0, dp * thrusterForce * sgn)
+        // translation: split the force between top and skirt pods so it acts through the CoM
+        var fBot = DVec3.zero
+        let tr = SIMD2<Double>(clampd(translate.x, -1, 1), clampd(translate.y, -1, 1))
+        if simd_length(tr) > 0.05 && armT - armB > 0.5 {
+            let kTop = -armB / (armT - armB), kBot = armT / (armT - armB)
+            let fMax = thrusterForce / max(kTop, kBot)
+            let fDes = DVec3(tr.x, 0, tr.y) * fMax
+            fTop += fDes * kTop
+            fBot += fDes * kBot
+        }
+        fTop = DVec3(clampd(fTop.x, -thrusterForce, thrusterForce), 0, clampd(fTop.z, -thrusterForce, thrusterForce))
+        fBot = DVec3(clampd(fBot.x, -thrusterForce, thrusterForce), 0, clampd(fBot.z, -thrusterForce, thrusterForce))
+        let rollT = DVec3(0, dr * a.y, 0)
+        let torque = simd_cross(DVec3(0, armT, 0), fTop) + simd_cross(DVec3(0, armB, 0), fBot) + rollT
+        let used = (abs(fTop.x) + abs(fTop.z) + abs(fBot.x) + abs(fBot.z) + 2 * abs(dr) * thrusterForce) / (isp * 9.80665) * dt
         n2Mass = max(0, n2Mass - used)
-        lastForceBody = force
+        lastForceBody = fTop + fBot
         lastTorqueBody = torque
-        // pods at +x, −x, +z, −z: fire the one whose outward direction opposes the force
-        if fz > 0 { podFiring[3] = DVec3(0, 0, -1) * abs(fz) } else if fz < 0 { podFiring[2] = DVec3(0, 0, 1) * abs(fz) }
-        if fx > 0 { podFiring[1] = DVec3(-1, 0, 0) * abs(fx) } else if fx < 0 { podFiring[0] = DVec3(1, 0, 0) * abs(fx) }
+        // the pod on the side OPPOSITE the force fires, its exhaust pointing outward (away from the force)
+        func fire(_ f: DVec3, base: Int) {
+            if f.z > 1 { podFiring[base + 3] += DVec3(0, 0, -1) * f.z } else if f.z < -1 { podFiring[base + 2] += DVec3(0, 0, 1) * -f.z }
+            if f.x > 1 { podFiring[base + 1] += DVec3(-1, 0, 0) * f.x } else if f.x < -1 { podFiring[base + 0] += DVec3(1, 0, 0) * -f.x }
+        }
+        fire(fTop, base: 0)
+        fire(fBot, base: 4)
+        // roll: tangential thrusters on the ±x top pods (exhaust ±z)
         if abs(dr) > 0 { podFiring[0] += DVec3(0, 0, dr) * thrusterForce; podFiring[1] += DVec3(0, 0, -dr) * thrusterForce }
         return torque
     }
@@ -117,6 +147,7 @@ final class TV1Vehicle {
     static let height = 14.0
     static let mountHeight = 4.2                 // engine mount (top of gimbal block)
     static let rcsHeight = 12.0
+    static let rcsLowHeight = 2.4                // skirt RCS pods (translation pairs with the top pods)
     static let footRadius = 2.72
     static let cpHeight = 7.4                    // cross-flow centre of pressure
     static let dryStructureMass = 52_000.0       // kg, stainless structure, avionics, N₂ bottles
@@ -243,12 +274,25 @@ final class TV1Vehicle {
         var Tb = DVec3.zero                                    // body torque about the CoM
 
         // --- control allocation (actuators in order) ---
+        rcs.translate = request.translate
         var remaining = request.torque
         var achieved = DVec3.zero
-        for a in actuators {
-            let got = a.allocate(remaining, self, e, dt: dt)
-            achieved += got
-            remaining -= got
+        if request.parallel {
+            // proportional split by authority: every actuator answers the stick at once
+            let auths = actuators.map { $0.authority(self, e) }
+            var total = DVec3.zero
+            for au in auths { total += au }
+            for (i, a) in actuators.enumerated() {
+                let share = DVec3(total.x > 1 ? auths[i].x / total.x : 0, total.y > 1 ? auths[i].y / total.y : 0,
+                                  total.z > 1 ? auths[i].z / total.z : 0)
+                achieved += a.allocate(request.torque * share, self, e, dt: dt)
+            }
+        } else {
+            for a in actuators {
+                let got = a.allocate(remaining, self, e, dt: dt)
+                achieved += got
+                remaining -= got
+            }
         }
         achievedTorque = achieved
 

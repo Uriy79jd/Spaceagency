@@ -20,8 +20,9 @@ enum TV1Mesh {
         (Vec3(r + 0.18, 9.6, 0.9), simd_normalize(Vec3(1, 0.1, 0.2))),
         (Vec3(-r - 0.18, 6.4, -0.9), simd_normalize(Vec3(-1, 0.1, -0.2))),
     ]
-    /// RCS pods at +x, −x, +z, −z (matches RCSActuator.podFiring order).
-    static let rcsPods: [Vec3] = [Vec3(r + 0.35, 12.0, 0), Vec3(-r - 0.35, 12.0, 0), Vec3(0, 12.0, r + 0.35), Vec3(0, 12.0, -r - 0.35)]
+    /// RCS pods at +x, −x, +z, −z: top ring (0–3) and skirt ring (4–7), matching RCSActuator.podFiring.
+    static let rcsPods: [Vec3] = [Vec3(r + 0.35, 12.0, 0), Vec3(-r - 0.35, 12.0, 0), Vec3(0, 12.0, r + 0.35), Vec3(0, 12.0, -r - 0.35),
+                                  Vec3(r + 0.35, 2.4, 0), Vec3(-r - 0.35, 2.4, 0), Vec3(0, 2.4, r + 0.35), Vec3(0, 2.4, -r - 0.35)]
 
     struct Parts {
         var parts: [(MeshPart, Bool)]       // (part, double-sided)

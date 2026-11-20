@@ -192,6 +192,9 @@ struct TV1Panel: View {
                         Toggle(isOn: $ui.tv1AssistHover) {
                             Text("HOVER HOLD").font(.system(size: 8, weight: .semibold)).foregroundColor(.white)
                         }.controlSize(.mini).tint(.green)
+                        Toggle(isOn: $ui.tv1Translate) {
+                            Text("TRANSLATE (RCS)").font(.system(size: 8, weight: .semibold)).foregroundColor(.white)
+                        }.controlSize(.mini).tint(.cyan)
                     }
                 }
             }

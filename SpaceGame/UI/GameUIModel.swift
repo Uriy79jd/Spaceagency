@@ -107,6 +107,7 @@ final class GameUIModel: ObservableObject {
     @Published var tv1Autopilot = true
     @Published var tv1AssistAttitude = true
     @Published var tv1AssistHover = false
+    @Published var tv1Translate = false              // manual: stick → RCS translation instead of rotation
     @Published var tv1Profile: FlightProfile = .tenK
     @Published var tv1Scenario: TestScenario = .nominal
     @Published var tv1LandAtPad = false

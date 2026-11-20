@@ -54,7 +54,10 @@ final class TV1Flight {
     var assistAttitude = true
     var assistHover = false
     var manualThrottle = 0.7
-    var manualStick = SIMD2<Double>(0, 0)        // x yaw, y pitch, −1…1
+    /// Stick, −1…1. x right → tip / move toward body +x; y up → toward body −z (screen-up = forward / north).
+    var manualStick = SIMD2<Double>(0, 0)
+    /// TRANSLATE toggle: the stick drives RCS translation (attitude held) instead of rotation.
+    var manualTranslate = false
 
     // state
     private(set) var phase: TV1Phase = .idle
@@ -321,17 +324,24 @@ final class TV1Flight {
         let v = vehicle
         let mp = v.massProps
         var req = ControlRequest()
+        if !autopilot {
+            req.parallel = true
+            if manualTranslate { req.translate = SIMD2(manualStick.x, -manualStick.y) }
+        }
         if !autopilot && !assistAttitude {
-            // raw stick: full actuator authority
+            // raw stick: full actuator authority. Stick right tips the top toward +x (rotation about −z);
+            // stick up tips it toward −z (rotation about −x) — the same directions as the assisted stick.
+            // (Build 180 had the raw pitch sign inverted relative to the assisted mode.)
+            if manualTranslate { return req }
             var auth = DVec3.zero
             for a in v.actuators { auth += a.authority(v, engine) }
-            req.torque = DVec3(manualStick.y * auth.x, 0, -manualStick.x * auth.z)
+            req.torque = DVec3(-manualStick.y * auth.x, 0, -manualStick.x * auth.z)
             return req
         }
         var target = attitudeTarget
         if !autopilot {
-            // assist: stick tilts the attitude target up to 15°
-            target = simd_normalize(DVec3(manualStick.x * 0.27, 1, -manualStick.y * 0.27))
+            // assist: stick tilts the attitude target up to 15° (translate mode: hold vertical)
+            target = manualTranslate ? DVec3(0, 1, 0) : simd_normalize(DVec3(manualStick.x * 0.27, 1, -manualStick.y * 0.27))
         }
         let up = v.up
         let eW = simd_cross(up, target)                       // rotation that brings up → target
