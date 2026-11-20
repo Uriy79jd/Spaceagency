@@ -224,7 +224,8 @@ final class GameEngine {
         }
         camera.maxDistance = 120
         if outdoor {
-            camera.target = DVec3(0, 5.8, 0); camera.yaw = 0.42; camera.pitch = 0.06; camera.distance = 23
+            // real-scale tripod: engine 38 m up, frame the engine and the plume down to the deflector
+            camera.target = DVec3(0, 25, 0); camera.yaw = 0.42; camera.pitch = 0.07; camera.distance = 52
         } else {
             camera.target = DVec3(0, 5.0, 0); camera.yaw = 0.5; camera.pitch = 0.05; camera.distance = 15
         }

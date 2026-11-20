@@ -173,48 +173,38 @@ inline float3 skyRadiance(float3 d, float altKm, float vacuum, float time) {
     return c;
 }
 
-// ---------- test-site collision geometry (world metres) ----------
-// Mirrors TestSiteMesh.swift: four tapered concrete legs and the flame-deflector curbs / back wall.
-// The pad / apron top is y = 0. Used by the plume (clip + deflection) and the particle kernel (collisions).
-constant float3 kCurbBackC = float3(0.0, 0.35, -5.8);
-constant float3 kCurbBackH = float3(6.1, 0.35, 0.3);
-constant float3 kCurbSideC = float3(5.8, 0.25, 0.0);     // x mirrored
-constant float3 kCurbSideH = float3(0.3, 0.25, 5.5);
-constant float kLegX = 5.6;
-constant float kLegZ = 2.8;
-constant float kLegHalf = 0.85;
-constant float kLegTop = 12.0;
+// ---------- site collision geometry (world metres) ----------
+// Built on the CPU from the same ImpingementSurface list the plume raycast and the vehicle contact use
+// (GameEngine.siteShapes), uploaded every frame — no hand-copied numbers. Used by the plume (clip +
+// deflection) and the particle kernel (collisions).
+struct SiteShapes {
+    float4 info;           // x box count, y ground has the trench cut (1), z ground plane y
+    float4 trenchC;
+    float4 trenchH;
+    float4 boxC[16];
+    float4 boxH[16];
+};
 
 inline float sdBox(float3 p, float3 c, float3 h) {
     float3 q = abs(p - c) - h;
     return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
 }
-inline float sdLegs(float3 p) {
-    float3 a = float3(abs(p.x), p.y, abs(p.z));      // four legs, mirrored in x and z
-    return sdBox(a, float3(kLegX, kLegTop * 0.5, kLegZ), float3(kLegHalf, kLegTop * 0.5, kLegHalf));
+/// Signed distance to the nearest solid surface of the site.
+inline float siteSDF(float3 p, constant SiteShapes& s) {
+    float d = p.y - s.info.z;
+    if (s.info.y > 0.5) d = max(d, -sdBox(p, s.trenchC.xyz + float3(0.0, 1.0, 0.0), s.trenchH.xyz + float3(0.0, 1.0, 0.0)));
+    int n = int(s.info.x);
+    for (int i = 0; i < 16; i++) {
+        if (i >= n) break;
+        d = min(d, sdBox(p, s.boxC[i].xyz, s.boxH[i].xyz));
+    }
+    return d;
 }
-inline float sdCurbs(float3 p) {
-    float d = sdBox(p, kCurbBackC, kCurbBackH);
-    float3 sp = float3(abs(p.x), p.y, p.z);
-    return min(d, sdBox(sp, kCurbSideC, kCurbSideH));
-}
-// TV-1 pad flame trench + water (mirrors Physics/TV1Site.swift: trench centre/half extents, water box)
-constant float3 kTrenchC = float3(-387.0, -1.75, 0.0);
-constant float3 kTrenchH = float3(15.5, 1.75, 2.0);
-constant float3 kWaterC = float3(-387.0, -3.05, 0.0);
-constant float3 kWaterH = float3(15.5, 0.45, 2.0);
-
-/// Signed distance to the nearest solid surface: ground (with the TV-1 trench cut out), trench water,
-/// stand deflector curbs and legs.
-inline float siteSDF(float3 p) {
-    float ground = max(p.y, -sdBox(p, kTrenchC + float3(0.0, 1.0, 0.0), kTrenchH + float3(0.0, 1.0, 0.0)));
-    return min(min(ground, sdBox(p, kWaterC, kWaterH)), min(sdCurbs(p), sdLegs(p)));
-}
-inline float3 siteNormal(float3 p) {
+inline float3 siteNormal(float3 p, constant SiteShapes& s) {
     const float e = 0.05;
-    float3 n = float3(siteSDF(p + float3(e, 0.0, 0.0)) - siteSDF(p - float3(e, 0.0, 0.0)),
-                      siteSDF(p + float3(0.0, e, 0.0)) - siteSDF(p - float3(0.0, e, 0.0)),
-                      siteSDF(p + float3(0.0, 0.0, e)) - siteSDF(p - float3(0.0, 0.0, e)));
+    float3 n = float3(siteSDF(p + float3(e, 0.0, 0.0), s) - siteSDF(p - float3(e, 0.0, 0.0), s),
+                      siteSDF(p + float3(0.0, e, 0.0), s) - siteSDF(p - float3(0.0, e, 0.0), s),
+                      siteSDF(p + float3(0.0, 0.0, e), s) - siteSDF(p - float3(0.0, 0.0, e), s));
     float l = length(n);
     return l > 1e-5 ? n / l : float3(0.0, 1.0, 0.0);
 }

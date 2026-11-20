@@ -36,7 +36,7 @@ struct ImpingementHit {
     var normal = DVec3(0, 1, 0)
     var distance: Double = .infinity // along the exhaust axis from the nozzle exit (m)
     var incidence: Double = 0       // cos(angle) between the jet and the surface normal (1 = head-on)
-    /// 0…1 how strongly the plume interacts with the surface: 1 when close, fading out by ~55 m,
+    /// 0…1 how strongly the plume interacts with the surface: 1 when close, fading out by ~75 m,
     /// reduced for glancing hits. Drives stagnation glow, wall-jet radius, dust/debris and pad heating.
     var strength: Double = 0
 }
@@ -49,8 +49,8 @@ struct ImpingementHit {
 final class ImpingementSystem {
     var surfaces: [ImpingementSurface] = []
     /// Distances (m) over which the interaction fades: full strength below `nearDistance`, none past `farDistance`.
-    var nearDistance: Double = 12
-    var farDistance: Double = 55
+    var nearDistance: Double = 20        // real-scale tripod: nozzle exit ≈ 35 m above the deflector
+    var farDistance: Double = 75
     var maxRange: Double = 120
 
     func sceneDistance(_ p: DVec3) -> Double {
@@ -67,6 +67,33 @@ final class ImpingementSystem {
         let n = DVec3(dx, dy, dz)
         let l = simd_length(n)
         return l > 1e-9 ? n / l : DVec3(0, 1, 0)
+    }
+
+    /// The same surfaces packed for the GPU `SiteShapes` block (ShaderCommon.h): info, trench centre/half,
+    /// 16 box centres, 16 box half-extents (35 × float4, world metres). Planes become the ground height.
+    func gpuShapes() -> [SIMD4<Float>] {
+        var info = SIMD4<Float>(0, 0, 0, 0)
+        var trenchC = SIMD4<Float>(0, 0, 0, 0), trenchH = SIMD4<Float>(0, 0, 0, 0)
+        var boxC = [SIMD4<Float>](repeating: .zero, count: 16)
+        var boxH = [SIMD4<Float>](repeating: .zero, count: 16)
+        var n = 0
+        for s in surfaces {
+            switch s {
+            case let .plane(point, _):
+                info.z = Float(point.y)
+            case let .groundWithTrench(c, h):
+                info.y = 1
+                trenchC = SIMD4<Float>(Float(c.x), Float(c.y), Float(c.z), 0)
+                trenchH = SIMD4<Float>(Float(h.x), Float(h.y), Float(h.z), 0)
+            case let .box(c, h):
+                guard n < 16 else { continue }
+                boxC[n] = SIMD4<Float>(Float(c.x), Float(c.y), Float(c.z), 0)
+                boxH[n] = SIMD4<Float>(Float(h.x), Float(h.y), Float(h.z), 0)
+                n += 1
+            }
+        }
+        info.x = Float(n)
+        return [info, trenchC, trenchH] + boxC + boxH
     }
 
     /// Cast the exhaust axis from the nozzle exit.

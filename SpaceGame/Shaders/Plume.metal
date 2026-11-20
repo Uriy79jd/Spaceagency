@@ -67,13 +67,14 @@ inline float bellInteriorRadius(float d) {
     return 0.125 + 0.526 * (1.0 - pow(1.0 - t, 2.2));
 }
 
-inline float surfaceDistance(float3 pw, bool outdoor) {
-    return outdoor ? siteSDF(pw) : pw.y;
+inline float surfaceDistance(float3 pw, bool outdoor, constant SiteShapes& site) {
+    return outdoor ? siteSDF(pw, site) : pw.y;
 }
 
 fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                                 constant FrameUniforms& f [[buffer(1)]],
                                 constant PlumeUniforms& u [[buffer(2)]],
+                                constant SiteShapes& site [[buffer(3)]],
                                 depth2d<float> depth [[texture(0)]],
                                 texture3d<float> noiseTex [[texture(1)]],
                                 texture3d<float> detailTex [[texture(2)]]) {
@@ -147,7 +148,7 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
             if (z > min(L, zImp + 0.6)) continue;
             float r = length(qc - axis * z);
             // never inside or through solid geometry; fades in the last ~0.6 m above any surface
-            float surf = surfaceDistance(p + camW, outdoor);
+            float surf = surfaceDistance(p + camW, outdoor, site);
             if (surf <= 0.0) continue;
             float clipK = smoothstep(0.0, 0.6, surf);
 
@@ -278,7 +279,7 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
             float t = t0 + (float(i) + jitter) * dt;
             float3 p = rd * t;
             float3 pw = p + camW;
-            float hgt = surfaceDistance(pw, outdoor);          // distance to the nearest surface
+            float hgt = surfaceDistance(pw, outdoor, site);          // distance to the nearest surface
             if (hgt <= 0.0) continue;
             float2 rel = pw.xz - impW.xz;
             float r = length(rel);

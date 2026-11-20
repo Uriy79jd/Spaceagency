@@ -315,7 +315,7 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         h += bead * 0.0015 * (1.0 - seamD / 0.012);
         bool vehicle = d.extra.z > 0.5;
         float hN = vehicle ? clamp((lp.y - 4.6) / 5.7, 0.0, 1.0)
-                           : clamp((p.y - 14.0) / 14.6, 0.0, 1.0);   // 0 at the tank base, 1 at the top
+                           : clamp((p.y - 41.0) / 14.6, 0.0, 1.0);   // stand run tank on the 41 m deck (TestSiteMesh.deckTop)
         float fn = fbm3(p * float3(1.6, 0.8, 1.6), 5);
         float frost = smoothstep(0.62 - 0.45 * (1.0 - hN), 0.70 - 0.40 * (1.0 - hN), fn);
         frost = max(frost, smoothstep(0.25, 0.0, hN) * 0.85);
@@ -389,9 +389,9 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         m.albedo *= (0.78 + 0.32 * streak) * (0.9 + 0.2 * n2);
         m.albedo = mix(m.albedo, float3(0.33, 0.22, 0.15), stain * 0.55);
         // painted orange/red marker bands on the legs (as on the McGregor stands), chipped
-        float band = step(0.5, fract(p.y / 1.6)) * step(fract(p.y / 9.6), 0.5) * step(p.y, 11.5);
+        float band = step(0.5, fract(p.y / 1.6)) * step(fract(p.y / 9.6), 0.5) * step(p.y, 36.0);
         float chip = smoothstep(0.55, 0.65, n2);
-        m.albedo = mix(m.albedo, float3(0.55, 0.20, 0.08), band * 0.55 * (1.0 - chip) * step(4.4, abs(p.x)));
+        m.albedo = mix(m.albedo, float3(0.55, 0.20, 0.08), band * 0.55 * (1.0 - chip) * step(6.8, abs(p.x)));
         float form = 1.0 - smoothstep(0.0, 0.02, abs(fract(p.y / 1.2) - 0.5) - 0.48);
         h = form * 0.004 + (n2 - 0.5) * 0.004;
         m.rough = clamp(m.rough + 0.1 * (streak - 0.5), 0.6, 1.0);

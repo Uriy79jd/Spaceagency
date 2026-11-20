@@ -6,11 +6,16 @@ import Foundation
 /// a tall white run tank and equipment buildings on the deck, a steel lattice access tower with stairs,
 /// a ladder, a dark concrete flame deflector at the base, a concrete apron, ploughed field and a fence line.
 enum TestSiteMesh {
-    /// Underside of the deck = engine mount (top of the gimbal block). Nozzle exit ≈ 8.9 m above the pad.
-    static let mountHeight: Float = 12.0
-    static let deckThickness: Float = 2.0
-    static let legX: Float = 5.6
-    static let legZ: Float = 2.8
+    /// Underside of the deck = engine mount (top of the gimbal block). Real-scale McGregor tripod: deck top
+    /// ≈ 41 m above the pad, nozzle exit ≈ 35 m above the flame deflector.
+    static let mountHeight: Float = 38.0
+    static let deckThickness: Float = 3.0
+    static let legX: Float = 8.5
+    static let legZ: Float = 6.0
+    static let legBottom: Float = 3.2
+    static let legTop: Float = 2.2
+    /// Flame deflector half size and curbs (shared by the mesh and the collision surfaces).
+    static let deflectorHalf: Float = 5.5
     static let apronHalf: Float = 18
     static let tankX: Float = -3.2
     static let tankRadius: Float = 1.55
@@ -36,12 +41,15 @@ enum TestSiteMesh {
     static func impingementSurfaces() -> [ImpingementSurface] {
         // ground (with the TV-1 pad's flame trench carved out) + trench water + landing zone, then the stand
         var s: [ImpingementSurface] = TV1Site.surfaces()
-        s.append(.box(center: DVec3(0, 0.35, -5.8), halfExtents: DVec3(6.1, 0.35, 0.3)))
-        s.append(.box(center: DVec3(5.8, 0.25, 0), halfExtents: DVec3(0.3, 0.25, 5.5)))
-        s.append(.box(center: DVec3(-5.8, 0.25, 0), halfExtents: DVec3(0.3, 0.25, 5.5)))
+        let dh = Double(deflectorHalf)
+        s.append(.box(center: DVec3(0, 0.35, -dh - 0.3), halfExtents: DVec3(dh + 0.6, 0.35, 0.3)))
+        s.append(.box(center: DVec3(dh + 0.3, 0.25, 0), halfExtents: DVec3(0.3, 0.25, dh)))
+        s.append(.box(center: DVec3(-dh - 0.3, 0.25, 0), halfExtents: DVec3(0.3, 0.25, dh)))
+        let hh = Double(mountHeight) / 2
+        let lh = Double(legBottom + legTop) / 4          // mean half width of the tapered leg
         for sx in [-1.0, 1.0] {
             for sz in [-1.0, 1.0] {
-                s.append(.box(center: DVec3(sx * Double(legX), 6, sz * Double(legZ)), halfExtents: DVec3(0.85, 6, 0.85)))
+                s.append(.box(center: DVec3(sx * Double(legX), hh, sz * Double(legZ)), halfExtents: DVec3(lh, hh, lh)))
             }
         }
         return s
@@ -89,14 +97,14 @@ enum TestSiteMesh {
         // --- legs (front pair at +Z, back pair at -Z), tapering toward the top
         for sx in [Float(-1), 1] {
             for sz in [Float(-1), 1] {
-                concrete.append(taperedLeg(base: Vec3(sx * legX, 0, sz * legZ), height: H, bottom: 1.9, top: 1.35))
+                concrete.append(taperedLeg(base: Vec3(sx * legX, 0, sz * legZ), height: H, bottom: legBottom, top: legTop))
             }
         }
         // --- cross beams: back face and both side faces (front face left open so the engine is visible)
-        for y in [Float(3.6), 7.6] {
-            concrete.append(MeshBuilder.box(size: Vec3(2 * legX, 0.9, 1.0)), transform: float4x4(translation: Vec3(0, y, -legZ)))
+        for y in [Float(9), 19, 29] {
+            concrete.append(MeshBuilder.box(size: Vec3(2 * legX, 1.4, 1.6)), transform: float4x4(translation: Vec3(0, y, -legZ)))
             for sx in [Float(-1), 1] {
-                concrete.append(MeshBuilder.box(size: Vec3(1.0, 0.9, 2 * legZ)), transform: float4x4(translation: Vec3(sx * legX, y, 0)))
+                concrete.append(MeshBuilder.box(size: Vec3(1.6, 1.4, 2 * legZ)), transform: float4x4(translation: Vec3(sx * legX, y, 0)))
             }
         }
         // --- deck: thick slab with a lip, plus a mounting boss under it
@@ -182,13 +190,14 @@ enum TestSiteMesh {
         let l0 = Vec3(legX + 3.4, 0, legZ + 0.6), l1 = Vec3(legX + 1.4, deckTop, legZ + 0.6)
         steel.append(MeshBuilder.beam(from: l0 + Vec3(0, 0, -0.3), to: l1 + Vec3(0, 0, -0.3), width: 0.08))
         steel.append(MeshBuilder.beam(from: l0 + Vec3(0, 0, 0.3), to: l1 + Vec3(0, 0, 0.3), width: 0.08))
-        for k in 0..<38 {
-            let p = l0 + (l1 - l0) * (Float(k) / 38)
+        let rungs = Int(simd_length(l1 - l0) / 0.32)
+        for k in 0..<rungs {
+            let p = l0 + (l1 - l0) * (Float(k) / Float(rungs))
             steel.append(MeshBuilder.beam(from: p + Vec3(0, 0, -0.3), to: p + Vec3(0, 0, 0.3), width: 0.03))
         }
 
         // --- flame deflector: dark concrete pad flush with the apron, curbs, and an angled backstop
-        let dh: Float = 5.5
+        let dh: Float = deflectorHalf
         deflector.append(MeshBuilder.plane(minX: -dh, maxX: dh, minZ: -dh, maxZ: dh, y: 0.005))
         deflector.append(MeshBuilder.box(size: Vec3(2 * dh + 1.2, 0.7, 0.6)), transform: float4x4(translation: Vec3(0, 0.35, -dh - 0.3)))
         for sx in [Float(-1), 1] {
@@ -208,7 +217,7 @@ enum TestSiteMesh {
                 for sx in [Float(-1), 1] {
                     for sz in [Float(-1), 1] {
                         let d = simd_length(SIMD2<Float>(x - sx * legX, z - sz * legZ))
-                        ao = min(ao, 0.5 + 0.5 * clampf((d - 0.9) / 2.0, 0, 1))
+                        ao = min(ao, 0.5 + 0.5 * clampf((d - legBottom * 0.5) / 2.5, 0, 1))
                     }
                 }
                 apron.vertices.append(Vertex(position: Vec4(x, 0, z, ao), normal: Vec4(0, 1, 0, 0), uv: Vec4(x, z, 0, 0)))

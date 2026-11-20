@@ -505,8 +505,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.lightColor = Vec4(1.0, 0.94, 0.86, 1)
         fu.scene = Vec4(outdoor ? 1 : 0, 0, 0, 0)
         // light matrix in absolute world space, then shifted to camera-relative (stable shadows)
-        let center = fs.shadowCenter ?? (outdoor ? Vec3(0, 9, 0) : Vec3(0, 4, 0))
-        let ext: Float = fs.shadowCenter != nil ? 26 : (outdoor ? 30 : 22)
+        let center = fs.shadowCenter ?? (outdoor ? Vec3(0, 22, 0) : Vec3(0, 4, 0))
+        let ext: Float = fs.shadowCenter != nil ? 26 : (outdoor ? 36 : 22)
         let lv = float4x4.lookAt(eye: center + lightDir * 80, center: center, up: Vec3(0, 1, 0))
         let lp = float4x4.orthographic(left: -ext, right: ext, bottom: -ext, top: ext, near: 1, far: 180)
         fu.lightViewProj = lp * lv * float4x4(translation: fs.cameraWorld.float)
@@ -673,6 +673,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             cloudHistoryValid = false
         }
 
+        // site collision shapes for the GPU, packed from the same surface list the CPU raycast uses
+        var siteShapes = engine.impingement.gpuShapes()
+        let siteLen = MemoryLayout<SIMD4<Float>>.stride * siteShapes.count
+
         // ---------- GPU particles: spawn this frame's queue into the ring, integrate + collide ----------
         let pcap = min(engine.particles.capacity, QualityLevel.maxParticles)
         var psim = fs.particleSim
@@ -696,6 +700,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setComputePipelineState(updP)
             enc.setBuffer(state, offset: 0, index: 0)
             enc.setBytes(&psim, length: MemoryLayout<ParticleSimUniforms>.stride, index: 2)
+            enc.setBytes(&siteShapes, length: siteLen, index: 3)
             enc.dispatchThreads(MTLSize(width: pcap, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
             enc.endEncoding()
         }
@@ -722,6 +727,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentTexture(depth, index: 0)
                 enc.setFragmentTexture(noiseBaseTex, index: 1)
                 enc.setFragmentTexture(noiseDetailTex, index: 2)
+                enc.setFragmentBytes(&siteShapes, length: siteLen, index: 3)
                 var jet = plumeUniforms(fs, mode: 0, steps: q.plumeSteps, rjVis: rjVis, rich: rich)
                 enc.setVertexBytes(&jet, length: MemoryLayout<PlumeUniforms>.stride, index: 2)
                 enc.setFragmentBytes(&jet, length: MemoryLayout<PlumeUniforms>.stride, index: 2)

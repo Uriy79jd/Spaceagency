@@ -37,7 +37,7 @@ final class OrbitCamera {
         let scale = distance * 2 * tan(Double(fovY) / 2) / max(viewHeight, 1)
         target += (-right * dx + up * dy) * scale
         target.x = clampd(target.x, -60, 60)
-        target.y = clampd(target.y, 0.5, 30)
+        target.y = clampd(target.y, 0.5, 60)
         target.z = clampd(target.z, -60, 60)
     }
 

@@ -36,6 +36,7 @@ inline float3 flowAt(float3 pos, constant ParticleSimUniforms& u) {
 
 kernel void particleUpdate(device GPUParticle* parts [[buffer(0)]],
                            constant ParticleSimUniforms& u [[buffer(2)]],
+                           constant SiteShapes& site [[buffer(3)]],
                            uint id [[thread_position_in_grid]]) {
     if (id >= uint(u.counts.x)) return;
     GPUParticle q = parts[id];
@@ -70,9 +71,9 @@ kernel void particleUpdate(device GPUParticle* parts [[buffer(0)]],
     // collisions: never pass through the pad, trench walls or legs
     float rad = ballistic ? 0.03 : 0.15;
     bool outdoor = u.axis.w > 0.5;
-    float d = outdoor ? siteSDF(np) : np.y;
+    float d = outdoor ? siteSDF(np, site) : np.y;
     if (d < rad) {
-        float3 n = outdoor ? siteNormal(np) : float3(0.0, 1.0, 0.0);
+        float3 n = outdoor ? siteNormal(np, site) : float3(0.0, 1.0, 0.0);
         np += n * (rad - d);
         float vn = dot(vel, n);
         if (vn < 0.0) {
