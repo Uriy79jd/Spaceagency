@@ -113,6 +113,7 @@ final class GameEngine {
         outdoor = UserDefaults.standard.object(forKey: "sceneOutdoor") as? Bool ?? true
         if args.contains("-hangar") { outdoor = false }
         ui.outdoor = outdoor
+        ui.site = outdoor ? "stand" : "hangar"
         configureImpingementSurfaces()
         frameCamera()
         if demoScreenshot {
