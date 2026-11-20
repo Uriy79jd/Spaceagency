@@ -57,6 +57,12 @@ struct CompositeParams {
     var q = Vec4.zero
 }
 
+/// Mirrors CloudParams in Shaders/Clouds.metal.
+struct CloudParams {
+    var p = Vec4.zero
+    var q = Vec4.zero
+}
+
 struct QualityLevel {
     var name: String
     var renderScale: Float
@@ -70,16 +76,18 @@ struct QualityLevel {
     var particleCap: Int
     var particleRate: Float
     var fxaa: Bool
+    var cloudSteps: Int = 20
+    var cloudLightSteps: Int = 2
 
     /// GPU budget per frame is ~12 ms on a recent iPhone. The plume / particles are drawn at half of the
     /// render resolution; Low must hold 60 fps while firing on its own.
     static let levels: [QualityLevel] = [
         QualityLevel(name: "Low", renderScale: 0.60, msaa: 1, shadowSize: 1024, shadowTaps: 0, ssao: false, bloomLevels: 4,
-                     plumeSteps: 16, groundSteps: 10, particleCap: 1024, particleRate: 0.5, fxaa: true),
+                     plumeSteps: 16, groundSteps: 10, particleCap: 1024, particleRate: 0.5, fxaa: true, cloudSteps: 12, cloudLightSteps: 1),
         QualityLevel(name: "Medium", renderScale: 0.68, msaa: 2, shadowSize: 1536, shadowTaps: 1, ssao: false, bloomLevels: 5,
-                     plumeSteps: 22, groundSteps: 12, particleCap: 1536, particleRate: 0.75, fxaa: false),
+                     plumeSteps: 22, groundSteps: 12, particleCap: 1536, particleRate: 0.75, fxaa: false, cloudSteps: 18, cloudLightSteps: 2),
         QualityLevel(name: "High", renderScale: 0.75, msaa: 2, shadowSize: 2048, shadowTaps: 1, ssao: true, bloomLevels: 5,
-                     plumeSteps: 28, groundSteps: 16, particleCap: 2048, particleRate: 1.0, fxaa: false),
+                     plumeSteps: 28, groundSteps: 16, particleCap: 2048, particleRate: 1.0, fxaa: false, cloudSteps: 26, cloudLightSteps: 3),
     ]
     static let maxParticles = 2048
 }

@@ -27,6 +27,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var compositePipeline: MTLRenderPipelineState!
     private var compositeDrawablePipeline: MTLRenderPipelineState!
     private var transCompositePipeline: MTLRenderPipelineState!
+    private var cloudPipeline: MTLRenderPipelineState!
     private var particleSpawnPipeline: MTLComputePipelineState!
     private var particleUpdatePipeline: MTLComputePipelineState!
     private var noiseBasePipeline: MTLComputePipelineState!
@@ -62,6 +63,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var depth: MTLTexture?
     private var distort: MTLTexture?          // half-res heat-haze channel
     private var trans: MTLTexture?            // half-res premultiplied plume + particles
+    private var cloudTex: [MTLTexture] = []   // half-res volumetric clouds, ping-pong (temporal history)
+    private var cloudIndex = 0
+    private var lastCloudView = matrix_identity_float4x4
+    private var cloudHistoryValid = false
     private var noiseBaseTex: MTLTexture?
     private var noiseDetailTex: MTLTexture?
     private var noiseReady = false
@@ -249,6 +254,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
             c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
         }
+        cloudPipeline = makeRender("fullscreenVertex", "cloudFragment", colors: [Renderer.hdrFormat], depth: .invalid)
         plumePipeline = makeRender("plumeVertex", "plumeFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
             // colour: premultiplied emission + absorption (dense far plume partly hides what is behind it)
             let c = d.colorAttachments[0]!
@@ -356,6 +362,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let hw = max(w / 2, 1), hh = max(h / 2, 1)
         distort = makeTex(Renderer.distortFormat, hw, hh, usage: [.renderTarget, .shaderRead])
         trans = makeTex(Renderer.hdrFormat, hw, hh, usage: [.renderTarget, .shaderRead])
+        cloudTex = (0..<2).compactMap { _ in makeTex(Renderer.hdrFormat, hw, hh, usage: [.renderTarget, .shaderRead]) }
+        cloudHistoryValid = false
         aoTex = makeTex(.r16Float, max(w / 2, 1), max(h / 2, 1), usage: [.shaderRead, .shaderWrite])
         ldr = makeTex(.rgba8Unorm, Int(drawableSize.width), Int(drawableSize.height), usage: [.renderTarget, .shaderRead])
         bloomDown = []
@@ -602,6 +610,37 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.endEncoding()
         }
 
+        // ---------- volumetric clouds at real altitudes (half res, temporal while the camera is still) ----------
+        var cloudOut: MTLTexture? = nil
+        if outdoor && cloudTex.count == 2, let pso = cloudPipeline {
+            let cur = cloudTex[cloudIndex], prev = cloudTex[1 - cloudIndex]
+            let still = cloudHistoryValid && Renderer.matricesClose(lastCloudView, fu.viewProj)
+            lastCloudView = fu.viewProj
+            let tm = Float(fs.time.truncatingRemainder(dividingBy: 100_000))
+            var cp = CloudParams(p: Vec4(0.42, tm, Float(q.cloudSteps), Float(q.cloudLightSteps)),
+                                 q: Vec4(still ? 0.8 : 0, tm * 9, tm * 3, 0))
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].texture = cur
+            rp.colorAttachments[0].loadAction = .dontCare
+            rp.colorAttachments[0].storeAction = .store
+            if let enc = cb.makeRenderCommandEncoder(descriptor: rp) {
+                enc.setRenderPipelineState(pso)
+                enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                enc.setFragmentBytes(&cp, length: MemoryLayout<CloudParams>.stride, index: 0)
+                enc.setFragmentTexture(depth, index: 0)
+                enc.setFragmentTexture(noiseBaseTex, index: 1)
+                enc.setFragmentTexture(noiseDetailTex, index: 2)
+                enc.setFragmentTexture(prev, index: 3)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.endEncoding()
+                cloudOut = cur
+                cloudHistoryValid = true
+                cloudIndex = 1 - cloudIndex
+            }
+        } else {
+            cloudHistoryValid = false
+        }
+
         // ---------- GPU particles: spawn this frame's queue into the ring, integrate + collide ----------
         let pcap = min(engine.particles.capacity, QualityLevel.maxParticles)
         var psim = fs.particleSim
@@ -687,6 +726,11 @@ final class Renderer: NSObject, MTKViewDelegate {
             if useAO, let ao = aoTex, let pso = aoApplyPipeline {
                 enc.setRenderPipelineState(pso)
                 enc.setFragmentTexture(ao, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            }
+            if let pso = transCompositePipeline, let ct = cloudOut {
+                enc.setRenderPipelineState(pso)
+                enc.setFragmentTexture(ct, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             }
             if let pso = transCompositePipeline {
@@ -884,6 +928,15 @@ final class Renderer: NSObject, MTKViewDelegate {
             u.boundsMax = Vec4(c.x + rw, c.y + max(3.0, 0.40 * rw), c.z + rw, 0)
         }
         return u
+    }
+
+    static func matricesClose(_ a: float4x4, _ b: float4x4) -> Bool {
+        var d: Float = 0
+        for i in 0..<4 {
+            let ca = a[i], cb = b[i]
+            d = max(d, simd_reduce_max(simd_abs(ca - cb)))
+        }
+        return d < 1e-4
     }
 
     // MARK: quality
