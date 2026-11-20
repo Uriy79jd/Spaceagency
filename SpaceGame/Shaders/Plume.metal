@@ -158,10 +158,14 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                 // ---- inside the bell: flame from the throat filling the nozzle, white-hot ----
                 float Rb = bellInteriorRadius(z - zThroat);
                 float x = r / Rb;
-                if (x < 1.0) {
-                    float core = smoothstep(1.0, 0.25, x);
+                // HOLLOW bell: only a thin, mostly transparent core here so the white-hot liner (drawn as
+                // geometry, two-sided) reads through. Dense near the throat, faint mid-bell, thin again at the exit.
+                if (x < 0.6) {
+                    float core = smoothstep(0.6, 0.05, x);
+                    float nearThroat = 1.0 - smoothstep(zThroat, zThroat + 0.55, z);
+                    float nearExit = smoothstep(-0.35, 0.0, z);
                     float3 cIn = mix(float3(1.0, 0.95, 0.90), float3(1.0, 0.72, 0.45), rich);
-                    e += cIn * core * (14.0 + 26.0 * smoothstep(-0.4, 0.0, z)) * bright;
+                    e += cIn * core * (1.5 + 30.0 * nearThroat + 8.0 * nearExit) * bright;
                 }
             } else {
                 // ---- free jet ----
@@ -179,18 +183,19 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                     float w = noiseDetail(detailTex, tp * 2.1 + float3(0.0, time * 0.7, 0.0)) - 0.5;
                     float2 nb = noiseBase(noiseTex, tp + w * 0.30);
                     float turb = clamp((nb.r - 0.35) * 1.6, 0.0, 1.0);
-                    float edgeNoise = (turb - 0.5) * (0.15 + 1.35 * smoothstep(0.3 * s, 2.5 * s, z));
+                    float edgeNoise = (turb - 0.5) * (0.12 + 1.0 * smoothstep(0.3 * s, 2.5 * s, z));
                     float x = r / R + edgeNoise;
                     if (x < 1.45) {
                         float core = smoothstep(1.0, 0.0, x);
-                        float soft = smoothstep(1.3, 0.3, x);
+                        // crisp, opaque body: short edge falloff instead of a wide soft fog
+                        float soft = smoothstep(1.02, 0.62, x);
                         float mixT = smoothstep(0.6 * s, 1.9 * s, z) * air;
                         float fade = exp(-z / (0.55 * L));
 
                         // supersonic cone: translucent blue / blue-violet
                         float3 cCone = mix(float3(0.42, 0.45, 1.0), float3(1.0, 0.55, 0.22), rich);
                         float cone = core * (1.0 - mixT) * exp(-z / (1.6 * s));
-                        e += cCone * cone * 3.0 * bright;
+                        e += cCone * cone * 4.5 * bright;
                         sigma += cone * 0.03;
 
                         // thin glowing blue sheath with rippling flow lines (first ~1.5 nozzle diameters)
@@ -222,7 +227,7 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
 
                         // mixing column: dense billowy pink-white / lavender, warming to amber/orange at the
                         // ragged edges and further down (afterburning with ambient air)
-                        float billow = soft * (0.65 + 1.9 * turb * turb);
+                        float billow = soft * (0.8 + 1.7 * turb * turb);
                         float far = max(smoothstep(1.6 * s, 4.0 * s, z) * after, smoothstep(0.2 * L, 0.7 * L, z));
                         // hot core: pink-white -> pink-lavender, warming outward/downstream to orange
                         float3 cMix = mix(float3(0.96, 0.84, 1.0), float3(1.0, 0.70, 0.92), smoothstep(0.8 * s, 2.6 * s, z));
@@ -231,8 +236,8 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                         cMix = mix(cMix, float3(1.0, 0.52, 0.22), edgeW * 0.75 * (0.3 + 0.7 * after));
                         cMix = mix(cMix, float3(1.0, 0.45, 0.15), rich);
                         float colDens = billow * mixT * fade;
-                        e += cMix * colDens * 15.0 * bright;
-                        sigma += colDens * 0.85;
+                        e += cMix * colDens * 22.0 * bright;
+                        sigma += colDens * 1.5;
                         // afterburning billows: orange fire balls rolling out of the column where it meets the pad
                         float burn = nearG * soft * smoothstep(0.35, 0.85, turb) * after;
                         e += float3(1.0, 0.50, 0.18) * burn * 16.0 * bright;
@@ -320,6 +325,6 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
         }
     }
     o.color = float4(accum, 1.0 - T);
-    o.distort = float4(min(haze * 0.25, 1.5), 0.0, 0.0, 0.0);
+    o.distort = float4(min(haze * 0.12, 0.8), 0.0, 0.0, 0.0);
     return o;
 }

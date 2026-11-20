@@ -128,11 +128,11 @@ vertex ParticleVOut particleVertex(uint vid [[vertex_id]], uint iid [[instance_i
     float lit = 1.0;
     float softEdge = 1.0;
     if (kind == 0) {
-        color = float4(0.92, 0.94, 0.97, 0.30 * fadeIn * (1.0 - t) * (1.0 - t));
+        color = float4(0.92, 0.94, 0.97, 0.24 * fadeIn * (1.0 - t) * (1.0 - t));
     } else if (kind == 1) {
-        color = float4(0.55, 0.50, 0.45, 0.20 * fadeIn * (1.0 - t));
+        color = float4(0.55, 0.50, 0.45, 0.11 * fadeIn * (1.0 - t));
     } else if (kind == 2) {
-        float a = 0.20 * fadeIn * (1.0 - t) * min(1.0, (1.0 - t) * 3.0);
+        float a = 0.11 * fadeIn * (1.0 - t) * min(1.0, (1.0 - t) * 3.0);
         color = float4(0.82, 0.80, 0.78, a);
     } else if (kind == 3) {
         float heat = 1.0 - t;
@@ -237,7 +237,7 @@ fragment TransOut particleFragment(ParticleVOut in [[stage_in]],
             lit += pc * pl.w / d2 * (0.35 + 0.65 * facing) * fwd * 0.6;
         }
         col = in.color.rgb * lit * alpha;   // premultiplied
-        o.distort = float4(alpha * 0.08, 0.0, 0.0, 0.0);
+        o.distort = float4(alpha * 0.04, 0.0, 0.0, 0.0);
     } else {
         col = in.color.rgb * shape * soft;  // additive emitter (alpha 0)
     }

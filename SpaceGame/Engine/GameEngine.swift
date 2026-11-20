@@ -339,7 +339,7 @@ final class GameEngine {
 
         if gf > 0.02 {
             // dust / grit stripped off the pad by the stagnation flow
-            particles.emit(.dust, rate: 260 * gf * min(thr, 1.2), dt: fdt) { r in
+            particles.emit(.dust, rate: 170 * gf * min(thr, 1.2), dt: fdt) { r in
                 let (_, d, asym) = radialDir(&r)
                 let rr = rj * (0.7 + r.unit() * 1.0)
                 let pos = imp + Vec3(d.x * rr, 0.05 + r.unit() * 0.25, d.y * rr)
@@ -348,7 +348,7 @@ final class GameEngine {
                                 size0: 0.2, size1: 0.9 + r.unit() * 1.3, kind: .dust, rot: r.unit() * 6.28, seed: r.unit())
             }
             // steam / smoke billows rolling out with the wall jet, deflected upward at the edges
-            particles.emit(.cloud, rate: 32 * gf * min(thr, 1.2), dt: fdt) { r in
+            particles.emit(.cloud, rate: 20 * gf * min(thr, 1.2), dt: fdt) { r in
                 let (_, d, asym) = radialDir(&r)
                 let rr = rj * 1.2 + r.unit() * rw * 0.35
                 let pos = imp + Vec3(d.x * rr, 0.4 + r.unit() * 1.2, d.y * rr)

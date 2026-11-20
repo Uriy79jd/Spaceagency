@@ -265,8 +265,13 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         m.emissive += blackbodyColor(tW) * glowIntensity(tW);
         float lit = d.extra.y;   // combustion brightness
         // deeper inside (toward the throat) is hotter; slightly warm white
+        // strong gradient so the bell reads as a hollow cavity: warm, dimmer wall near the exit lip,
+        // blinding white toward the throat; fine circumferential cooling-channel streaks
         float depthIn = clamp((lp.y + 3.1) / 1.6, 0.0, 1.0);
-        m.emissive += mix(float3(1.0, 0.93, 0.85), float3(1.0, 0.98, 0.96), depthIn) * lit * (90.0 + 160.0 * depthIn);
+        float chan = 0.88 + 0.12 * sin(atan2(lp.x, lp.z) * 180.0);
+        float3 cWall = mix(float3(1.0, 0.70, 0.45), float3(1.0, 0.97, 0.94), smoothstep(0.0, 0.7, depthIn));
+        m.emissive += cWall * lit * (14.0 + 300.0 * pow(depthIn, 2.4)) * mix(chan, 1.0, depthIn);
+        m.albedo *= 1.0 - 0.8 * clamp(lit, 0.0, 1.0);       // emissive dominates while lit
     } else if (kind == 11) {
         // ---- cryogenic run tank: brushed stainless with frost, thicker toward the bottom ----
         float3 p = wpAbs;
@@ -390,9 +395,9 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
     float dist = length(in.worldPos);
     if (f.scene.x > 0.5) {
         // outdoor aerial perspective: hazy toward the horizon colour of the sky
-        float fogO = 1.0 - exp(-dist * 0.0028);
+        float fogO = 1.0 - exp(-dist * 0.0015);
         float3 hz = skyRadiance(normalize(float3(in.worldPos.x, 0.0, in.worldPos.z) + float3(0.0, 0.03, 0.0)), f.sky.x, f.sky.y, f.sky.z);
-        color = mix(color, hz, fogO * 0.85);
+        color = mix(color, hz, fogO * 0.7);
     } else {
         float fog = 1.0 - exp(-dist * 0.004);
         color = mix(color, float3(0.55, 0.6, 0.68) * f.sky.w, fog * 0.6);
