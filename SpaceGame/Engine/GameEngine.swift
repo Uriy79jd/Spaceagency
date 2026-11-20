@@ -71,7 +71,6 @@ final class GameEngine {
     /// TV-1 launch-pad site: the engine rides the vehicle, the flight sim drives everything.
     private(set) var tv1Mode = false
     private(set) var flight: TV1Flight?
-    private var followTarget: DVec3? = nil
     var mountPoint: DVec3 { DVec3(0, Double(outdoor ? TestSiteMesh.mountHeight : HangarMesh.mountHeight), 0) }
 
     // fixed timestep
@@ -121,6 +120,10 @@ final class GameEngine {
             ui.showHint = false
             ui.engineSelected = false
         }
+        // the TV-1 pad is a site of its own: restore it too (build 180 persisted only stand / hangar)
+        if !demoScreenshot && !args.contains("-hangar") && outdoor && UserDefaults.standard.string(forKey: "site") == "pad" {
+            enterPad()
+        }
         let enabled = UserDefaults.standard.object(forKey: "soundEnabled") as? Bool ?? true
         audio.setEnabled(enabled)
     }
@@ -136,6 +139,13 @@ final class GameEngine {
         if let e = engineEntity { e.position = mountPoint }
         frameCamera()
         ui.site = o ? "stand" : "hangar"
+        ui.outdoor = o
+        persistSite()
+    }
+
+    private func persistSite() {
+        UserDefaults.standard.set(ui.site, forKey: "site")
+        UserDefaults.standard.set(outdoor, forKey: "sceneOutdoor")
     }
 
     /// Cycle STAND → TV-1 PAD → HANGAR (only while nothing is firing / flying).
@@ -158,6 +168,7 @@ final class GameEngine {
         ui.cameraNames = ["MAIN"] + TV1Cameras.mounts.map { $0.name }
         ui.cameraMode = 0
         frameCamera()
+        persistSite()
     }
 
     private func leavePad() {
@@ -187,7 +198,6 @@ final class GameEngine {
         f.autopilot = ui.tv1Autopilot
         flight = f
         e.position = f.vehicle.mountWorld
-        followTarget = nil
         ui.running = false
         ui.starting = false
     }
@@ -217,13 +227,17 @@ final class GameEngine {
     }
 
     func frameCamera() {
+        camera.panOffset = .zero
         if tv1Mode, let f = flight {
             camera.maxDistance = 3000
+            camera.follow(f.vehicle.comWorld + DVec3(0, 2, 0))
             camera.target = f.vehicle.comWorld + DVec3(0, 2, 0)
             camera.yaw = 0.55; camera.pitch = 0.10; camera.distance = 48
             return
         }
         camera.maxDistance = 120
+        camera.stopFollowing()
+        camera.panCenter = outdoor ? DVec3(0, 30, 0) : DVec3(0, 30, 0)
         if outdoor {
             // real-scale tripod: engine 38 m up, frame the engine and the plume down to the deflector
             camera.target = DVec3(0, 25, 0); camera.yaw = 0.42; camera.pitch = 0.07; camera.distance = 52
@@ -714,16 +728,19 @@ final class GameEngine {
             } else {
                 camera.override = nil
                 camera.overrideFov = nil
-                // follow: the orbit target glides with the vehicle; the player still orbits / zooms freely
-                let want = v.comWorld + DVec3(0, 2, 0)
-                let ft = followTarget ?? want
-                let next = ft + (want - ft) * 0.25
-                camera.target += next - ft
-                followTarget = next
-                if v.position.y > 200 && camera.distance < 60 { camera.distance += (60 - camera.distance) * 0.02 }
+                // MAIN follows the vehicle rigidly (pad, liftoff, ascent, apogee, landing): the orbit target is the
+                // vehicle's CoM + the player's pan offset, so orbit / pinch-zoom / pan stay free while it tracks.
+                // (Build 180 lerped the target and the stand-centred pan clamp of ±60 m around the origin then
+                // yanked it back toward the test stand on any pinch/pan: the pad is at x = −400.)
+                camera.follow(v.comWorld + DVec3(0, 2, 0))
+                // keep the whole vehicle in frame when it is far up / fast (zoom eases out, never in)
+                let speed = simd_length(v.velocity)
+                let want = 48 + min(speed * 0.08, 40)
+                if fl.missionTime >= 0 && camera.distance < want { camera.distance += (want - camera.distance) * 0.02 }
             }
             return
         }
+        camera.stopFollowing()
         if mode > 0 && mode <= StandCameras.mounts.count, engineEntity != nil {
             let m = StandCameras.mounts[mode - 1]
             camera.override = CameraRigMath.pose(m, origin: mountPoint, orientation: simd_quatd(ix: 0, iy: 0, iz: 0, r: 1),

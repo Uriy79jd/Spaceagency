@@ -119,9 +119,8 @@ struct ContentView: View {
             }
             if !ui.uiHidden {
             Button {
+                // the engine owns the site (and persists it); the UI only asks for the next one
                 controller.engine.cycleSite()
-                ui.outdoor = controller.engine.outdoor
-                UserDefaults.standard.set(ui.outdoor, forKey: "sceneOutdoor")
             } label: {
                 Text(ui.site == "stand" ? "TV-1 PAD" : (ui.site == "pad" ? "HANGAR" : "TEST STAND"))
                     .font(.system(size: 8.5, weight: .semibold)).tracking(0.8).foregroundColor(.white)

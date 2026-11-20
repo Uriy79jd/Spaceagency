@@ -30,15 +30,45 @@ final class OrbitCamera {
         pitch = clampd(pitch + dy * 0.006, -0.35, 1.45)
     }
 
+    /// Follow anchor (world): while set, the orbit target is `followAnchor + panOffset`, so the camera tracks a
+    /// moving vehicle and a two-finger pan only offsets the view around it (limited to `followPanRadius`).
+    /// The site-wide pan box below is only used without an anchor (stand / hangar, which sit at the origin).
+    var followAnchor: DVec3? = nil
+    var panOffset = DVec3.zero
+    var followPanRadius: Double = 40
+    /// Site pan box (world) used without a follow anchor.
+    var panCenter = DVec3.zero
+    var panHalfExtent = DVec3(60, 30, 60)       // y: target stays within panCenter.y ± … (and ≥ 0.5)
+
     func pan(dx: Double, dy: Double, viewHeight: Double) {
         let fwd = simd_normalize(target - eye)
         let right = simd_normalize(simd_cross(fwd, DVec3(0, 1, 0)))
         let up = simd_cross(right, fwd)
         let scale = distance * 2 * tan(Double(fovY) / 2) / max(viewHeight, 1)
-        target += (-right * dx + up * dy) * scale
-        target.x = clampd(target.x, -60, 60)
-        target.y = clampd(target.y, 0.5, 60)
-        target.z = clampd(target.z, -60, 60)
+        let delta = (-right * dx + up * dy) * scale
+        if let a = followAnchor {
+            panOffset += delta
+            let l = simd_length(panOffset)
+            if l > followPanRadius { panOffset *= followPanRadius / l }
+            target = a + panOffset
+            return
+        }
+        target += delta
+        let lo = panCenter - panHalfExtent, hi = panCenter + panHalfExtent
+        target.x = clampd(target.x, lo.x, hi.x)
+        target.y = clampd(target.y, max(lo.y, 0.5), hi.y)
+        target.z = clampd(target.z, lo.z, hi.z)
+    }
+
+    /// Move the follow anchor (called every frame by the camera rig); the user's pan offset rides along.
+    func follow(_ anchor: DVec3) {
+        followAnchor = anchor
+        target = anchor + panOffset
+    }
+
+    func stopFollowing() {
+        followAnchor = nil
+        panOffset = .zero
     }
 
     func zoom(scale: Double) {
