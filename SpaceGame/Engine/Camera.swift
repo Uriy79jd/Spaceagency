@@ -4,10 +4,10 @@ import CoreGraphics
 
 /// Orbit camera: one-finger orbit, two-finger pan, pinch zoom. World positions in double precision.
 final class OrbitCamera {
-    var target = DVec3(0, 5.4, 0)
-    var yaw: Double = 0.62
-    var pitch: Double = 0.10
-    var distance: Double = 17
+    var target = DVec3(0, 5.0, 0)
+    var yaw: Double = 0.5
+    var pitch: Double = 0.05
+    var distance: Double = 15
     var fovY: Float = 0.92
     var near: Float = 0.05
     var far: Float = 2000

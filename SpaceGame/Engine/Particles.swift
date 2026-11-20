@@ -102,7 +102,7 @@ final class ParticleSystem {
             case .dust:
                 color = Vec4(0.50, 0.45, 0.39, 0.42 * fadeIn * (1 - t))
             case .cloud:
-                let a = 0.30 * fadeIn * (1 - t) * min(1, (1 - t) * 3)
+                let a = 0.24 * fadeIn * (1 - t) * min(1, (1 - t) * 3)
                 color = Vec4(0.80, 0.79, 0.77, a)
             case .spark:
                 let heat = 1 - t

@@ -96,7 +96,7 @@ final class GameEngine {
             placeEngine(at: mountPoint)
             ui.showHint = false
             ui.engineSelected = false
-            camera.yaw = 0.55; camera.pitch = 0.08; camera.distance = 19; camera.target = DVec3(0, 4.6, 0)
+            camera.yaw = 0.5; camera.pitch = 0.04; camera.distance = 14; camera.target = DVec3(0, 5.0, 0)
         }
         let enabled = UserDefaults.standard.object(forKey: "soundEnabled") as? Bool ?? true
         audio.setEnabled(enabled)

@@ -5,7 +5,7 @@ import Foundation
 enum HangarMesh {
     /// Height of the engine mount (top of gimbal) above the pad.
     static let mountHeight: Float = 8.30
-    static let legOffset: Float = 1.9
+    static let legOffset: Float = 2.4
 
     static func corrugatedWall(width: Float, height: Float, period: Float = 0.2, amplitude: Float = 0.022) -> MeshData {
         var m = MeshData()
@@ -118,16 +118,20 @@ enum HangarMesh {
                 steel.append(MeshBuilder.bolt(radius: 0.025, height: 0.05), transform: float4x4(translation: Vec3(c.x + 0.25 * cosf(a), 0.05, c.z + 0.25 * sinf(a))))
             }
         }
+        // Faces: 0 = front (+Z), 1 = left (-X), 2 = back (-Z), 3 = right (+X).
+        // Front and right faces stay open (only top/bottom ties) so the engine and plume are visible.
         let levels: [Float] = [0.4, 3.0, 5.7, top - 0.15]
-        for lv in levels {
+        for (li, lv) in levels.enumerated() {
             for i in 0..<4 {
+                let braced = (i == 1 || i == 2)
+                if !braced && li != 0 && li != levels.count - 1 { continue }
                 let a = corners[i], b = corners[(i + 1) % 4]
                 paint.append(MeshBuilder.beam(from: Vec3(a.x, lv, a.z), to: Vec3(b.x, lv, b.z), width: 0.22))
             }
         }
         for li in 0..<(levels.count - 1) {
             let y0 = levels[li], y1 = levels[li + 1]
-            for i in 0..<4 {
+            for i in [1, 2] {
                 let a = corners[i], b = corners[(i + 1) % 4]
                 paint.append(MeshBuilder.beam(from: Vec3(a.x, y0, a.z), to: Vec3(b.x, y1, b.z), width: 0.12))
                 paint.append(MeshBuilder.beam(from: Vec3(b.x, y0, b.z), to: Vec3(a.x, y1, a.z), width: 0.12))

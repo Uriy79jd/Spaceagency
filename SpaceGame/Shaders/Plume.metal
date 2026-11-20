@@ -139,11 +139,11 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                 dia += exp(-dz * dz - (r / wr) * (r / wr)) * pow(0.7, float(k));
             }
             float rich = u.ground3.w;   // fuel-rich start transient: orange/red flame
-            float3 cCore = mix(float3(0.55, 0.62, 1.0), float3(1.0, 0.55, 0.22), rich);
-            float3 cOuter = mix(float3(0.50, 0.24, 0.80), float3(0.95, 0.45, 0.30), after * smoothstep(0.55, 1.0, x) * 0.5);
+            float3 cCore = mix(float3(0.32, 0.42, 1.0), float3(1.0, 0.55, 0.22), rich);
+            float3 cOuter = mix(float3(0.42, 0.16, 0.85), float3(0.95, 0.45, 0.30), after * smoothstep(0.55, 1.0, x) * 0.35);
             cOuter = mix(cOuter, float3(1.0, 0.30, 0.08) * 2.5, rich);
             float3 cDia = mix(float3(1.0, 0.80, 0.97), float3(1.0, 0.6, 0.3), rich);
-            float3 e = cCore * core * 5.0 + cOuter * dens * fade * 0.42 * (0.6 + 0.8 * turb) + cDia * dia * dstr * 22.0;
+            float3 e = cCore * core * 7.0 + cOuter * dens * fade * 0.55 * (0.6 + 0.8 * turb) + cDia * dia * dstr * 26.0;
             // the impinging column glows hotter where it stagnates
             e += float3(1.0, 0.72, 0.85) * nearG * dens * 3.0;
             accum += e * bright * dt;
@@ -185,7 +185,7 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
 
             float3 cStag = float3(1.0, 0.80, 0.90);
             float3 cHot = mix(float3(1.0, 0.62, 0.45), float3(1.0, 0.42, 0.14), clamp(r / (0.5 * Rw), 0.0, 1.0));
-            float3 e = cStag * stag * 28.0 + cHot * wall * 6.0 * (0.5 + 0.5 * after) + float3(0.9, 0.5, 0.3) * edge * 0.5;
+            float3 e = cStag * stag * 18.0 + cHot * wall * 4.0 * (0.5 + 0.5 * after) + float3(0.9, 0.5, 0.3) * edge * 0.5;
             // ignition overpressure: brief hot ring racing outward
             if (ringAge < 0.5) {
                 float rr = rj + 55.0 * pow(ringAge, 0.7);
