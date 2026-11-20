@@ -144,7 +144,12 @@ enum MeshBuilder {
         var m = MeshData()
         guard points.count >= 2 else { return m }
         var pts: [Vec3] = []
-        let p = [points[0] + (points[0] - points[1])] + points + [points[points.count - 1] + (points[points.count - 1] - points[points.count - 2])]
+        let first: Vec3 = points[0] + (points[0] - points[1])
+        let lastP: Vec3 = points[points.count - 1]
+        let last: Vec3 = lastP + (lastP - points[points.count - 2])
+        var p: [Vec3] = [first]
+        p.append(contentsOf: points)
+        p.append(last)
         for i in 1..<(p.count - 2) {
             for s in 0..<samplesPerSpan {
                 let t = Float(s) / Float(samplesPerSpan)

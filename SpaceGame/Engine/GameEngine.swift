@@ -510,7 +510,7 @@ final class GameEngine {
         case .mainIgnition: t.timelineProgress = 2 + min(s.phaseTime / 0.25, 1) * 0.15
         case .ramp: t.timelineProgress = 2.15 + min(s.phaseTime / 1.45, 1) * 0.85
         case .mainstage: t.timelineProgress = 3 + min(s.phaseTime / 60, 0.9)
-        case .shutdown, .purge: t.timelineProgress = 4
+        case .shutdown, .purge, .failure: t.timelineProgress = 4
         }
         t.engineState = s.phase.isRunning ? 2 : ((s.phase == .safed) ? 0 : 1)
         t.vacuum = s.ambient.pressure <= 0
