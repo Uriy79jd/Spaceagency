@@ -9,6 +9,22 @@ final class GameMTKView: MTKView, UIGestureRecognizerDelegate {
     private var lastOrbit = CGPoint.zero
     private var lastPinch: CGFloat = 1
 
+    private var observers: [NSObjectProtocol] = []
+
+    /// Stop rendering entirely while the app is in the background / inactive (no GPU work, no heat).
+    func installLifecycleObservers() {
+        let nc = NotificationCenter.default
+        let pause: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { self?.isPaused = true }
+        }
+        let resume: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { self?.isPaused = false }
+        }
+        observers.append(nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main, using: pause))
+        observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main, using: pause))
+        observers.append(nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main, using: resume))
+    }
+
     func installGestures() {
         isMultipleTouchEnabled = true
         let orbit = UIPanGestureRecognizer(target: self, action: #selector(onOrbit(_:)))
@@ -32,6 +48,7 @@ final class GameMTKView: MTKView, UIGestureRecognizerDelegate {
     }
 
     @objc private func onOrbit(_ g: UIPanGestureRecognizer) {
+        engine?.noteInteraction()
         let t = g.translation(in: self)
         if g.state == .began { lastOrbit = .zero }
         engine?.camera.orbit(dx: Double(t.x - lastOrbit.x), dy: Double(t.y - lastOrbit.y))
@@ -39,6 +56,7 @@ final class GameMTKView: MTKView, UIGestureRecognizerDelegate {
     }
 
     @objc private func onPan(_ g: UIPanGestureRecognizer) {
+        engine?.noteInteraction()
         let t = g.translation(in: self)
         if g.state == .began { lastPan = .zero }
         engine?.camera.pan(dx: Double(t.x - lastPan.x), dy: Double(t.y - lastPan.y), viewHeight: Double(bounds.height))
@@ -46,12 +64,14 @@ final class GameMTKView: MTKView, UIGestureRecognizerDelegate {
     }
 
     @objc private func onPinch(_ g: UIPinchGestureRecognizer) {
+        engine?.noteInteraction()
         if g.state == .began { lastPinch = 1 }
         engine?.camera.zoom(scale: Double(g.scale / lastPinch))
         lastPinch = g.scale
     }
 
     @objc private func onTap(_ g: UITapGestureRecognizer) {
+        engine?.noteInteraction()
         engine?.tap(at: g.location(in: self))
     }
 }
@@ -71,6 +91,7 @@ struct MetalView: UIViewRepresentable {
         v.contentScaleFactor = min(UIScreen.main.nativeScale, 2.0)
         v.engine = engine
         v.installGestures()
+        v.installLifecycleObservers()
         if let r = Renderer(view: v, engine: engine) {
             context.coordinator.renderer = r
             v.delegate = r

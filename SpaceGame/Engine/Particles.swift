@@ -1,10 +1,11 @@
 import Foundation
 import simd
 
-enum ParticleKind: UInt8 {
-    case vapor, dust, cloud, spark, debris
+enum ParticleKind: Int {
+    case vapor = 0, dust = 1, cloud = 2, spark = 3, debris = 4, greenSpark = 5
 }
 
+/// A particle as the CPU describes it at spawn time. The GPU owns it from then on.
 struct Particle {
     var pos: Vec3
     var vel: Vec3
@@ -17,102 +18,81 @@ struct Particle {
     var seed: Float
 }
 
-/// GPU-side particle, must match `ParticleGPU` in ShaderCommon.h.
-struct ParticleGPU {
-    var posSize: Vec4    // camera-relative position, size (m)
-    var color: Vec4      // albedo (lit) or emission (unlit), alpha
-    var params: Vec4     // x: lit (1) / emissive (0), y: rotation, z: seed, w: softness
+/// GPU-side particle slot. Must match `GPUParticle` in ShaderCommon.h (3 x float4).
+struct GPUParticle {
+    var posLife: Vec4
+    var velAge: Vec4
+    var params: Vec4
 }
 
-/// CPU particle system for cryogenic venting vapour, impingement dust, steam/smoke billows, sparks and debris.
+/// Spawn record. Must match `ParticleSpawn` in ShaderCommon.h.
+struct ParticleSpawn {
+    var p: GPUParticle
+    var slot: SIMD4<UInt32>
+}
+
+/// Must match `ParticleSimUniforms` in ShaderCommon.h.
+struct ParticleSimUniforms {
+    var imp = Vec4.zero
+    var jet = Vec4.zero
+    var tilt = Vec4.zero
+    var counts = Vec4.zero
+    var axis = Vec4.zero
+    var exitPos = Vec4.zero
+}
+
+/// Particle emitter front-end. Particles live entirely on the GPU in a fixed-size ring buffer
+/// (integrated, collided with the stand and drawn by Shaders/Particles.metal). The CPU only queues
+/// spawn records into a preallocated array each frame — no per-frame allocation, no per-particle CPU work.
 final class ParticleSystem {
-    private(set) var particles: [Particle] = []
-    var capacity = 3200
+    static let maxSpawnsPerFrame = 512
+    /// Ring size actually used (≤ the GPU buffer size). Set by the renderer from the quality level.
+    var capacity = 2048
+    private(set) var spawns: [ParticleSpawn]
+    private(set) var spawnCount = 0
+    private var head = 0
     private var rng = XorShift(seed: 0xC0FFEE)
-    private var accum: [ParticleKind: Float] = [:]
+    private var accum = [Float](repeating: 0, count: 8)
+    /// Emission scale from the quality level (fewer particles when hot / on low quality).
+    var rateScale: Float = 1
+
+    init() {
+        let blank = ParticleSpawn(p: GPUParticle(posLife: .zero, velAge: .zero, params: .zero), slot: .zero)
+        spawns = [ParticleSpawn](repeating: blank, count: ParticleSystem.maxSpawnsPerFrame)
+    }
+
+    private func push(_ p: Particle) {
+        guard spawnCount < ParticleSystem.maxSpawnsPerFrame, capacity > 0 else { return }
+        let g = GPUParticle(posLife: Vec4(p.pos, p.life), velAge: Vec4(p.vel, p.age),
+                            params: Vec4(Float(p.kind.rawValue), p.size0, p.size1, p.seed))
+        spawns[spawnCount] = ParticleSpawn(p: g, slot: SIMD4<UInt32>(UInt32(head % capacity), 0, 0, 0))
+        head = (head + 1) % capacity
+        spawnCount += 1
+    }
 
     func emit(_ kind: ParticleKind, rate: Float, dt: Float, _ make: (inout XorShift) -> Particle?) {
-        var a = (accum[kind] ?? 0) + rate * dt
+        let k = kind.rawValue
+        var a = accum[k] + rate * rateScale * dt
         while a >= 1 {
             a -= 1
-            if particles.count < capacity, let p = make(&rng) { particles.append(p) }
+            if let p = make(&rng) { push(p) }
         }
-        accum[kind] = a
+        accum[k] = min(a, 4)
     }
 
     func burst(count: Int, _ make: (inout XorShift) -> Particle?) {
-        for _ in 0..<count {
-            if particles.count < capacity, let p = make(&rng) { particles.append(p) }
+        let n = Int(Float(count) * rateScale)
+        for _ in 0..<n {
+            if let p = make(&rng) { push(p) }
         }
     }
 
-    /// `wind(pos)` returns the gas velocity the particle is dragged toward (wall jet / entrainment).
-    func update(dt: Float, wind: (Vec3, ParticleKind) -> Vec3) {
-        var i = 0
-        while i < particles.count {
-            var p = particles[i]
-            p.age += dt
-            if p.age >= p.life { particles.swapAt(i, particles.count - 1); particles.removeLast(); continue }
-            let w = wind(p.pos, p.kind)
-            switch p.kind {
-            case .vapor:
-                // cold vapour is denser than air: sinks, spreads, slows
-                p.vel += (w - p.vel) * min(1, 1.6 * dt)
-                p.vel.y -= 0.9 * dt
-            case .dust:
-                p.vel += (w - p.vel) * min(1, 2.5 * dt)
-                p.vel.y -= 1.5 * dt
-            case .cloud:
-                p.vel += (w - p.vel) * min(1, 0.9 * dt)
-                p.vel.y += 1.2 * dt * (1 - p.age / p.life)   // buoyant hot gas / steam
-            case .spark, .debris:
-                p.vel *= (1 - min(1, 0.25 * dt))
-                p.vel.y -= 9.81 * dt
-            }
-            p.pos += p.vel * dt
-            if p.pos.y < 0.03 {
-                p.pos.y = 0.03
-                if p.kind == .spark || p.kind == .debris {
-                    p.vel.y = -p.vel.y * 0.3
-                    p.vel.x *= 0.7; p.vel.z *= 0.7
-                } else {
-                    p.vel.y = max(p.vel.y, 0)
-                }
-            }
-            p.rot += dt * (p.seed - 0.5) * 0.6
-            particles[i] = p
-            i += 1
-        }
-    }
+    /// Called by the renderer after it has copied this frame's spawns to the GPU.
+    func consumeSpawns() { spawnCount = 0 }
 
-    func gpuData(cameraWorld: DVec3, plumeTint: Vec3) -> [ParticleGPU] {
-        let cam = cameraWorld.float
-        var out: [ParticleGPU] = []
-        out.reserveCapacity(particles.count)
-        for p in particles {
-            let t = p.age / p.life
-            let size = p.size0 + (p.size1 - p.size0) * sqrtf(t)
-            let fadeIn = min(1, p.age / 0.15)
-            let rel = p.pos - cam
-            var color: Vec4
-            var lit: Float = 1
-            switch p.kind {
-            case .vapor:
-                color = Vec4(0.92, 0.94, 0.97, 0.30 * fadeIn * (1 - t) * (1 - t))
-            case .dust:
-                color = Vec4(0.50, 0.45, 0.39, 0.42 * fadeIn * (1 - t))
-            case .cloud:
-                let a = 0.24 * fadeIn * (1 - t) * min(1, (1 - t) * 3)
-                color = Vec4(0.80, 0.79, 0.77, a)
-            case .spark:
-                let heat = 1 - t
-                color = Vec4(14 * heat + 2, 6 * heat * heat + 0.6, 1.5 * heat * heat * heat + 0.1, 0) // additive (alpha 0)
-                lit = 0
-            case .debris:
-                color = Vec4(0.08, 0.075, 0.07, 0.95 * (1 - t * t))
-            }
-            out.append(ParticleGPU(posSize: Vec4(rel, size), color: color, params: Vec4(lit, p.rot, p.seed, p.kind == .spark || p.kind == .debris ? 0 : 1)))
-        }
-        return out
+    /// Drop every queued spawn and restart the ring (e.g. after a capacity change).
+    func reset() {
+        spawnCount = 0
+        head = 0
     }
 }

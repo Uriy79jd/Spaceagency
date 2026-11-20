@@ -25,7 +25,10 @@ struct FrameState {
     var engineHighlight: Float = 0
     var engineGhost = false
     var engineDef: PartDefinition? = nil
-    var actuators: [(Vec3, Vec3)] = []            // camera-relative endpoints (stand end, engine end)
+    var actuator0: (Vec3, Vec3)? = nil            // camera-relative endpoints (stand end, engine end)
+    var actuator1: (Vec3, Vec3)? = nil
+    var particleSim = ParticleSimUniforms()        // GPU particle flow field / collision parameters
+    var lastInteraction: CFTimeInterval = 0
     var plume = PlumeState()
     var plumeExit = Vec3.zero                     // camera-relative
     var plumeAxis = Vec3(0, -1, 0)
@@ -253,10 +256,7 @@ final class GameEngine {
             s.requestStart()
         }
         gimbalCommand()
-        guard let s = sim, let e = engineEntity else {
-            particles.update(dt: Float(dt)) { _, _ in .zero }
-            return
-        }
+        guard let s = sim, let e = engineEntity else { return }
         let geo = engineGeometry(e, s)
         s.exitHeight = max(geo.exit.y, 0.5)
         s.step(dt: dt)
@@ -305,7 +305,7 @@ final class GameEngine {
         // Cryogenic venting: cold vapour pours from the head bleed points and the nozzle.
         if s.vent > 0.01 && air > 0.02 {
             let head = (engineEntity?.position ?? .zero).float + Vec3(0, -0.9, 0)
-            particles.emit(.vapor, rate: Float(s.vent) * 160 * air, dt: fdt) { r in
+            particles.emit(.vapor, rate: Float(s.vent) * 90 * air, dt: fdt) { r in
                 let a = r.unit() * 2 * .pi
                 let fromNozzle = r.unit() < 0.45
                 let rad: Float = fromNozzle ? re * (0.6 + 0.4 * r.unit()) : 0.35 + 0.2 * r.unit()
@@ -317,10 +317,7 @@ final class GameEngine {
             }
         }
 
-        guard p.active > 0.05 else {
-            particles.update(dt: fdt) { _, _ in Vec3(0, -0.05, 0) }
-            return
-        }
+        guard p.active > 0.05 else { return }
 
         func radialDir(_ r: inout XorShift) -> (Float, SIMD2<Float>, Float) {
             // oblique impingement throws more flow downstream of the tilt
@@ -333,7 +330,7 @@ final class GameEngine {
 
         if gf > 0.02 {
             // dust / grit stripped off the pad by the stagnation flow
-            particles.emit(.dust, rate: 520 * gf * min(thr, 1.2), dt: fdt) { r in
+            particles.emit(.dust, rate: 260 * gf * min(thr, 1.2), dt: fdt) { r in
                 let (_, d, asym) = radialDir(&r)
                 let rr = rj * (0.7 + r.unit() * 1.0)
                 let pos = imp + Vec3(d.x * rr, 0.05 + r.unit() * 0.25, d.y * rr)
@@ -342,7 +339,7 @@ final class GameEngine {
                                 size0: 0.25, size1: 1.6 + r.unit() * 2.2, kind: .dust, rot: r.unit() * 6.28, seed: r.unit())
             }
             // steam / smoke billows rolling out with the wall jet, deflected upward at the edges
-            particles.emit(.cloud, rate: 46 * gf * min(thr, 1.2), dt: fdt) { r in
+            particles.emit(.cloud, rate: 32 * gf * min(thr, 1.2), dt: fdt) { r in
                 let (_, d, asym) = radialDir(&r)
                 let rr = rj * 1.2 + r.unit() * rw * 0.35
                 let pos = imp + Vec3(d.x * rr, 0.4 + r.unit() * 1.2, d.y * rr)
@@ -351,7 +348,7 @@ final class GameEngine {
                                 size0: 1.6, size1: 6.0 + r.unit() * 6.0, kind: .cloud, rot: r.unit() * 6.28, seed: r.unit())
             }
             // sparks: hot grit / concrete spall from the stagnation zone
-            particles.emit(.spark, rate: 170 * gf * min(thr, 1.2), dt: fdt) { r in
+            particles.emit(.spark, rate: 110 * gf * min(thr, 1.2), dt: fdt) { r in
                 let (_, d, asym) = radialDir(&r)
                 let rr = rj * r.unit() * 0.9
                 let pos = imp + Vec3(d.x * rr, 0.05, d.y * rr)
@@ -359,7 +356,7 @@ final class GameEngine {
                 return Particle(pos: pos, vel: Vec3(d.x * sp, 3 + r.unit() * 12, d.y * sp), age: 0, life: 0.5 + r.unit() * 1.0,
                                 size0: 0.05, size1: 0.025, kind: .spark, rot: 0, seed: r.unit())
             }
-            particles.emit(.debris, rate: 14 * gf * min(thr, 1.2), dt: fdt) { r in
+            particles.emit(.debris, rate: 10 * gf * min(thr, 1.2), dt: fdt) { r in
                 let (_, d, asym) = radialDir(&r)
                 let rr = rj * (0.8 + r.unit())
                 let pos = imp + Vec3(d.x * rr, 0.1, d.y * rr)
@@ -369,7 +366,7 @@ final class GameEngine {
             }
             // ignition overpressure: dust ring kicked out across the pad
             if s.shockRingAge < dt * 1.5 {
-                particles.burst(count: 260) { r in
+                particles.burst(count: 150) { r in
                     let a = r.unit() * 2 * .pi
                     let rr = rj * (1 + r.unit())
                     let pos = imp + Vec3(cosf(a) * rr, 0.1 + r.unit() * 0.3, sinf(a) * rr)
@@ -380,26 +377,34 @@ final class GameEngine {
             }
         }
 
-        let rjw = rj, rww = rw, u0 = uVis
-        particles.update(dt: fdt) { pos, kind in
-            let rel = SIMD2<Float>(pos.x - imp.x, pos.z - imp.z)
-            let r = max(simd_length(rel), 0.01)
-            let er = rel / r
-            if kind == .spark || kind == .debris { return .zero }
-            // radial wall jet: thickness grows ~0.1 r, speed decays ~ (rⱼ/r)^0.7
-            let delta = 0.25 + 0.11 * r
-            if pos.y < delta * 3 && r < rww * 1.8 {
-                let u = u0 * powf(min(1, rjw / r), 0.7) * expf(-pos.y / (delta * 2))
-                let lift: Float = r > rww * 0.6 ? 0.35 * u : 0.05 * u
-                return Vec3(er.x * u, lift, er.y * u)
-            }
-            // entrainment toward the jet column higher up
-            return Vec3(-er.x * 0.6, 0.3, -er.y * 0.6)
-        }
     }
+
+    /// Flow-field / collision parameters for the GPU particle kernel (world space).
+    private func particleSimUniforms(geo: EngineGeometry, sim s: RaptorSim) -> ParticleSimUniforms {
+        let p = s.plume
+        var u = ParticleSimUniforms()
+        let rj = Float(max(p.jetRadius, s.exitRadiusPhysical)) * 1.15
+        let axis = geo.axis.float
+        let horiz = SIMD2<Float>(axis.x, axis.z)
+        let hl = simd_length(horiz)
+        let hn: SIMD2<Float> = hl > 1e-4 ? horiz / hl : SIMD2<Float>(1, 0)
+        u.imp = Vec4(geo.impingement.float, 0)
+        u.jet = Vec4(rj, Float(max(p.wallJetRadius, 1)), Float(p.wallJetSpeed) * 0.16, Float(simTime.truncatingRemainder(dividingBy: 1000)))
+        u.tilt = Vec4(hn.x, hn.y, hl, Float(p.groundFactor))
+        u.counts = Vec4(0, 0, Float(s.engineRich), Float(p.active))
+        u.axis = Vec4(axis, outdoor ? 1 : 0)
+        u.exitPos = Vec4(geo.exit.float, 0)
+        return u
+    }
+
+    private(set) var lastInteraction: CFTimeInterval = 0
+    /// Touch / gesture activity (keeps the frame rate at 60 while the user is moving the camera).
+    func noteInteraction() { lastInteraction = CACurrentMediaTime() }
 
     private func buildFrameState() -> FrameState {
         var f = FrameState()
+        f.lastInteraction = lastInteraction
+        f.particleSim.axis = Vec4(0, -1, 0, outdoor ? 1 : 0)
         f.time = simTime
         f.outdoor = outdoor
         // camera shake: thrust-scaled, boosted by ground reflection, falls off with distance
@@ -451,10 +456,13 @@ final class GameEngine {
             f.thrustFraction = Float(s.thrust / s.def.thrustSeaLevelN)
             f.vent = Float(s.vent)
             for i in 0..<2 {
-                let standEnd = e.position + RaptorMesh.actuatorStandEnds[i].double
-                let engEnd = e.position + (pivot + simd_act(qf, RaptorMesh.actuatorEngineEnds[i] - pivot)).double
-                f.actuators.append(((standEnd - cam).float, (engEnd - cam).float))
+                let standEnd: DVec3 = e.position + RaptorMesh.actuatorStandEnds[i].double
+                let engLocal: Vec3 = pivot + simd_act(qf, RaptorMesh.actuatorEngineEnds[i] - pivot)
+                let engEnd: DVec3 = e.position + engLocal.double
+                let pair: (Vec3, Vec3) = ((standEnd - cam).float, (engEnd - cam).float)
+                if i == 0 { f.actuator0 = pair } else { f.actuator1 = pair }
             }
+            f.particleSim = particleSimUniforms(geo: geo, sim: s)
         } else if let g = ghostPos {
             let base = float4x4(translation: (g - cam).float)
             f.engineFixedModel = base

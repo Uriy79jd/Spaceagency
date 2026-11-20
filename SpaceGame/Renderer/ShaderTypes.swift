@@ -68,11 +68,18 @@ struct QualityLevel {
     var plumeSteps: Int
     var groundSteps: Int
     var particleCap: Int
+    var particleRate: Float
     var fxaa: Bool
 
+    /// GPU budget per frame is ~12 ms on a recent iPhone. The plume / particles are drawn at half of the
+    /// render resolution; Low must hold 60 fps while firing on its own.
     static let levels: [QualityLevel] = [
-        QualityLevel(name: "Low", renderScale: 0.70, msaa: 1, shadowSize: 1024, shadowTaps: 0, ssao: false, bloomLevels: 5, plumeSteps: 30, groundSteps: 16, particleCap: 1200, fxaa: true),
-        QualityLevel(name: "Medium", renderScale: 0.85, msaa: 2, shadowSize: 1536, shadowTaps: 1, ssao: true, bloomLevels: 5, plumeSteps: 42, groundSteps: 22, particleCap: 2200, fxaa: false),
-        QualityLevel(name: "High", renderScale: 1.0, msaa: 4, shadowSize: 2048, shadowTaps: 2, ssao: true, bloomLevels: 6, plumeSteps: 56, groundSteps: 30, particleCap: 3200, fxaa: false),
+        QualityLevel(name: "Low", renderScale: 0.60, msaa: 1, shadowSize: 1024, shadowTaps: 0, ssao: false, bloomLevels: 4,
+                     plumeSteps: 16, groundSteps: 10, particleCap: 1024, particleRate: 0.5, fxaa: true),
+        QualityLevel(name: "Medium", renderScale: 0.68, msaa: 2, shadowSize: 1536, shadowTaps: 1, ssao: false, bloomLevels: 5,
+                     plumeSteps: 22, groundSteps: 12, particleCap: 1536, particleRate: 0.75, fxaa: false),
+        QualityLevel(name: "High", renderScale: 0.75, msaa: 2, shadowSize: 2048, shadowTaps: 1, ssao: true, bloomLevels: 5,
+                     plumeSteps: 28, groundSteps: 16, particleCap: 2048, particleRate: 1.0, fxaa: false),
     ]
+    static let maxParticles = 2048
 }

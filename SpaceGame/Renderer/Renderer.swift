@@ -3,8 +3,10 @@ import MetalKit
 import simd
 import QuartzCore
 
-/// Forward PBR renderer: shadow map → MSAA HDR scene (sky, PBR) → SSAO → volumetric plume + particles →
-/// auto-exposure → bloom → composite (heat haze, ACES) → FXAA → drawable.
+/// Forward PBR renderer: shadow map (cached while nothing moves) → MSAA HDR scene (sky, PBR) → SSAO →
+/// GPU particle simulation (compute) → HALF-RES translucent layer (volumetric plume + particles) → upsample onto
+/// the HDR image → auto-exposure → bloom → composite (heat haze, ACES) → [FXAA] → drawable.
+/// Frame pacing: capped at 60 fps (30 when idle), quality drops on GPU time or thermal state.
 final class Renderer: NSObject, MTKViewDelegate {
     let device: MTLDevice
     let queue: MTLCommandQueue
@@ -23,6 +25,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var plumePipeline: MTLRenderPipelineState!
     private var particlePipeline: MTLRenderPipelineState!
     private var compositePipeline: MTLRenderPipelineState!
+    private var compositeDrawablePipeline: MTLRenderPipelineState!
+    private var transCompositePipeline: MTLRenderPipelineState!
+    private var particleSpawnPipeline: MTLComputePipelineState!
+    private var particleUpdatePipeline: MTLComputePipelineState!
+    private var noiseBasePipeline: MTLComputePipelineState!
+    private var noiseDetailPipeline: MTLComputePipelineState!
     private var fxaaPipeline: MTLRenderPipelineState!
     private var envGenPipeline: MTLComputePipelineState!
     private var envPrefilterPipeline: MTLComputePipelineState!
@@ -39,7 +47,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var hangarMeshes: [GPUMesh] = []
     private var siteMeshes: [GPUMesh] = []
     private var lastEnvOutdoor = true
-    private var engineMeshes: [(GPUMesh, Bool)] = []    // (mesh, gimballed)
+    private var engineMeshes: [(GPUMesh, Bool, Bool)] = []    // (mesh, gimballed, interior liner: drawn double-sided)
     private var unitCylinder: GPUMesh?
 
     // targets
@@ -47,7 +55,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var hdr: MTLTexture?
     private var depthMSAA: MTLTexture?
     private var depth: MTLTexture?
-    private var distort: MTLTexture?
+    private var distort: MTLTexture?          // half-res heat-haze channel
+    private var trans: MTLTexture?            // half-res premultiplied plume + particles
+    private var noiseBaseTex: MTLTexture?
+    private var noiseDetailTex: MTLTexture?
+    private var noiseReady = false
     private var aoTex: MTLTexture?
     private var ldr: MTLTexture?
     private var bloomDown: [MTLTexture] = []
@@ -65,7 +77,13 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // frame pacing / buffers
     private let inFlight = DispatchSemaphore(value: 3)
-    private var particleBuffers: [MTLBuffer] = []
+    private var particleState: MTLBuffer?
+    private var spawnBuffers: [MTLBuffer] = []
+    private var lastDrawTime: CFTimeInterval = 0
+    private var shadowKey = SIMD4<Float>(-1, -1, -1, -1)
+    private var shadowValid = false
+    private var thermalCap = 2
+    private var thermalCheck = 0
     private var frameIndex = 0
     private let lumBuffer: MTLBuffer
 
@@ -110,12 +128,20 @@ final class Renderer: NSObject, MTKViewDelegate {
         view.sampleCount = 1
         view.framebufferOnly = true
         view.preferredFramesPerSecond = 60
-        if isSimulator { quality = 0 }
+        if isSimulator { quality = 0 } else { quality = 1 }   // start at Medium, climb if the GPU has headroom
         buildPipelines()
         buildScene()
-        for _ in 0..<3 {
-            if let b = device.makeBuffer(length: MemoryLayout<ParticleGPU>.stride * 4096, options: .storageModeShared) { particleBuffers.append(b) }
+        let stateLen = MemoryLayout<GPUParticle>.stride * QualityLevel.maxParticles
+        if let b = device.makeBuffer(length: stateLen, options: .storageModeShared) {
+            memset(b.contents(), 0, stateLen)       // life = 0: every slot starts dead
+            particleState = b
         }
+        for _ in 0..<3 {
+            if let b = device.makeBuffer(length: MemoryLayout<ParticleSpawn>.stride * ParticleSystem.maxSpawnsPerFrame, options: .storageModeShared) {
+                spawnBuffers.append(b)
+            }
+        }
+        makeNoiseTextures()
     }
 
     // MARK: setup
@@ -136,6 +162,37 @@ final class Renderer: NSObject, MTKViewDelegate {
             print("Pipeline \(v)/\(f ?? "-") failed: \(error)")
             return nil
         }
+    }
+
+    private func makeNoiseTextures() {
+        let b = MTLTextureDescriptor()
+        b.textureType = .type3D
+        b.pixelFormat = .rg16Float
+        b.width = 64; b.height = 64; b.depth = 64
+        b.usage = [.shaderRead, .shaderWrite]
+        b.storageMode = .private
+        noiseBaseTex = device.makeTexture(descriptor: b)
+        let d = MTLTextureDescriptor()
+        d.textureType = .type3D
+        d.pixelFormat = .r16Float
+        d.width = 32; d.height = 32; d.depth = 32
+        d.usage = [.shaderRead, .shaderWrite]
+        d.storageMode = .private
+        noiseDetailTex = device.makeTexture(descriptor: d)
+    }
+
+    /// Generates the tileable 3D noise once (first frame).
+    private func ensureNoise(_ cb: MTLCommandBuffer) {
+        guard !noiseReady, let bt = noiseBaseTex, let dt = noiseDetailTex,
+              let bp = noiseBasePipeline, let dp = noiseDetailPipeline, let enc = cb.makeComputeCommandEncoder() else { return }
+        enc.setComputePipelineState(bp)
+        enc.setTexture(bt, index: 0)
+        enc.dispatchThreads(MTLSize(width: 64, height: 64, depth: 64), threadsPerThreadgroup: MTLSize(width: 4, height: 4, depth: 4))
+        enc.setComputePipelineState(dp)
+        enc.setTexture(dt, index: 0)
+        enc.dispatchThreads(MTLSize(width: 32, height: 32, depth: 32), threadsPerThreadgroup: MTLSize(width: 4, height: 4, depth: 4))
+        enc.endEncoding()
+        noiseReady = true
     }
 
     private func makeCompute(_ name: String) -> MTLComputePipelineState? {
@@ -159,13 +216,19 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     private func buildPipelines() {
         shadowPipeline = makeRender("shadowVertex", nil, colors: [], depth: Renderer.depthFormat, vertexDesc: true)
-        aoApplyPipeline = makeRender("fullscreenVertex", "aoApplyFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
+        aoApplyPipeline = makeRender("fullscreenVertex", "aoApplyFragment", colors: [Renderer.hdrFormat], depth: .invalid) { d in
             let c = d.colorAttachments[0]!
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             c.sourceRGBBlendFactor = .zero; c.destinationRGBBlendFactor = .sourceColor
             c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
-            d.colorAttachments[1].writeMask = []
+        }
+        transCompositePipeline = makeRender("fullscreenVertex", "transCompositeFragment", colors: [Renderer.hdrFormat], depth: .invalid) { d in
+            let c = d.colorAttachments[0]!
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
         }
         plumePipeline = makeRender("plumeVertex", "plumeFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
             // colour: premultiplied emission + absorption (dense far plume partly hides what is behind it)
@@ -173,7 +236,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+            c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
             // heat-haze channel: additive
             let h = d.colorAttachments[1]!
             h.isBlendingEnabled = true
@@ -187,9 +250,18 @@ final class Renderer: NSObject, MTKViewDelegate {
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
             c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-            d.colorAttachments[1].writeMask = []
+            let h = d.colorAttachments[1]!
+            h.isBlendingEnabled = true
+            h.rgbBlendOperation = .add; h.alphaBlendOperation = .add
+            h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
+            h.sourceAlphaBlendFactor = .zero; h.destinationAlphaBlendFactor = .one
         }
         compositePipeline = makeRender("fullscreenVertex", "compositeFragment", colors: [.rgba8Unorm], depth: .invalid)
+        compositeDrawablePipeline = makeRender("fullscreenVertex", "compositeFragment", colors: [.bgra8Unorm], depth: .invalid)
+        particleSpawnPipeline = makeCompute("particleSpawn")
+        particleUpdatePipeline = makeCompute("particleUpdate")
+        noiseBasePipeline = makeCompute("noiseBaseKernel")
+        noiseDetailPipeline = makeCompute("noiseDetailKernel")
         fxaaPipeline = makeRender("fullscreenVertex", "fxaaFragment", colors: [.bgra8Unorm], depth: .invalid)
         envGenPipeline = makeCompute("envGenerate")
         envPrefilterPipeline = makeCompute("envPrefilter")
@@ -222,7 +294,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let def = PartCatalog.shared.part("raptor3") ?? PartDefinition.raptor3Fallback
         for part in PartMeshLibrary.build(def.mesh) {
             if let m = GPUMesh(device: device, data: part.data, material: part.material) {
-                engineMeshes.append((m, !part.name.hasPrefix("fixed")))
+                engineMeshes.append((m, !part.name.hasPrefix("fixed"), part.name == "nozzleInner"))
             }
         }
         unitCylinder = GPUMesh(device: device, data: MeshBuilder.cylinder(radius: 1, height: 1, segments: 20), material: .polishedSteel)
@@ -255,7 +327,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         hdr = makeTex(Renderer.hdrFormat, w, h, usage: [.renderTarget, .shaderRead])
         depth = makeTex(Renderer.depthFormat, w, h, usage: [.renderTarget, .shaderRead])
-        distort = makeTex(Renderer.distortFormat, w, h, usage: [.renderTarget, .shaderRead])
+        let hw = max(w / 2, 1), hh = max(h / 2, 1)
+        distort = makeTex(Renderer.distortFormat, hw, hh, usage: [.renderTarget, .shaderRead])
+        trans = makeTex(Renderer.hdrFormat, hw, hh, usage: [.renderTarget, .shaderRead])
         aoTex = makeTex(.r16Float, max(w / 2, 1), max(h / 2, 1), usage: [.shaderRead, .shaderWrite])
         ldr = makeTex(.rgba8Unorm, Int(drawableSize.width), Int(drawableSize.height), usage: [.renderTarget, .shaderRead])
         bloomDown = []
@@ -271,7 +345,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         if shadowMap?.width != q.shadowSize {
             shadowMap = makeTex(Renderer.depthFormat, q.shadowSize, q.shadowSize, usage: [.renderTarget, .shaderRead])
         }
-        engine.particles.capacity = q.particleCap
+        if engine.particles.capacity != q.particleCap {
+            engine.particles.capacity = min(q.particleCap, QualityLevel.maxParticles)
+            engine.particles.reset()
+        }
+        engine.particles.rateScale = q.particleRate
+        shadowValid = false
         targetSize = drawableSize
         builtQuality = quality
         DispatchQueue.main.async { [weak self] in
@@ -339,12 +418,20 @@ final class Renderer: NSObject, MTKViewDelegate {
         let size = view.drawableSize
         guard size.width > 8, size.height > 8 else { return }
         inFlight.wait()
+        updateThermalCap()
         adaptQuality()
         if builtQuality != quality || targetSize != size { rebuildTargets(drawableSize: size) }
         engine.viewSize = view.bounds.size
         let now = CACurrentMediaTime()
         let fs = engine.frame(now: now)
         engine.updateAudio()
+        let frameDt = Float(lastDrawTime > 0 ? min(max(now - lastDrawTime, 0.001), 0.05) : 1.0 / 60.0)
+        lastDrawTime = now
+        // frame pacing: 60 fps cap while anything is happening, 30 fps when the scene is idle (less heat)
+        let busy = fs.plume.active > 0.01 || fs.plume.flash > 0.01 || fs.vent > 0.01 || now - fs.lastInteraction < 3
+            || engine.ui.dragging || (engine.sim.map { $0.phase != .safed } ?? false)
+        let wantFPS = (busy && thermalCap > 0) || fs.lastInteraction > now - 3 ? 60 : 30
+        if view.preferredFramesPerSecond != wantFPS { view.preferredFramesPerSecond = wantFPS }
 
         guard let cb = queue.makeCommandBuffer() else { inFlight.signal(); return }
         let sem = inFlight
@@ -353,7 +440,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             if let s = self { s.lock.lock(); s.gpuTimeLatest = t; s.lock.unlock() }
             sem.signal()
         }
-        guard let hdr = hdr, let depth = depth, let distort = distort, let ldr = ldr, let shadowMap = shadowMap else { cb.commit(); return }
+        guard let hdr = hdr, let depth = depth, let distort = distort, let trans = trans, let ldr = ldr, let shadowMap = shadowMap else { cb.commit(); return }
+        ensureNoise(cb)
         let q = QualityLevel.levels[quality]
         let outdoor = fs.outdoor
         ensureEnv(cb, altitude: fs.altitude, vacuum: fs.vacuum, time: fs.time, outdoor: outdoor)
@@ -399,13 +487,23 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.pad2 = Vec4(rjVis * 1.2, Float(pl.wallJetRadius), Float(pl.groundFactor), fs.shockRingAge)
         fu.misc = Vec4(1 / Float(shadowMap.width), Float(envMips), exposure, q.shadowTaps)
 
-        // ---------- shadow pass ----------
+        // ---------- shadow pass (only when the engine moved / scene changed: the sun and stand are static) ----------
+        var key = SIMD4<Float>(fs.outdoor ? 1 : 0, fs.engineFixedModel == nil ? 0 : 1, 0, 0)
+        if let g = fs.engineGimbalModel {
+            let c2 = g.columns.2
+            let c3 = g.columns.3 + Vec4(fs.cameraWorld.float, 0)
+            key.z = (c2.x * 1000).rounded() + (c2.z * 1000).rounded() * 0.001
+            key.w = (c3.x * 100).rounded() + (c3.y * 100).rounded() * 7 + (c3.z * 100).rounded() * 0.0001
+        }
+        let shadowNeeded = !shadowValid || key != shadowKey
+        shadowKey = key
+        shadowValid = true
         let sp = MTLRenderPassDescriptor()
         sp.depthAttachment.texture = shadowMap
         sp.depthAttachment.loadAction = .clear
         sp.depthAttachment.storeAction = .store
         sp.depthAttachment.clearDepth = 1
-        if let enc = cb.makeRenderCommandEncoder(descriptor: sp), let pso = shadowPipeline {
+        if shadowNeeded, let enc = cb.makeRenderCommandEncoder(descriptor: sp), let pso = shadowPipeline {
             enc.setRenderPipelineState(pso)
             enc.setDepthStencilState(depthWrite)
             enc.setFrontFacing(.counterClockwise)
@@ -469,10 +567,39 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.endEncoding()
         }
 
-        // ---------- translucent pass: AO multiply, plume (jet + ground), particles ----------
+        // ---------- GPU particles: spawn this frame's queue into the ring, integrate + collide ----------
+        let pcap = min(engine.particles.capacity, QualityLevel.maxParticles)
+        var psim = fs.particleSim
+        psim.imp.w = frameDt
+        psim.counts.x = Float(pcap)
+        let nSpawn = min(engine.particles.spawnCount, ParticleSystem.maxSpawnsPerFrame)
+        psim.counts.y = Float(nSpawn)
+        if let state = particleState, !spawnBuffers.isEmpty, let spawnP = particleSpawnPipeline, let updP = particleUpdatePipeline,
+           let enc = cb.makeComputeCommandEncoder() {
+            let sbuf = spawnBuffers[frameIndex % spawnBuffers.count]
+            if nSpawn > 0 {
+                engine.particles.spawns.withUnsafeBytes { raw in
+                    if let base = raw.baseAddress { sbuf.contents().copyMemory(from: base, byteCount: nSpawn * MemoryLayout<ParticleSpawn>.stride) }
+                }
+                enc.setComputePipelineState(spawnP)
+                enc.setBuffer(state, offset: 0, index: 0)
+                enc.setBuffer(sbuf, offset: 0, index: 1)
+                enc.setBytes(&psim, length: MemoryLayout<ParticleSimUniforms>.stride, index: 2)
+                enc.dispatchThreads(MTLSize(width: nSpawn, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
+            }
+            enc.setComputePipelineState(updP)
+            enc.setBuffer(state, offset: 0, index: 0)
+            enc.setBytes(&psim, length: MemoryLayout<ParticleSimUniforms>.stride, index: 2)
+            enc.dispatchThreads(MTLSize(width: pcap, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
+            enc.endEncoding()
+        }
+        engine.particles.consumeSpawns()
+
+        // ---------- half-res translucent layer: plume (jet + ground interaction), particles ----------
         let tp = MTLRenderPassDescriptor()
-        tp.colorAttachments[0].texture = hdr
-        tp.colorAttachments[0].loadAction = .load
+        tp.colorAttachments[0].texture = trans
+        tp.colorAttachments[0].loadAction = .clear
+        tp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         tp.colorAttachments[0].storeAction = .store
         tp.colorAttachments[1].texture = distort
         tp.colorAttachments[1].loadAction = .clear
@@ -481,18 +608,14 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let enc = cb.makeRenderCommandEncoder(descriptor: tp) {
             enc.setDepthStencilState(depthNone)
             enc.setFrontFacing(.counterClockwise)
-            if useAO, let ao = aoTex, let pso = aoApplyPipeline {
-                enc.setRenderPipelineState(pso)
-                enc.setCullMode(.none)
-                enc.setFragmentTexture(ao, index: 0)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-            }
             if (pl.active > 0.01 || pl.flash > 0.01), let pso = plumePipeline {
                 enc.setRenderPipelineState(pso)
                 enc.setCullMode(.front)
                 enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setFragmentTexture(depth, index: 0)
+                enc.setFragmentTexture(noiseBaseTex, index: 1)
+                enc.setFragmentTexture(noiseDetailTex, index: 2)
                 var jet = plumeUniforms(fs, mode: 0, steps: q.plumeSteps, rjVis: rjVis, rich: rich)
                 enc.setVertexBytes(&jet, length: MemoryLayout<PlumeUniforms>.stride, index: 2)
                 enc.setFragmentBytes(&jet, length: MemoryLayout<PlumeUniforms>.stride, index: 2)
@@ -504,20 +627,37 @@ final class Renderer: NSObject, MTKViewDelegate {
                     enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36)
                 }
             }
-            let parts = engine.particles.gpuData(cameraWorld: fs.cameraWorld, plumeTint: c0)
-            if !parts.isEmpty, !particleBuffers.isEmpty, let pso = particlePipeline {
-                let buf = particleBuffers[frameIndex % particleBuffers.count]
-                let n = min(parts.count, buf.length / MemoryLayout<ParticleGPU>.stride)
-                parts.withUnsafeBytes { raw in
-                    if let base = raw.baseAddress { buf.contents().copyMemory(from: base, byteCount: n * MemoryLayout<ParticleGPU>.stride) }
-                }
+            if let state = particleState, let pso = particlePipeline, pcap > 0 {
                 enc.setRenderPipelineState(pso)
                 enc.setCullMode(.none)
                 enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-                enc.setVertexBuffer(buf, offset: 0, index: 2)
+                enc.setVertexBuffer(state, offset: 0, index: 2)
+                enc.setVertexBytes(&psim, length: MemoryLayout<ParticleSimUniforms>.stride, index: 3)
                 enc.setFragmentTexture(depth, index: 0)
-                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: n)
+                enc.setFragmentTexture(noiseBaseTex, index: 1)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: pcap)
+            }
+            enc.endEncoding()
+        }
+
+        // ---------- full-res: AO multiply, then the upsampled translucent layer over the HDR image ----------
+        let up = MTLRenderPassDescriptor()
+        up.colorAttachments[0].texture = hdr
+        up.colorAttachments[0].loadAction = .load
+        up.colorAttachments[0].storeAction = .store
+        if let enc = cb.makeRenderCommandEncoder(descriptor: up) {
+            enc.setDepthStencilState(depthNone)
+            enc.setCullMode(.none)
+            if useAO, let ao = aoTex, let pso = aoApplyPipeline {
+                enc.setRenderPipelineState(pso)
+                enc.setFragmentTexture(ao, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            }
+            if let pso = transCompositePipeline {
+                enc.setRenderPipelineState(pso)
+                enc.setFragmentTexture(trans, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             }
             enc.endEncoding()
         }
@@ -562,33 +702,43 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         let bloomTex: MTLTexture? = bloomUp.first ?? bloomDown.first
 
-        // ---------- composite → LDR ----------
-        let cp = MTLRenderPassDescriptor()
-        cp.colorAttachments[0].texture = ldr
-        cp.colorAttachments[0].loadAction = .dontCare
-        cp.colorAttachments[0].storeAction = .store
-        if let enc = cb.makeRenderCommandEncoder(descriptor: cp), let pso = compositePipeline {
-            var c = CompositeParams(p: Vec4(exposure, 0.9, Float(fs.time.truncatingRemainder(dividingBy: 1000)), 1.0),
-                                    q: Vec4(Float(max(bloomDown.count, 1)) * 0.5, 0.35, q.fxaa ? 1 : 0, 0))
-            enc.setRenderPipelineState(pso)
-            enc.setFragmentTexture(hdr, index: 0)
-            enc.setFragmentTexture(bloomTex, index: 1)
-            enc.setFragmentTexture(distort, index: 2)
-            enc.setFragmentBytes(&c, length: MemoryLayout<CompositeParams>.stride, index: 0)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-            enc.endEncoding()
+        // ---------- composite (→ LDR → FXAA, or straight to the drawable when FXAA is off) ----------
+        var cpar = CompositeParams(p: Vec4(exposure, 0.9, Float(fs.time.truncatingRemainder(dividingBy: 1000)), 1.0),
+                                   q: Vec4(Float(max(bloomDown.count, 1)) * 0.5, 0.35, q.fxaa ? 1 : 0, 0))
+        let useFXAA = q.fxaa || isSimulator
+        if useFXAA {
+            let cp = MTLRenderPassDescriptor()
+            cp.colorAttachments[0].texture = ldr
+            cp.colorAttachments[0].loadAction = .dontCare
+            cp.colorAttachments[0].storeAction = .store
+            if let enc = cb.makeRenderCommandEncoder(descriptor: cp), let pso = compositePipeline {
+                enc.setRenderPipelineState(pso)
+                enc.setFragmentTexture(hdr, index: 0)
+                enc.setFragmentTexture(bloomTex, index: 1)
+                enc.setFragmentTexture(distort, index: 2)
+                enc.setFragmentBytes(&cpar, length: MemoryLayout<CompositeParams>.stride, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.endEncoding()
+            }
         }
-
-        // ---------- FXAA → drawable ----------
         if let rpd = view.currentRenderPassDescriptor, let drawable = view.currentDrawable {
             rpd.colorAttachments[0].loadAction = .dontCare
             rpd.colorAttachments[0].storeAction = .store
-            if let enc = cb.makeRenderCommandEncoder(descriptor: rpd), let pso = fxaaPipeline {
-                var p = Vec4((q.fxaa || isSimulator) ? 1 : 0, 0, 0, 0)
-                enc.setRenderPipelineState(pso)
-                enc.setFragmentTexture(ldr, index: 0)
-                enc.setFragmentBytes(&p, length: MemoryLayout<Vec4>.stride, index: 0)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            if let enc = cb.makeRenderCommandEncoder(descriptor: rpd) {
+                if useFXAA, let pso = fxaaPipeline {
+                    var p = Vec4(1, 0, 0, 0)
+                    enc.setRenderPipelineState(pso)
+                    enc.setFragmentTexture(ldr, index: 0)
+                    enc.setFragmentBytes(&p, length: MemoryLayout<Vec4>.stride, index: 0)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                } else if let pso = compositeDrawablePipeline {
+                    enc.setRenderPipelineState(pso)
+                    enc.setFragmentTexture(hdr, index: 0)
+                    enc.setFragmentTexture(bloomTex, index: 1)
+                    enc.setFragmentTexture(distort, index: 2)
+                    enc.setFragmentBytes(&cpar, length: MemoryLayout<CompositeParams>.stride, index: 0)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                }
                 enc.endEncoding()
             }
             cb.present(drawable)
@@ -621,14 +771,17 @@ final class Renderer: NSObject, MTKViewDelegate {
             drawMesh(enc, m, model: rel)
         }
         if let fixed = fs.engineFixedModel, let gim = fs.engineGimbalModel {
-            for (m, gimballed) in engineMeshes {
+            for (m, gimballed, inner) in engineMeshes {
+                if inner && !shadowPass { enc.setCullMode(.none) }
+                defer { if inner && !shadowPass { enc.setCullMode(.back) } }
                 drawMesh(enc, m, model: gimballed ? gim : fixed, highlight: fs.engineHighlight, ghost: fs.engineGhost, wallTemp: fs.wallTemp,
                          combustion: Float(fs.plume.brightness) + Float(fs.plume.flash))
             }
         }
         // gimbal actuators: housing fixed to the stand, polished rod to the engine
         if let cyl = unitCylinder {
-            for (a, b) in fs.actuators {
+            for i in 0..<2 {
+                guard let (a, b) = (i == 0 ? fs.actuator0 : fs.actuator1) else { continue }
                 let d = b - a
                 let len = simd_length(d)
                 guard len > 0.01 else { continue }
@@ -674,23 +827,51 @@ final class Renderer: NSObject, MTKViewDelegate {
             var rmax = max(re, rjVis) * 3.4 + 0.16 * reach
             rmax = max(rmax, (re + reach * spreadTan) * Float(pl.vacuumness))
             rmax = min(rmax, 60)
-            let a = fs.plumeExit - fs.plumeAxis * 0.6
+            let a = fs.plumeExit - fs.plumeAxis * 1.7          // include the bell interior up to the throat
             let b = fs.plumeExit + fs.plumeAxis * reach
             var lo = simd_min(a, b) - Vec3(repeating: rmax)
             let hi = simd_max(a, b) + Vec3(repeating: rmax)
             lo.y = max(lo.y, -camY - 0.01)
-            u.boundsMin = Vec4(lo, 0)
+            u.boundsMin = Vec4(lo, rmax)                       // w: bounding-cylinder radius around the axis
             u.boundsMax = Vec4(hi, 0)
         } else {
             let rw = max(Float(pl.wallJetRadius), 2) * 1.3
             let c = fs.impingement
             u.boundsMin = Vec4(c.x - rw, -camY - 0.01, c.z - rw, 0)
-            u.boundsMax = Vec4(c.x + rw, -camY + max(2.5, 0.45 * rw), c.z + rw, 0)
+            u.boundsMax = Vec4(c.x + rw, c.y + max(3.0, 0.40 * rw), c.z + rw, 0)
         }
         return u
     }
 
     // MARK: quality
+
+    /// Simple thermal tiers: fair → at most Medium, serious/critical → Low.
+    private func updateThermalCap() {
+        thermalCheck += 1
+        guard thermalCheck % 30 == 1 else { return }
+        let st = ProcessInfo.processInfo.thermalState
+        var cap = QualityLevel.levels.count - 1
+        var name = "OK"
+        switch st {
+        case .nominal: cap = QualityLevel.levels.count - 1; name = "OK"
+        case .fair: cap = 1; name = "WARM"
+        case .serious: cap = 0; name = "HOT"
+        case .critical: cap = 0; name = "CRIT"
+        @unknown default: cap = 1; name = "?"
+        }
+        thermalCap = cap
+        if quality > cap {
+            quality = cap
+            lastQualityChange = CACurrentMediaTime()
+            gpuTimes.removeAll()
+        }
+        lock.lock(); let gms = gpuTimeLatest * 1000; lock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            guard let ui = self?.engine.ui else { return }
+            if ui.thermalName != name { ui.thermalName = name }
+            if abs(ui.gpuMs - gms) > 0.3 { ui.gpuMs = gms }
+        }
+    }
 
     private func adaptQuality() {
         lock.lock(); let t = gpuTimeLatest; lock.unlock()
@@ -700,12 +881,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard gpuTimes.count >= 45 else { return }
         let avg = gpuTimes.reduce(0, +) / Double(gpuTimes.count)
         let now = CACurrentMediaTime()
-        if avg > 0.0155 && quality > 0 && now - lastQualityChange > 1.5 {
+        if avg > 0.0135 && quality > 0 && now - lastQualityChange > 1.5 {
             quality -= 1
             lastQualityChange = now
             gpuTimes.removeAll()
             goodSince = now
-        } else if avg < 0.0095 && quality < QualityLevel.levels.count - 1 {
+        } else if avg < 0.0080 && quality < min(QualityLevel.levels.count - 1, thermalCap) {
             if goodSince == 0 { goodSince = now }
             if now - goodSince > 6 && now - lastQualityChange > 10 {
                 quality += 1

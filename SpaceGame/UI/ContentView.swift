@@ -48,7 +48,7 @@ struct ContentView: View {
                     .disabled(ui.running || ui.starting)
                     .opacity(ui.running || ui.starting ? 0.4 : 1)
                     .padding(.trailing, 8)
-                    Text(String(format: "%.0f FPS · %@", ui.fps, ui.qualityName.uppercased()))
+                    Text(String(format: "%.0f FPS · %.1f MS · %@ · %@", ui.fps, ui.gpuMs, ui.qualityName.uppercased(), ui.thermalName))
                         .font(.system(size: 9, weight: .medium)).monospacedDigit().foregroundColor(.white.opacity(0.5))
                         .padding(.trailing, 8)
                     Button {

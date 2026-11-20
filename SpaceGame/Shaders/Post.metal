@@ -329,3 +329,11 @@ fragment float4 fxaaFragment(FSQOut in [[stage_in]],
     float lumaB = dot(rgbB, float3(0.299, 0.587, 0.114));
     return float4((lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB, 1.0);
 }
+
+// ---------------- half-res translucent layer (plume + particles) → full-res HDR ----------------
+// Premultiplied colour + coverage, bilinearly upsampled; blended with (one, oneMinusSourceAlpha).
+fragment float4 transCompositeFragment(FSQOut in [[stage_in]], texture2d<float> trans [[texture(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float4 c = trans.sample(s, in.uv);
+    return float4(c.rgb, clamp(c.a, 0.0, 1.0));
+}

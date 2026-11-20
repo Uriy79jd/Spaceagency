@@ -22,7 +22,7 @@ struct FrameUniforms {
     float4 pad;              // xy pad heat centre (world xz), z pad temperature K, w scorch 0..1
     float4 pad2;             // x stagnation radius, y wall-jet radius, z ground factor, w shock ring age
     float4 misc;             // x shadow texel, y env mip count, z exposure, w quality level
-    float4 scene;            // x outdoor (1) / hangar (0), yzw unused
+    float4 scene;            // x outdoor (1) / hangar (0), y fog density (1/m), z cloud cover, w time (s)
 };
 
 struct DrawUniforms {
@@ -48,10 +48,27 @@ struct PlumeUniforms {
     float4 boundsMax;
 };
 
-struct ParticleGPU {
-    float4 posSize;
-    float4 color;
-    float4 params;
+// GPU particle state (one slot of the fixed-size ring buffer). Mirrors GPUParticle in Engine/Particles.swift.
+struct GPUParticle {
+    float4 posLife;          // xyz world position (m), w lifetime (s); life <= 0 = dead slot
+    float4 velAge;           // xyz velocity (m/s), w age (s)
+    float4 params;           // x kind, y start size (m), z end size (m), w seed
+};
+
+// Spawn record: written by the CPU into a small per-frame buffer, copied into the ring by particleSpawn.
+struct ParticleSpawn {
+    GPUParticle p;
+    uint4 slot;              // x ring slot index
+};
+
+// Flow field + collision parameters for the particle update kernel. Mirrors ParticleSimUniforms (Swift).
+struct ParticleSimUniforms {
+    float4 imp;              // xyz impingement point (world), w dt
+    float4 jet;              // x stagnation radius, y wall-jet radius, z wall-jet speed (visual), w time
+    float4 tilt;             // xy horizontal exhaust direction, z tilt sin, w ground factor
+    float4 counts;           // x capacity, y spawn count, z engine-rich 0..1, w jet active 0..1
+    float4 axis;             // xyz exhaust axis (world), w outdoor site (1) / hangar floor only (0)
+    float4 exitPos;          // xyz nozzle exit (world), w unused
 };
 
 struct VertexIn {
@@ -154,3 +171,48 @@ inline float3 skyRadiance(float3 d, float altKm, float vacuum, float time) {
     }
     return c;
 }
+
+// ---------- test-site collision geometry (world metres) ----------
+// Mirrors TestSiteMesh.swift: four tapered concrete legs and the flame-deflector curbs / back wall.
+// The pad / apron top is y = 0. Used by the plume (clip + deflection) and the particle kernel (collisions).
+constant float3 kCurbBackC = float3(0.0, 0.35, -5.8);
+constant float3 kCurbBackH = float3(6.1, 0.35, 0.3);
+constant float3 kCurbSideC = float3(5.8, 0.25, 0.0);     // x mirrored
+constant float3 kCurbSideH = float3(0.3, 0.25, 5.5);
+constant float kLegX = 5.6;
+constant float kLegZ = 2.8;
+constant float kLegHalf = 0.85;
+constant float kLegTop = 12.0;
+
+inline float sdBox(float3 p, float3 c, float3 h) {
+    float3 q = abs(p - c) - h;
+    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
+}
+inline float sdLegs(float3 p) {
+    float3 a = float3(abs(p.x), p.y, abs(p.z));      // four legs, mirrored in x and z
+    return sdBox(a, float3(kLegX, kLegTop * 0.5, kLegZ), float3(kLegHalf, kLegTop * 0.5, kLegHalf));
+}
+inline float sdCurbs(float3 p) {
+    float d = sdBox(p, kCurbBackC, kCurbBackH);
+    float3 sp = float3(abs(p.x), p.y, p.z);
+    return min(d, sdBox(sp, kCurbSideC, kCurbSideH));
+}
+/// Signed distance to the nearest solid surface of the stand base (pad, deflector curbs, legs).
+inline float siteSDF(float3 p) {
+    return min(p.y, min(sdCurbs(p), sdLegs(p)));
+}
+inline float3 siteNormal(float3 p) {
+    const float e = 0.05;
+    float3 n = float3(siteSDF(p + float3(e, 0.0, 0.0)) - siteSDF(p - float3(e, 0.0, 0.0)),
+                      siteSDF(p + float3(0.0, e, 0.0)) - siteSDF(p - float3(0.0, e, 0.0)),
+                      siteSDF(p + float3(0.0, 0.0, e)) - siteSDF(p - float3(0.0, 0.0, e)));
+    float l = length(n);
+    return l > 1e-5 ? n / l : float3(0.0, 1.0, 0.0);
+}
+
+// ---------- tileable 3D noise textures (generated once on the GPU, see Noise.metal) ----------
+// noiseBase  64^3 rg16f: r = Perlin-Worley billows, g = Worley fbm (low-frequency shape)
+// noiseDetail 32^3 r16f: Worley fbm for edge erosion
+constexpr sampler kNoiseSampler(filter::linear, address::repeat);
+inline float2 noiseBase(texture3d<float> t, float3 p) { return t.sample(kNoiseSampler, p).rg; }
+inline float noiseDetail(texture3d<float> t, float3 p) { return t.sample(kNoiseSampler, p).r; }

@@ -1,7 +1,15 @@
 #include "ShaderCommon.h"
 
-// Raymarched, emission-only volumetric exhaust (methalox is largely transparent), rendered additively
-// into the HDR target, plus a heat-haze distortion channel. Mode 0 = free jet, mode 1 = ground interaction.
+// Raymarched volumetric exhaust, rendered at HALF resolution into the translucent target and upsampled
+// onto the HDR image. Two proxy volumes:
+//   mode 0  free jet: starts at the throat inside the bell (white-hot core filling the nozzle), blue-violet
+//           supersonic sheath + cone with rippling flow lines, sharp white Mach-diamond spike (+ a fainter
+//           second one), dense billowy pink-white/lavender column warming to amber/orange downstream.
+//           The jet is clipped against the stand's signed-distance field: it never passes through the pad,
+//           the deflector curbs or the legs, and flattens/brightens into a stagnation zone at the hit point.
+//   mode 1  ground interaction: stagnation disk + radial wall jet that hugs every surface (distance to the
+//           nearest surface from the SDF), thinning and cooling white -> orange, rolling/lifting at its edge.
+// Turbulence comes from the precomputed 3D Perlin-Worley noise texture (2 samples per step).
 
 struct PlumeVOut {
     float4 position [[position]];
@@ -42,25 +50,33 @@ inline bool rayBox(float3 ro, float3 rd, float3 bmin, float3 bmax, thread float&
     return t1 > max(t0, 0.0);
 }
 
-inline float sceneDistance(depth2d<float> depth, float4 fragPos, constant FrameUniforms& f) {
-    uint2 px = uint2(fragPos.xy);
+// Distance from the camera to the opaque scene behind this half-res pixel.
+inline float sceneDistanceHalf(depth2d<float> depth, float4 fragPos, constant FrameUniforms& f) {
+    uint2 px = uint2(fragPos.xy * 2.0);
+    px = min(px, uint2(depth.get_width() - 1, depth.get_height() - 1));
     float dz = depth.read(px);
+    if (dz >= 1.0) return 1e9;
     float2 uv = (float2(px) + 0.5) * f.screen.zw;
-    float4 ndc = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, dz, 1.0);
-    float4 w = f.invViewProj * ndc;
-    return dz >= 1.0 ? 1e9 : length(w.xyz / w.w);
+    float4 w = f.invViewProj * float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, dz, 1.0);
+    return length(w.xyz / w.w);
 }
 
-// Domain-warped FBM: billowy, sheared turbulence.
-inline float warpedFbm(float3 p) {
-    float3 q = float3(fbm3(p, 2), fbm3(p + float3(5.2, 1.3, 2.8), 2), fbm3(p + float3(1.7, 9.2, 4.1), 2));
-    return fbm3(p + 1.8 * (q - 0.5), 3);
+// Interior radius of the bell as a function of distance below the throat (0 … 1.54 m to the exit plane).
+inline float bellInteriorRadius(float d) {
+    float t = clamp(d / 1.54, 0.0, 1.0);
+    return 0.125 + 0.526 * (1.0 - pow(1.0 - t, 2.2));
+}
+
+inline float surfaceDistance(float3 pw, bool outdoor) {
+    return outdoor ? siteSDF(pw) : pw.y;
 }
 
 fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                                 constant FrameUniforms& f [[buffer(1)]],
                                 constant PlumeUniforms& u [[buffer(2)]],
-                                depth2d<float> depth [[texture(0)]]) {
+                                depth2d<float> depth [[texture(0)]],
+                                texture3d<float> noiseTex [[texture(1)]],
+                                texture3d<float> detailTex [[texture(2)]]) {
     PlumeOut o;
     o.color = float4(0.0);
     o.distort = float4(0.0);
@@ -68,19 +84,13 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
     float t0, t1;
     if (!rayBox(float3(0.0), rd, u.boundsMin.xyz, u.boundsMax.xyz, t0, t1)) return o;
     t0 = max(t0, 0.0);
-    t1 = min(t1, sceneDistance(depth, in.position, f));
+    t1 = min(t1, sceneDistanceHalf(depth, in.position, f));
     if (t1 <= t0) return o;
 
-    int steps = int(u.anim.z);
-    float dt = (t1 - t0) / float(steps);
-    float jitter = ign(in.position.xy + fract(u.anim.x * 7.31) * 113.0);
+    bool outdoor = f.scene.x > 0.5;
+    float3 camW = f.cameraWorld.xyz;
     float time = u.anim.x;
-    float camY = u.ground3.z;
     float bright = u.look.y;
-    float3 accum = float3(0.0);
-    float T = 1.0;              // transmittance (the far plume is dense and partly opaque)
-    float haze = 0.0;
-
     float Re = u.exitPos.w;
     float Rj = u.shape.x;
     float s = max(u.shape.y, 0.3);
@@ -96,151 +106,204 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
     float flash = u.anim.y;
     float rich = u.ground3.w;
     float air = 1.0 - vac;
+    int steps = int(u.anim.z);
+    float jitter = ign(in.position.xy + fract(time * 7.31) * 113.0);
+
+    float3 accum = float3(0.0);
+    float T = 1.0;
+    float haze = 0.0;
 
     if (u.anim.w < 0.5) {
-        // ================= free jet =================
+        // ---- tighten the march to the jet's bounding cylinder around the axis (big early-out) ----
+        float Rmax = u.boundsMin.w;
+        float3 oc = -u.exitPos.xyz;
+        float3 dperp = oc - axis * dot(oc, axis);
+        float3 rperp = rd - axis * dot(rd, axis);
+        float qa = dot(rperp, rperp);
+        if (qa > 1e-5) {
+            float qb = 2.0 * dot(dperp, rperp);
+            float qc = dot(dperp, dperp) - Rmax * Rmax;
+            float disc = qb * qb - 4.0 * qa * qc;
+            if (disc <= 0.0) return o;
+            float sq = sqrt(disc);
+            t0 = max(t0, (-qb - sq) / (2.0 * qa));
+            t1 = min(t1, (-qb + sq) / (2.0 * qa));
+            if (t1 <= t0) return o;
+        }
+        float dt = (t1 - t0) / float(steps);
+        float zThroat = -1.54;
         for (int i = 0; i < steps; i++) {
-            if (T < 0.02) break;
+            if (T < 0.03) break;
             float t = t0 + (float(i) + jitter) * dt;
             float3 p = rd * t;
-            float worldY = p.y + camY;
-            if (worldY < 0.0) break;          // the jet terminates at the pad / deflector
             float3 q = p - u.exitPos.xyz;
             float z0 = dot(q, axis);
+            if (z0 < zThroat) continue;
             float3 qc = q - bend * (max(z0, 0.0) * max(z0, 0.0) / (2.0 * L));   // far-field lag
             float z = dot(qc, axis);
+            if (z > min(L, zImp + 0.6)) continue;
             float r = length(qc - axis * z);
+            // never inside or through solid geometry; fades in the last ~0.6 m above any surface
+            float surf = surfaceDistance(p + camW, outdoor);
+            if (surf <= 0.0) continue;
+            float clipK = smoothstep(0.0, 0.6, surf);
 
             float3 e = float3(0.0);
             float sigma = 0.0;
-            // ignition flash, including inside the nozzle
             if (flash > 0.01) {
-                float fl = exp(-(z * z * 1.5 + r * r * 6.0)) * step(r, Re * 1.2);
+                float fl = exp(-(z * z * 1.2 + r * r * 5.0)) * step(r, Re * 1.2);
                 e += float3(1.0, 0.85, 1.0) * fl * flash * 260.0;
             }
-            // blown-out white-hot exit disk (looking into the throat flow)
-            if (z > -0.15 && z < 0.5) {
-                float disk = smoothstep(Re * 1.02, Re * 0.8, r) * exp(-max(z, 0.0) / 0.12) * smoothstep(-0.15, 0.0, z);
-                e += mix(float3(0.85, 0.9, 1.0), float3(1.0, 0.7, 0.4), rich) * disk * 70.0 * bright;
-            }
-            if (z >= 0.0 && z <= L) {
-                // --- jet boundary: over/under-expanded oscillating column → mixing layer → vacuum cone
+            if (z < 0.0) {
+                // ---- inside the bell: flame from the throat filling the nozzle, white-hot ----
+                float Rb = bellInteriorRadius(z - zThroat);
+                float x = r / Rb;
+                if (x < 1.0) {
+                    float core = smoothstep(1.0, 0.25, x);
+                    float3 cIn = mix(float3(1.0, 0.95, 0.90), float3(1.0, 0.72, 0.45), rich);
+                    e += cIn * core * (14.0 + 26.0 * smoothstep(-0.4, 0.0, z)) * bright;
+                }
+            } else {
+                // ---- free jet ----
                 float Rb = Rj + (Re - Rj) * cos(6.2831853 * z / s) * exp(-z / (2.5 * s));
-                float mixGrow = (0.10 + 0.05 * gf) * max(z - 0.8 * s, 0.0);          // turbulent mixing layer widens
+                float mixGrow = (0.10 + 0.05 * gf) * max(z - 0.8 * s, 0.0);
                 float R = mix(Rb + mixGrow, Re + z * spreadTan, vac);
-                float nearG = smoothstep(zImp - 2.6 * Rj, zImp, z) * gf;              // flattens into the plate shock
-                R *= 1.0 + 2.2 * nearG * nearG;
+                float nearG = smoothstep(zImp - 2.6 * Rj, zImp, z) * gf;          // flattens into the plate shock
+                R *= 1.0 + 1.8 * nearG * nearG;
                 R = max(R, 0.05);
+                if (r < R * 1.45) {
+                    // turbulence: domain-warped Perlin-Worley scrolling downstream (2 texture samples)
+                    float scale = 1.0 / (2.8 + 0.18 * z);
+                    float3 tp = float3(qc.x * scale, z * 0.55 * scale - time * 2.6, qc.z * scale);
+                    float w = noiseDetail(detailTex, tp * 2.1 + float3(0.0, time * 0.7, 0.0)) - 0.5;
+                    float2 nb = noiseBase(noiseTex, tp + w * 0.30);
+                    float turb = clamp((nb.r - 0.35) * 1.6, 0.0, 1.0);
+                    float edgeNoise = (turb - 0.5) * (0.15 + 1.1 * smoothstep(0.3 * s, 2.5 * s, z));
+                    float x = r / R + edgeNoise;
+                    if (x < 1.3) {
+                        float core = smoothstep(1.0, 0.0, x);
+                        float soft = smoothstep(1.15, 0.35, x);
+                        float mixT = smoothstep(0.7 * s, 2.2 * s, z) * air;
+                        float fade = exp(-z / (0.55 * L));
 
-                // --- turbulence: domain-warped FBM advected downstream fast (skipped well outside the jet)
-                float3 tp = float3(qc.x * 2.0, z * 0.8 - time * 14.0, qc.z * 2.0);
-                float turb = r < R * 1.8 ? warpedFbm(tp) : 0.5;
-                float edgeNoise = (turb - 0.5) * (0.2 + 1.3 * smoothstep(0.3 * s, 2.5 * s, z));
-                float x = r / R + edgeNoise;
-                if (x < 1.3) {
-                    float core = smoothstep(1.0, 0.0, x);
-                    float soft = smoothstep(1.15, 0.35, x);
-                    float mixT = smoothstep(0.7 * s, 2.2 * s, z) * air;               // supersonic cone → subsonic mixing column
-                    float fade = exp(-z / (0.55 * L));
+                        // supersonic cone: translucent blue / blue-violet
+                        float3 cCone = mix(float3(0.42, 0.45, 1.0), float3(1.0, 0.55, 0.22), rich);
+                        float cone = core * (1.0 - mixT) * exp(-z / (1.6 * s));
+                        e += cCone * cone * 3.0 * bright;
+                        sigma += cone * 0.03;
 
-                    // supersonic cone: translucent blue-violet, brightest just below the exit
-                    float3 cCone = mix(float3(0.42, 0.45, 1.0), float3(1.0, 0.55, 0.22), rich);
-                    float cone = core * (1.0 - mixT) * exp(-z / (1.6 * s));
-                    e += cCone * cone * 3.0 * bright;
-                    sigma += cone * 0.03;
+                        // thin glowing blue sheath with rippling flow lines (first ~1.5 nozzle diameters)
+                        float az = atan2(qc.x, qc.z);
+                        float ripple = 0.5 + 0.5 * sin(az * 16.0 + z * 5.0 + 6.0 * w);
+                        float shell = (r / R - 0.93) / 0.09;
+                        float sheath = exp(-shell * shell) * exp(-z / (2.2 * Re)) * (0.35 + 0.65 * ripple * ripple * ripple) * (1.0 - mixT);
+                        e += mix(float3(0.30, 0.55, 1.0), float3(1.0, 0.5, 0.2), rich) * sheath * 14.0 * bright;
 
-                    // thin glowing blue/cyan sheath at the jet boundary with rippling flow lines (first ~1 nozzle length)
-                    float az = atan2(qc.x, qc.z);
-                    float rip = fbm3(float3(z * 1.2 - time * 6.0, qc.x * 0.5, qc.z * 0.5), 2);
-                    float ripple = 0.5 + 0.5 * sin(az * 16.0 + z * 5.0 + 6.0 * rip);
-                    float shell = (r / R - 0.93) / 0.09;
-                    float sheath = exp(-shell * shell) * exp(-z / (2.2 * Re)) * (0.35 + 0.65 * ripple * ripple * ripple) * (1.0 - mixT);
-                    e += mix(float3(0.30, 0.62, 1.0), float3(1.0, 0.5, 0.2), rich) * sheath * 14.0 * bright;
+                        // Mach diamonds (closed form, nearest cell only): sharp white spike (apex upstream)
+                        // ending in a disk; the second one fainter, later ones swallowed by the column
+                        float kf = clamp(floor(z / s - 0.05), 0.0, 3.0);
+                        float zk = s * (0.55 + kf);
+                        float dia = 0.0;
+                        if (!(zk > zImp - 0.3 && gf > 0.05)) {
+                            bool first = kf < 0.5;
+                            float hk = (first ? 0.42 : 0.5) * s;
+                            float wr = (first ? 0.50 : 0.42) * R;
+                            float dd = (z - (zk - hk)) / hk;
+                            float wedge = smoothstep(0.0, 0.15, dd) * smoothstep(1.08, 0.98, dd)
+                                        * smoothstep(1.0, 0.65, r / (max(dd, 0.02) * wr)) * (0.3 + 0.7 * clamp(dd, 0.0, 1.0));
+                            float dzk = (z - zk) / (0.03 * s + 0.03);
+                            float rr = r / (0.5 * wr);
+                            float disk = exp(-dzk * dzk - rr * rr);
+                            dia = (wedge * 0.7 + disk * 1.1) * pow(0.32, kf);
+                        }
+                        dia *= 1.0 - 0.6 * mixT;
+                        e += mix(float3(1.0, 0.97, 1.0), float3(1.0, 0.65, 0.35), rich) * dia * dstr * 55.0 * bright;
 
-                    // Mach disk + shock diamonds: bright luminous wedge (apex upstream) ending in a sharp disk;
-                    // first one strongest, later ones fainter and swallowed by the mixing column
-                    float dia = 0.0;
-                    for (int k = 0; k < 5; k++) {
-                        float zk = s * (0.55 + float(k));
-                        if (zk > zImp - 0.3 && gf > 0.05) break;
-                        float hk = (k == 0 ? 0.42 : 0.5) * s;
-                        float wr = (k == 0 ? 0.55 : 0.45) * R;
-                        float dd = (z - (zk - hk)) / hk;
-                        float wedge = smoothstep(0.0, 0.15, dd) * smoothstep(1.08, 0.98, dd)
-                                    * smoothstep(1.0, 0.7, r / (max(dd, 0.02) * wr)) * (0.35 + 0.65 * clamp(dd, 0.0, 1.0));
-                        float dz = (z - zk) / (0.03 * s + 0.03);
-                        float disk = exp(-dz * dz - (r / (0.5 * wr)) * (r / (0.5 * wr)));
-                        dia += (wedge * 0.6 + disk * 1.2) * pow(0.3, float(k));
+                        // mixing column: dense billowy pink-white / lavender, warming to amber/orange at the
+                        // ragged edges and further down (afterburning with ambient air)
+                        float billow = soft * (0.25 + 1.6 * turb * turb);
+                        float far = max(smoothstep(1.8 * s, 4.5 * s, z) * after, smoothstep(0.25 * L, 0.8 * L, z));
+                        float3 cMix = mix(float3(0.90, 0.80, 1.0), float3(1.0, 0.72, 0.86), smoothstep(1.0 * s, 3.0 * s, z));
+                        cMix = mix(cMix, float3(1.0, 0.58, 0.30), far * (0.35 + 0.5 * after));
+                        cMix = mix(cMix, float3(1.0, 0.60, 0.30), smoothstep(0.45, 1.05, x) * 0.55 * (0.3 + 0.7 * after));
+                        cMix = mix(cMix, float3(1.0, 0.45, 0.15), rich);
+                        float colDens = billow * mixT * fade;
+                        e += cMix * colDens * 5.5 * bright;
+                        sigma += colDens * 0.45;
+
+                        // vacuum: wide, faint, smooth
+                        float vplume = soft * vac * exp(-z / (0.35 * L));
+                        e += float3(0.55, 0.5, 0.95) * vplume * 1.2 * bright;
+
+                        // compressed, brightened stagnation zone right above the hit point
+                        e += float3(1.0, 0.86, 0.85) * nearG * soft * 7.0 * bright;
+                        haze += (soft * fade + cone) * dt * clipK;
                     }
-                    dia *= 1.0 - 0.6 * mixT;
-                    e += mix(float3(1.0, 0.97, 1.0), float3(1.0, 0.65, 0.35), rich) * dia * dstr * 55.0 * bright;
-
-                    // mixing column: dense, billowy, pink-white/lavender → salmon far field (afterburning in air)
-                    float billow = soft * (0.2 + 1.7 * turb * turb);
-                    // amber/orange afterburning of the fuel-rich exhaust with ambient air further down the column
-                    float far = max(smoothstep(1.8 * s, 4.5 * s, z) * after, smoothstep(0.25 * L, 0.8 * L, z));
-                    float3 cMix = mix(float3(0.88, 0.78, 1.0), float3(1.0, 0.70, 0.84), smoothstep(1.0 * s, 3.0 * s, z));
-                    cMix = mix(cMix, float3(1.0, 0.58, 0.30), far * (0.35 + 0.5 * after));
-                    // warm amber along the ragged edges (mixing layer burning with air)
-                    cMix = mix(cMix, float3(1.0, 0.62, 0.32), smoothstep(0.45, 1.05, x) * 0.5 * (0.3 + 0.7 * after));
-                    cMix = mix(cMix, float3(1.0, 0.45, 0.15), rich);
-                    float colDens = billow * mixT * fade;
-                    e += cMix * colDens * 5.5 * bright;
-                    sigma += colDens * 0.45;
-
-                    // vacuum: wide, faint, smooth
-                    float vplume = soft * vac * exp(-z / (0.35 * L));
-                    e += float3(0.55, 0.5, 0.95) * vplume * 1.2 * bright;
-
-                    // stagnation glow where the column hits the pad
-                    e += float3(1.0, 0.82, 0.9) * nearG * soft * 6.0 * bright;
-                    haze += (soft * fade + cone) * dt;
                 }
             }
-            float a = exp(-sigma * dt);
+            e *= clipK;
+            sigma *= clipK;
             accum += T * e * dt;
-            T *= a;
+            T *= exp(-sigma * dt);
         }
     } else {
-        // ================= ground interaction: stagnation disk + radial wall jet + deflected spray =================
+        // ================= ground interaction: stagnation + radial wall jet hugging every surface =================
         float Rw = max(u.ground2.x, 1.0);
         float uVis = u.ground2.y;
         float ringAge = u.ground2.z;
         float tiltS = u.ground2.w;
         float2 hAxis = u.ground3.xy;
         float rj = max(Rj, Re) * 1.15;
+        float3 impW = u.ground.xyz + camW;
+        float dt = (t1 - t0) / float(steps);
         for (int i = 0; i < steps; i++) {
-            if (T < 0.02) break;
+            if (T < 0.03) break;
             float t = t0 + (float(i) + jitter) * dt;
             float3 p = rd * t;
-            float3 rel = p - u.ground.xyz;
-            float hgt = rel.y;
-            if (hgt < 0.0) break;
-            float r = length(rel.xz);
-            float2 er = r > 1e-3 ? rel.xz / r : float2(1.0, 0.0);
+            float3 pw = p + camW;
+            float hgt = surfaceDistance(pw, outdoor);          // distance to the nearest surface
+            if (hgt <= 0.0) continue;
+            float2 rel = pw.xz - impW.xz;
+            float r = length(rel);
+            float2 er = r > 1e-3 ? rel / r : float2(1.0, 0.0);
             float asym = max(1.0 + 2.5 * tiltS * dot(er, hAxis), 0.25);
             float rEff = r / sqrt(asym);
+            float yAbove = max(pw.y - impW.y, 0.0);
 
-            float3 nq = float3(rel.x - er.x * time * uVis * 0.5, hgt * 1.8, rel.z - er.y * time * uVis * 0.5) * 0.9;
-            float turb = (r < Rw * 1.2 && hgt < 0.4 * Rw + 1.0) ? warpedFbm(nq) : 0.5;
+            float scale = 1.0 / (1.6 + 0.12 * r);
+            float3 nq = float3((rel.x - er.x * time * uVis * 0.5) * scale, yAbove * 1.4 * scale - time * 0.2,
+                               (rel.y - er.y * time * uVis * 0.5) * scale);
+            float turb = 0.5;
+            if (r < Rw * 1.2 && yAbove < 0.45 * Rw + 1.5) {
+                float2 nb = noiseBase(noiseTex, nq);
+                turb = clamp((nb.r - 0.3) * 1.5, 0.0, 1.0);
+            }
 
-            float stag = exp(-pow(r / (rj * 1.15), 4.0)) * exp(-hgt / 0.35);
-            float delta = 0.3 + 0.12 * rEff;
-            float on = smoothstep(0.5 * rj, 1.25 * rj, r);
-            float decay = pow(rj / max(rEff, rj), 1.2);
+            float stag = exp(-pow(r / (rj * 1.15), 4.0)) * exp(-yAbove / 0.45);
+            float delta = 0.3 + 0.11 * rEff;
+            delta *= 1.0 + 1.4 * smoothstep(0.45 * Rw, Rw, rEff);                 // thickens / rolls up at its edge
+            float on = smoothstep(0.4 * rj, 1.2 * rj, r);
+            float decay = pow(rj / max(rEff, rj), 1.1);
             float reach = 1.0 - smoothstep(0.55 * Rw, Rw, rEff + (turb - 0.5) * Rw * 0.3);
             float wall = on * decay * reach * exp(-hgt / delta) * smoothstep(0.0, 0.05, hgt) * (0.3 + 1.4 * turb * turb);
-            float edge = exp(-pow((rEff - 0.75 * Rw) / (0.22 * Rw), 2.0)) * exp(-hgt / (0.3 * Rw)) * smoothstep(0.4, 0.8, turb);
+            // rolling vortex ring lifting into billows at the outer edge
+            float ringR = 0.78 * Rw;
+            float ringH = 0.10 * Rw + 0.6;
+            float dr = (rEff - ringR) / (0.20 * Rw);
+            float dh = (yAbove - ringH) / (0.12 * Rw + 0.5);
+            float edge = exp(-dr * dr - dh * dh) * smoothstep(0.35, 0.75, turb);
 
-            float3 cStag = float3(1.0, 0.88, 0.95);
-            float3 cHot = mix(float3(1.0, 0.72, 0.70), float3(1.0, 0.48, 0.25), clamp(r / (0.5 * Rw), 0.0, 1.0));
-            float3 e = cStag * stag * 45.0 + cHot * wall * 9.0 * (0.6 + 0.4 * after) + float3(0.85, 0.55, 0.45) * edge * 1.5;
+            float cool = clamp(r / (0.6 * Rw), 0.0, 1.0);
+            float3 cStag = mix(float3(1.0, 0.90, 0.95), float3(1.0, 0.6, 0.3), rich);
+            float3 cHot = mix(float3(1.0, 0.90, 0.85), float3(1.0, 0.50, 0.22), cool);
+            float3 e = cStag * stag * 45.0 + cHot * wall * 9.0 * (0.6 + 0.4 * after) * (1.0 - 0.5 * cool)
+                     + float3(0.95, 0.55, 0.38) * edge * 1.6;
             if (ringAge < 0.5) {
                 float rr = rj + 55.0 * pow(ringAge, 0.7);
                 float ring = exp(-pow((r - rr) / (0.6 + rr * 0.08), 2.0)) * exp(-hgt / 0.8) * (1.0 - ringAge / 0.5);
                 e += float3(1.0, 0.75, 0.6) * ring * 10.0;
             }
-            float sigma = (wall * 0.6 + edge * 0.4 + stag * 0.3) * gf;
+            float sigma = (wall * 0.6 + edge * 0.5 + stag * 0.3) * gf;
             accum += T * e * bright * gf * dt;
             T *= exp(-sigma * dt);
             haze += (wall * 2.0 + stag * 2.0 + edge) * gf * dt;
@@ -249,72 +312,4 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
     o.color = float4(accum, 1.0 - T);
     o.distort = float4(min(haze * 0.25, 1.5), 0.0, 0.0, 0.0);
     return o;
-}
-
-// ---------- particles ----------
-struct ParticleVOut {
-    float4 position [[position]];
-    float2 corner;
-    float4 color;
-    float4 params;
-    float3 worldPos;
-    float size;
-};
-
-vertex ParticleVOut particleVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
-                                   constant FrameUniforms& f [[buffer(1)]],
-                                   const device ParticleGPU* parts [[buffer(2)]]) {
-    ParticleGPU pp = parts[iid];
-    float2 c = float2(float(vid & 1u), float((vid >> 1u) & 1u)) * 2.0 - 1.0;
-    float rot = pp.params.y;
-    float2 rc = float2(c.x * cos(rot) - c.y * sin(rot), c.x * sin(rot) + c.y * cos(rot));
-    float3 right = float3(f.view[0][0], f.view[1][0], f.view[2][0]);
-    float3 up = float3(f.view[0][1], f.view[1][1], f.view[2][1]);
-    float3 wp = pp.posSize.xyz + (right * rc.x + up * rc.y) * pp.posSize.w;
-    ParticleVOut o;
-    o.position = f.viewProj * float4(wp, 1.0);
-    o.corner = c;
-    o.color = pp.color;
-    o.params = pp.params;
-    o.worldPos = wp;
-    o.size = pp.posSize.w;
-    return o;
-}
-
-fragment float4 particleFragment(ParticleVOut in [[stage_in]],
-                                 constant FrameUniforms& f [[buffer(1)]],
-                                 depth2d<float> depth [[texture(0)]]) {
-    float r = length(in.corner);
-    if (r > 1.0) discard_fragment();
-    float seed = in.params.z;
-    float shape;
-    if (in.params.w > 0.5) {
-        // billowy puff: noise-eroded disc
-        float n = fbm2(in.corner * 1.6 + seed * 37.0, 4);
-        shape = smoothstep(1.0, 0.25, r + (n - 0.5) * 0.9);
-    } else {
-        shape = smoothstep(1.0, 0.0, r);
-    }
-    float sd = sceneDistance(depth, in.position, f);
-    float soft = clamp((sd - length(in.worldPos)) / max(in.size * 0.6, 0.15), 0.0, 1.0);
-    float alpha = in.color.a * shape * soft;
-    float3 col;
-    if (in.params.x > 0.5) {
-        // lit: hangar ambient + key light + plume lights (forward-scattered)
-        float3 amb = float3(0.45, 0.48, 0.52) * f.sky.w;
-        float3 lit = amb + f.lightColor.rgb * f.lightDir.w * 0.25;
-        float3 V = normalize(-in.worldPos);
-        for (int li = 0; li < 2; li++) {
-            float4 pl = li == 0 ? f.plumeLight0 : f.plumeLight1;
-            float3 pc = li == 0 ? f.plumeLight0Color.rgb : f.plumeLight1Color.rgb;
-            float3 Lv = pl.xyz - in.worldPos;
-            float d2 = max(dot(Lv, Lv), 0.5);
-            float fwd = 0.6 + 0.8 * pow(max(dot(normalize(Lv), -V), 0.0), 3.0);
-            lit += pc * pl.w / d2 * fwd * 0.5;
-        }
-        col = in.color.rgb * lit * alpha;   // premultiplied
-    } else {
-        col = in.color.rgb * shape * soft;  // additive emitter (alpha 0)
-    }
-    return float4(col, alpha);
 }

@@ -47,6 +47,8 @@ final class GameUIModel: ObservableObject {
     @Published var dragSnaps = false
     @Published var qualityName = "High"
     @Published var fps: Double = 60
+    @Published var gpuMs: Double = 0
+    @Published var thermalName = "OK"
     @Published var showHint = true
     @Published var outdoor = true
 
