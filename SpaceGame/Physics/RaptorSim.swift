@@ -76,6 +76,8 @@ final class RaptorSim {
     private(set) var ignitionEvents: Int = 0     // increments on main ignition (audio trigger)
     private(set) var popEvents: Int = 0          // preburner light / shutdown pop
     var throttleCmd: Double = 1.0
+    /// Main-valve throttle slew (fraction / s). The hop controller uses a faster one.
+    var throttleSlew: Double = 0.5
     private var throttleActual: Double = 1.0
     var fastStart = false                        // compress chill-down (demo / screenshots)
     // propellant run tanks (fractions of a full load) and engine-rich (fuel-starved) state
@@ -147,6 +149,12 @@ final class RaptorSim {
         enter(.chilldown)
     }
 
+    /// In-flight hot restart: the engine is still chilled, so skip chill-down and go straight to spin start.
+    func requestRelight() {
+        guard phase == .shutdown || phase == .purge || phase == .safed else { return }
+        enter(.spinStart)
+    }
+
     func requestShutdown() {
         guard phase != .safed && phase != .shutdown && phase != .purge else { return }
         if phase == .chilldown || phase == .spinStart { enter(.purge); return }
@@ -178,7 +186,7 @@ final class RaptorSim {
         gimbal.step(dt: dt)
         let thrTarget = clampd(throttleCmd, def.minThrottle, 1)
         // throttle actuation rate limit (~0.5 /s main valve slew)
-        throttleActual += clampd(thrTarget - throttleActual, -0.5 * dt, 0.5 * dt)
+        throttleActual += clampd(thrTarget - throttleActual, -throttleSlew * dt, throttleSlew * dt)
 
         let chillDur = chillDuration
         if timeSinceIgnition >= 0 { timeSinceIgnition += dt }
@@ -354,7 +362,9 @@ final class RaptorSim {
         p.afterburn = combustion * pow(clampd(pa / Atmosphere.p0, 0, 1), 0.7)
         let thr = thrust / def.thrustSeaLevelN
         p.brightness = combustion * (0.35 + 0.65 * pcFrac) * (1 - 0.65 * p.vacuumness)
-        p.length = 2 * re * (16 + 10 * thr) * (1 + 3 * p.vacuumness)
+        // luminous column ≈ 30–45 exit diameters at sea level / 100 % (flight footage), fading out by ~70 m;
+        // longer and wider as ambient pressure drops
+        p.length = 2 * re * (22 + 30 * thr) * (1 + 0.6 * (1 - pow(clampd(pa / Atmosphere.p0, 0, 1), 0.3))) * (1 + 3 * p.vacuumness)
         p.coreLength = 2 * re * (1.4 + 2.5 * p.vacuumness)
 
         // Ground interaction

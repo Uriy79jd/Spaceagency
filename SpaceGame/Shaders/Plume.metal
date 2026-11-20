@@ -106,7 +106,9 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
     float flash = u.anim.y;
     float rich = u.ground3.w;
     float air = 1.0 - vac;
-    int steps = int(u.anim.z);
+    // distance LOD: a far plume covers few pixels, so it gets fewer steps
+    float camDist = length(u.exitPos.xyz);
+    int steps = max(int(u.anim.z * clamp(140.0 / max(camDist, 1.0), 0.45, 1.0)), 8);
     float jitter = ign(in.position.xy + fract(time * 7.31) * 113.0);
 
     float3 accum = float3(0.0);
@@ -171,7 +173,8 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                 // ---- free jet ----
                 float Rb = Rj + (Re - Rj) * cos(6.2831853 * z / s) * exp(-z / (2.5 * s));
                 // shear layer grows fast once the column mixes: wide, billowy body (Raptor test-stand footage)
-                float mixGrow = (0.15 + 0.06 * gf) * max(z - 0.6 * s, 0.0) + 0.35 * Re * smoothstep(0.5 * s, 2.0 * s, z);
+                float zm = max(z - 0.6 * s, 0.0);
+                float mixGrow = (0.15 + 0.06 * gf) * min(zm, 18.0) + 0.07 * max(zm - 18.0, 0.0) + 0.35 * Re * smoothstep(0.5 * s, 2.0 * s, z);
                 float R = mix(Rb + mixGrow, Re + z * spreadTan, vac);
                 float nearG = smoothstep(zImp - 2.6 * Rj, zImp, z) * gf;          // flattens into the plate shock
                 R *= 1.0 + 1.8 * nearG * nearG;
@@ -190,7 +193,7 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                         // crisp, opaque body: short edge falloff instead of a wide soft fog
                         float soft = smoothstep(1.02, 0.62, x);
                         float mixT = smoothstep(0.6 * s, 1.9 * s, z) * air;
-                        float fade = exp(-z / (0.55 * L));
+                        float fade = exp(-z / (0.42 * L)) * (1.0 - smoothstep(0.7 * L, L, z));
 
                         // supersonic cone: translucent blue / blue-violet
                         float3 cCone = mix(float3(0.42, 0.45, 1.0), float3(1.0, 0.55, 0.22), rich);
@@ -207,7 +210,7 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
 
                         // Mach diamonds (closed form, nearest cell only): sharp white spike (apex upstream)
                         // ending in a disk; the second one fainter, later ones swallowed by the column
-                        float kf = clamp(floor(z / s - 0.05), 0.0, 3.0);
+                        float kf = clamp(floor(z / s - 0.05), 0.0, 6.0);       // diamond train over the first ~10–15 m
                         float zk = s * (0.55 + kf);
                         float dia = 0.0;
                         if (!(zk > zImp - 0.3 && gf > 0.05)) {
@@ -220,7 +223,7 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                             float dzk = (z - zk) / (0.03 * s + 0.03);
                             float rr = r / (0.5 * wr);
                             float disk = exp(-dzk * dzk - rr * rr);
-                            dia = (wedge * 0.7 + disk * 1.1) * pow(0.32, kf);
+                            dia = (wedge * 0.7 + disk * 1.1) * (first ? 1.0 : 0.45 * pow(0.72, kf - 1.0));
                         }
                         dia *= 1.0 - 0.6 * mixT;
                         e += mix(float3(1.0, 0.97, 1.0), float3(1.0, 0.65, 0.35), rich) * dia * dstr * 55.0 * bright;
