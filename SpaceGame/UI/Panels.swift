@@ -142,6 +142,23 @@ struct EnginePanel: View {
                         .disabled(!(ui.running || ui.starting))
                         .opacity(ui.running || ui.starting ? 1 : 0.4)
                 }
+                HStack(spacing: 6) {
+                    Button("STARVE CH4") { engine.starveMethane() }
+                        .buttonStyle(HUDButtonStyle(destructive: true))
+                    Button("REFILL") { engine.refillRunTank() }
+                        .buttonStyle(HUDButtonStyle())
+                        .disabled(ui.running || ui.starting)
+                        .opacity(ui.running || ui.starting ? 0.4 : 1)
+                }
+                HStack {
+                    TinyLabel(text: String(format: "CH4 %.0f%% · O/F %.1f", ui.telemetry.ch4Pct, ui.telemetry.mixtureRatio))
+                    Spacer()
+                }
+                if !ui.telemetry.warning.isEmpty {
+                    Text(ui.telemetry.warning).font(.system(size: 7.5, weight: .bold))
+                        .foregroundColor(ui.telemetry.engineRich > 0.15 ? Color(red: 0.4, green: 1, blue: 0.5) : Color(red: 1, green: 0.5, blue: 0.3))
+                        .lineLimit(1)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
                         TinyLabel(text: "Throttle")

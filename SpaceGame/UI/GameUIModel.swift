@@ -26,6 +26,10 @@ struct Telemetry: Equatable {
     var timelineProgress: Double = 0      // 0..4 across CHILL-DOWN, SPIN START, IGNITION, MAINSTAGE, SHUTDOWN
     var engineState: Int = 0              // 0 off, 1 starting / shutting down, 2 running
     var vacuum = false
+    var engineRich: Double = 0
+    var ch4Pct: Double = 100
+    var mixtureRatio: Double = 3.6
+    var warning = ""
 
     static let lbfPerNewton = 0.2248089431
     var thrustLbf: Double { thrustKN * 1000 * Telemetry.lbfPerNewton }

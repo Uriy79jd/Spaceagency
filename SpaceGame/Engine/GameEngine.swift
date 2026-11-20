@@ -297,6 +297,9 @@ final class GameEngine {
     }
 
     func start() { sim?.requestStart() }
+    /// Green-copper test: starve the methane side (fuel-pump inlet pressure collapses → oxidiser-rich).
+    func starveMethane() { sim?.starveFuel() }
+    func refillRunTank() { sim?.refill() }
     func shutdown() { sim?.requestShutdown() }
     func setThrottle(_ t: Double) { sim?.throttleCmd = t }
 
@@ -443,6 +446,16 @@ final class GameEngine {
 
         guard p.active > 0.05 else { return }
 
+        // copper erosion (engine-rich): green sparks / molten copper bits blown out of the nozzle
+        if s.engineRich > 0.15 && s.combustion > 0.3 {
+            particles.emit(.greenSpark, rate: 110 * Float(s.engineRich), dt: fdt) { r in
+                let side = Vec3(r.signed(), r.signed() * 0.3, r.signed()) * 0.4
+                let vel = (axis + side * 0.3) * (60 + r.unit() * 120)
+                return Particle(pos: exit + side, vel: vel, age: 0, life: 0.6 + r.unit() * 0.8, size0: 0.06, size1: 0.03,
+                                kind: .greenSpark, rot: 0, seed: r.unit())
+            }
+        }
+
         func radialDir(_ r: inout XorShift) -> (Float, SIMD2<Float>, Float) {
             // oblique impingement throws more flow downstream of the tilt
             var a = r.unit() * 2 * .pi
@@ -558,16 +571,6 @@ final class GameEngine {
                 let jitter = Vec3(r.signed(), r.signed(), r.signed()) * 0.2
                 return Particle(pos: pw + dw * 0.3, vel: (dw + jitter) * (25 + r.unit() * 15) + v.velocity.float, age: 0,
                                 life: 0.35 + r.unit() * 0.3, size0: 0.1, size1: 1.1, kind: .vapor, rot: r.unit() * 6.28, seed: r.unit())
-            }
-        }
-        // copper erosion: green sparks / molten bits out of the nozzle when engine-rich
-        if s.engineRich > 0.15 && s.combustion > 0.3 {
-            let ex = geo.exit.float, ax = geo.axis.float
-            particles.emit(.greenSpark, rate: 90 * Float(s.engineRich), dt: fdt) { r in
-                let side = Vec3(r.signed(), r.signed() * 0.3, r.signed()) * 0.4
-                let vel = (ax + side * 0.3) * (60 + r.unit() * 120)
-                return Particle(pos: ex + side, vel: vel, age: 0, life: 0.6 + r.unit() * 0.8, size0: 0.06, size1: 0.03,
-                                kind: .greenSpark, rot: 0, seed: r.unit())
             }
         }
     }
@@ -781,6 +784,14 @@ final class GameEngine {
         case .shutdown, .purge, .failure: t.timelineProgress = 4
         }
         t.engineState = s.phase.isRunning ? 2 : ((s.phase == .safed) ? 0 : 1)
+        t.engineRich = s.engineRich
+        t.ch4Pct = s.ch4Level * 100
+        t.mixtureRatio = s.mixtureRatio
+        if s.phase == .failure { t.warning = "ENGINE FAILURE · CHAMBER BREACH" }
+        else if s.engineRich > 0.5 { t.warning = "ENGINE-RICH · COPPER EROSION · SHUT DOWN" }
+        else if s.engineRich > 0.15 { t.warning = "MIXTURE RATIO HIGH · GREEN PLUME" }
+        else if s.phase.isRunning && s.fuelStarve > 0.2 { t.warning = "CH4 INLET PRESSURE LOW" }
+        else { t.warning = "" }
         t.vacuum = s.ambient.pressure <= 0
         if t != ui.telemetry { ui.telemetry = t }
         let running = s.phase.isRunning
