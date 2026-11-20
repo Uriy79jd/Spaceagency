@@ -22,9 +22,11 @@ struct ContentView: View {
             MetalView(engine: controller.engine)
                 .ignoresSafeArea()
 
-            WebcastHUD(ui: ui)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .ignoresSafeArea()
+            if !ui.uiHidden {
+                WebcastHUD(ui: ui)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .ignoresSafeArea()
+            }
 
             GeometryReader { geo in
             ZStack {
@@ -33,6 +35,7 @@ struct ContentView: View {
                     .padding(.top, 6)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
+                if !ui.uiHidden {
                 if ui.showHint && !ui.enginePlaced {
                     Text("Drag the Raptor 3 from the tray onto the test stand")
                         .font(.system(size: 10, weight: .medium)).foregroundColor(.white)
@@ -62,6 +65,7 @@ struct ContentView: View {
                 .padding(.bottom, 84)
                 .padding(.leading, 14)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                }
             }
             .frame(width: geo.size.width, height: geo.size.height)
             }
@@ -90,6 +94,17 @@ struct ContentView: View {
             .fixedSize()
             Spacer(minLength: 8)
             Button {
+                withAnimation(.easeInOut(duration: 0.15)) { ui.uiHidden.toggle() }
+            } label: {
+                Text(ui.uiHidden ? "SHOW UI" : "HIDE UI")
+                    .font(.system(size: 8.5, weight: .semibold)).tracking(0.8).foregroundColor(.white)
+                    .padding(.horizontal, 8).frame(height: 26)
+                    .background(Capsule().fill(Color.black.opacity(0.45)))
+                    .frame(minWidth: 36, minHeight: 36)
+                    .contentShape(Rectangle())
+            }
+            if !ui.uiHidden {
+            Button {
                 let o = !ui.outdoor
                 controller.engine.setScene(outdoor: o)
                 ui.outdoor = controller.engine.outdoor
@@ -104,10 +119,12 @@ struct ContentView: View {
             }
             .disabled(ui.running || ui.starting)
             .opacity(ui.running || ui.starting ? 0.4 : 1)
+            }
             Text(String(format: "%3.0f FPS · %4.1f MS · %@ · %@", ui.fps, ui.gpuMs, ui.qualityName.uppercased(), ui.thermalName))
                 .font(.system(size: 7.5, weight: .medium)).monospacedDigit().foregroundColor(.white.opacity(0.5))
                 .lineLimit(1)
                 .frame(width: 150, alignment: .trailing)
+            if !ui.uiHidden {
             Button {
                 soundEnabled.toggle()
             } label: {
@@ -117,6 +134,7 @@ struct ContentView: View {
                     .background(Circle().fill(Color.black.opacity(0.45)))
                     .frame(width: 36, height: 36)
                     .contentShape(Rectangle())
+            }
             }
         }
     }

@@ -51,6 +51,7 @@ final class GameUIModel: ObservableObject {
     @Published var thermalName = "OK"
     @Published var showHint = true
     @Published var outdoor = true
+    @Published var uiHidden = false
 
     /// Slider → altitude (m). Quadratic so low altitudes get resolution; last 3 % = vacuum.
     static func altitude(forSlider t: Double) -> (Double, Bool) {
