@@ -824,7 +824,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let camY = Float(fs.cameraWorld.y)
         if mode == 0 {
             let reach = min(L, zImp + 1)
-            var rmax = max(re, rjVis) * 3.4 + 0.16 * reach
+            var rmax = max(re, rjVis) * 4.2 + 0.26 * reach
             rmax = max(rmax, (re + reach * spreadTan) * Float(pl.vacuumness))
             rmax = min(rmax, 60)
             let a = fs.plumeExit - fs.plumeAxis * 1.7          // include the bell interior up to the throat

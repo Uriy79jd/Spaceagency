@@ -166,24 +166,25 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
             } else {
                 // ---- free jet ----
                 float Rb = Rj + (Re - Rj) * cos(6.2831853 * z / s) * exp(-z / (2.5 * s));
-                float mixGrow = (0.10 + 0.05 * gf) * max(z - 0.8 * s, 0.0);
+                // shear layer grows fast once the column mixes: wide, billowy body (Raptor test-stand footage)
+                float mixGrow = (0.15 + 0.06 * gf) * max(z - 0.6 * s, 0.0) + 0.35 * Re * smoothstep(0.5 * s, 2.0 * s, z);
                 float R = mix(Rb + mixGrow, Re + z * spreadTan, vac);
                 float nearG = smoothstep(zImp - 2.6 * Rj, zImp, z) * gf;          // flattens into the plate shock
                 R *= 1.0 + 1.8 * nearG * nearG;
                 R = max(R, 0.05);
-                if (r < R * 1.45) {
+                if (r < R * 1.6) {
                     // turbulence: domain-warped Perlin-Worley scrolling downstream (2 texture samples)
                     float scale = 1.0 / (2.8 + 0.18 * z);
                     float3 tp = float3(qc.x * scale, z * 0.55 * scale - time * 2.6, qc.z * scale);
                     float w = noiseDetail(detailTex, tp * 2.1 + float3(0.0, time * 0.7, 0.0)) - 0.5;
                     float2 nb = noiseBase(noiseTex, tp + w * 0.30);
                     float turb = clamp((nb.r - 0.35) * 1.6, 0.0, 1.0);
-                    float edgeNoise = (turb - 0.5) * (0.15 + 1.1 * smoothstep(0.3 * s, 2.5 * s, z));
+                    float edgeNoise = (turb - 0.5) * (0.15 + 1.35 * smoothstep(0.3 * s, 2.5 * s, z));
                     float x = r / R + edgeNoise;
-                    if (x < 1.3) {
+                    if (x < 1.45) {
                         float core = smoothstep(1.0, 0.0, x);
-                        float soft = smoothstep(1.15, 0.35, x);
-                        float mixT = smoothstep(0.7 * s, 2.2 * s, z) * air;
+                        float soft = smoothstep(1.3, 0.3, x);
+                        float mixT = smoothstep(0.6 * s, 1.9 * s, z) * air;
                         float fade = exp(-z / (0.55 * L));
 
                         // supersonic cone: translucent blue / blue-violet
@@ -221,15 +222,21 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
 
                         // mixing column: dense billowy pink-white / lavender, warming to amber/orange at the
                         // ragged edges and further down (afterburning with ambient air)
-                        float billow = soft * (0.45 + 1.5 * turb * turb);
-                        float far = max(smoothstep(1.8 * s, 4.5 * s, z) * after, smoothstep(0.25 * L, 0.8 * L, z));
-                        float3 cMix = mix(float3(0.90, 0.80, 1.0), float3(1.0, 0.72, 0.86), smoothstep(1.0 * s, 3.0 * s, z));
-                        cMix = mix(cMix, float3(1.0, 0.58, 0.30), far * (0.35 + 0.5 * after));
-                        cMix = mix(cMix, float3(1.0, 0.60, 0.30), smoothstep(0.45, 1.05, x) * 0.55 * (0.3 + 0.7 * after));
+                        float billow = soft * (0.65 + 1.9 * turb * turb);
+                        float far = max(smoothstep(1.6 * s, 4.0 * s, z) * after, smoothstep(0.2 * L, 0.7 * L, z));
+                        // hot core: pink-white -> pink-lavender, warming outward/downstream to orange
+                        float3 cMix = mix(float3(0.96, 0.84, 1.0), float3(1.0, 0.70, 0.92), smoothstep(0.8 * s, 2.6 * s, z));
+                        cMix = mix(cMix, float3(1.0, 0.55, 0.28), far * (0.45 + 0.5 * after));
+                        float edgeW = smoothstep(0.40, 1.10, x + 0.25 * (turb - 0.5));
+                        cMix = mix(cMix, float3(1.0, 0.52, 0.22), edgeW * 0.75 * (0.3 + 0.7 * after));
                         cMix = mix(cMix, float3(1.0, 0.45, 0.15), rich);
                         float colDens = billow * mixT * fade;
-                        e += cMix * colDens * 10.0 * bright;
-                        sigma += colDens * 0.6;
+                        e += cMix * colDens * 15.0 * bright;
+                        sigma += colDens * 0.85;
+                        // afterburning billows: orange fire balls rolling out of the column where it meets the pad
+                        float burn = nearG * soft * smoothstep(0.35, 0.85, turb) * after;
+                        e += float3(1.0, 0.50, 0.18) * burn * 16.0 * bright;
+                        sigma += burn * 0.5;
 
                         // vacuum: wide, faint, smooth
                         float vplume = soft * vac * exp(-z / (0.35 * L));
@@ -296,8 +303,11 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
             float cool = clamp(r / (0.6 * Rw), 0.0, 1.0);
             float3 cStag = mix(float3(1.0, 0.90, 0.95), float3(1.0, 0.6, 0.3), rich);
             float3 cHot = mix(float3(1.0, 0.90, 0.85), float3(1.0, 0.50, 0.22), cool);
+            // afterburning: fuel-rich gas re-ignites in the entrained air -> rolling orange billows
+            float fire = wall * smoothstep(0.45, 0.85, turb) * smoothstep(0.15, 0.6, cool) * after;
             float3 e = cStag * stag * 45.0 + cHot * wall * 9.0 * (0.6 + 0.4 * after) * (1.0 - 0.5 * cool)
-                     + float3(0.95, 0.55, 0.38) * edge * 1.6;
+                     + float3(1.0, 0.48, 0.16) * fire * 14.0
+                     + float3(1.0, 0.52, 0.26) * edge * (1.6 + 5.0 * after);
             if (ringAge < 0.5) {
                 float rr = rj + 55.0 * pow(ringAge, 0.7);
                 float ring = exp(-pow((r - rr) / (0.6 + rr * 0.08), 2.0)) * exp(-hgt / 0.8) * (1.0 - ringAge / 0.5);
