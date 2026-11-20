@@ -19,6 +19,11 @@ enum MaterialKind: Float {
     case corrugated = 4
     case brushed = 5     // brushed / machined metal: anisotropic-looking streaks + heat tint
     case paint = 6       // painted steel (stand), chips and grime
+    case field = 7       // ploughed soil
+    case weatheredConcrete = 8  // stained structural concrete (test stand legs)
+    case nozzleInterior = 9     // liner: white-hot while the chamber is lit
+    case grass = 10             // instanced grass blades (own pipeline)
+    case frostedSteel = 11      // brushed stainless with frost (cryogenic run tank)
 }
 
 struct Material {

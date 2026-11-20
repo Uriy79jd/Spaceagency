@@ -152,7 +152,7 @@ enum RaptorMesh {
             MeshPart(name: "steelDark", data: steelDark, material: .darkSteel),
             MeshPart(name: "coated", data: coated, material: .coatedBlack),
             MeshPart(name: "nozzle", data: nozzle, material: .nozzleBlack),
-            MeshPart(name: "nozzleInner", data: nozzleInner, material: Material(baseColor: Vec3(0.20, 0.17, 0.15), metallic: 1.0, roughness: 0.55, kind: .brushed)),
+            MeshPart(name: "nozzleInner", data: nozzleInner, material: Material(baseColor: Vec3(0.20, 0.17, 0.15), metallic: 1.0, roughness: 0.55, kind: .nozzleInterior)),
             MeshPart(name: "polished", data: polished, material: .polishedSteel),
             MeshPart(name: "bolts", data: bolts, material: .boltSteel),
             MeshPart(name: "inconel", data: inconel, material: .inconel),

@@ -36,7 +36,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let vertexDescriptor: MTLVertexDescriptor
 
     // scene meshes
-    private var staticMeshes: [GPUMesh] = []
+    private var hangarMeshes: [GPUMesh] = []
+    private var siteMeshes: [GPUMesh] = []
+    private var lastEnvOutdoor = true
     private var engineMeshes: [(GPUMesh, Bool)] = []    // (mesh, gimballed)
     private var unitCylinder: GPUMesh?
 
@@ -166,13 +168,18 @@ final class Renderer: NSObject, MTKViewDelegate {
             d.colorAttachments[1].writeMask = []
         }
         plumePipeline = makeRender("plumeVertex", "plumeFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
-            for i in 0..<2 {
-                let c = d.colorAttachments[i]!
-                c.isBlendingEnabled = true
-                c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-                c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
-                c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
-            }
+            // colour: premultiplied emission + absorption (dense far plume partly hides what is behind it)
+            let c = d.colorAttachments[0]!
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+            // heat-haze channel: additive
+            let h = d.colorAttachments[1]!
+            h.isBlendingEnabled = true
+            h.rgbBlendOperation = .add; h.alphaBlendOperation = .add
+            h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
+            h.sourceAlphaBlendFactor = .zero; h.destinationAlphaBlendFactor = .one
         }
         particlePipeline = makeRender("particleVertex", "particleFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
             let c = d.colorAttachments[0]!
@@ -207,7 +214,10 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     private func buildScene() {
         for part in HangarMesh.buildHangar() + HangarMesh.buildStand() {
-            if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { staticMeshes.append(m) }
+            if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { hangarMeshes.append(m) }
+        }
+        for part in TestSiteMesh.buildSite() {
+            if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { siteMeshes.append(m) }
         }
         let def = PartCatalog.shared.part("raptor3") ?? PartDefinition.raptor3Fallback
         for part in PartMeshLibrary.build(def.mesh) {
@@ -270,7 +280,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
     }
 
-    private func ensureEnv(_ cb: MTLCommandBuffer, altitude: Double, vacuum: Bool, time: Double) {
+    private func ensureEnv(_ cb: MTLCommandBuffer, altitude: Double, vacuum: Bool, time: Double, outdoor: Bool) {
         if envBase == nil {
             let d = MTLTextureDescriptor.textureCubeDescriptor(pixelFormat: Renderer.hdrFormat, size: envSize, mipmapped: true)
             d.usage = [.shaderRead, .shaderWrite]
@@ -288,11 +298,12 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
         }
         let altKm = altitude / 1000
-        let changed = lastEnvAltitude < 0 || abs(altKm - lastEnvAltitude) > 0.8 || vacuum != lastEnvVacuum
+        let changed = lastEnvAltitude < 0 || abs(altKm - lastEnvAltitude) > 0.8 || vacuum != lastEnvVacuum || outdoor != lastEnvOutdoor
         guard changed, let base = envBase, let gen = envGenPipeline, let pre = envPrefilterPipeline else { return }
         lastEnvAltitude = altKm
         lastEnvVacuum = vacuum
-        var sky = Vec4(Float(altKm), vacuum ? 1 : 0, Float(time), 1)
+        lastEnvOutdoor = outdoor
+        var sky = Vec4(Float(altKm), vacuum ? 1 : 0, Float(time), outdoor ? 2 : 1)
         if let enc = cb.makeComputeCommandEncoder() {
             enc.setComputePipelineState(gen)
             enc.setTexture(base, index: 0)
@@ -344,7 +355,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         guard let hdr = hdr, let depth = depth, let distort = distort, let ldr = ldr, let shadowMap = shadowMap else { cb.commit(); return }
         let q = QualityLevel.levels[quality]
-        ensureEnv(cb, altitude: fs.altitude, vacuum: fs.vacuum, time: fs.time)
+        let outdoor = fs.outdoor
+        ensureEnv(cb, altitude: fs.altitude, vacuum: fs.vacuum, time: fs.time, outdoor: outdoor)
 
         // ---------- uniforms ----------
         let aspect = Float(size.width / size.height)
@@ -356,25 +368,28 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.viewProj = proj * viewM
         fu.invViewProj = fu.viewProj.inverse
         fu.cameraWorld = Vec4(fs.cameraWorld.float, 1)
-        let lightDir = simd_normalize(Vec3(0.38, 0.85, 0.36))
+        let lightDir = simd_normalize(Vec3(0.45, 0.62, 0.65))   // matches the sun in skyRadiance()
         let altKm = Float(fs.altitude / 1000)
         let sunDim: Float = fs.vacuum ? 1.15 : 1.0
-        fu.lightDir = Vec4(lightDir, 3.0 * sunDim)
-        fu.lightColor = Vec4(1.0, 0.95, 0.88, 1)
+        fu.lightDir = Vec4(lightDir, (outdoor ? 4.6 : 3.0) * sunDim)
+        fu.lightColor = Vec4(1.0, 0.94, 0.86, 1)
+        fu.scene = Vec4(outdoor ? 1 : 0, 0, 0, 0)
         // light matrix in absolute world space, then shifted to camera-relative (stable shadows)
-        let center = Vec3(0, 4, 0)
-        let lv = float4x4.lookAt(eye: center + lightDir * 60, center: center, up: Vec3(0, 1, 0))
-        let lp = float4x4.orthographic(left: -22, right: 22, bottom: -22, top: 22, near: 1, far: 140)
+        let center = outdoor ? Vec3(0, 9, 0) : Vec3(0, 4, 0)
+        let ext: Float = outdoor ? 30 : 22
+        let lv = float4x4.lookAt(eye: center + lightDir * 80, center: center, up: Vec3(0, 1, 0))
+        let lp = float4x4.orthographic(left: -ext, right: ext, bottom: -ext, top: ext, near: 1, far: 180)
         fu.lightViewProj = lp * lv * float4x4(translation: fs.cameraWorld.float)
         let pl = fs.plume
         let bright = Float(pl.brightness)
         let rich = Float(engine.sim?.richness ?? 0)
-        var c0 = simd_mix(Vec3(0.55, 0.45, 1.0), Vec3(1.0, 0.62, 0.42), Vec3(repeating: Float(pl.afterburn) * 0.5))
+        // warm light spill: pink-white column with amber afterburning (violet only in thin air)
+        var c0 = simd_mix(Vec3(0.70, 0.62, 1.0), Vec3(1.0, 0.70, 0.48), Vec3(repeating: Float(pl.afterburn) * 0.85))
         c0 = simd_mix(c0, Vec3(1.0, 0.45, 0.15), Vec3(repeating: rich))
         fu.plumeLight0 = Vec4(fs.plumeExit + fs.plumeAxis * 1.5, 150 * bright + Float(pl.flash) * 1800)
         fu.plumeLight0Color = Vec4(c0, 1)
         fu.plumeLight1 = Vec4(fs.impingement + Vec3(0, 0.8, 0), 260 * bright * Float(pl.groundFactor))
-        fu.plumeLight1Color = Vec4(1.0, 0.62, 0.40, 1)
+        fu.plumeLight1Color = Vec4(1.0, 0.58, 0.32, 1)
         fu.sky = Vec4(altKm, fs.vacuum ? 1 : 0, Float(fs.time.truncatingRemainder(dividingBy: 1000)), 1.0)
         fu.screen = Vec4(Float(hdr.width), Float(hdr.height), 1 / Float(hdr.width), 1 / Float(hdr.height))
         let reVis = Float(RaptorMesh.exitRadius)
@@ -509,7 +524,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         // ---------- auto exposure (metered from the HDR image; read back next frame) ----------
         let measured = max(lumBuffer.contents().load(as: Float.self), 1e-4)
-        let targetExp = clampf(0.16 / measured, 0.06, 2.2)
+        let targetExp = clampf((fs.outdoor ? 0.19 : 0.16) / measured, 0.04, 2.2)
         let k: Float = targetExp < exposure ? 0.08 : 0.03
         exposure += (targetExp - exposure) * k
         if let pso = lumPipeline, let enc = cb.makeComputeCommandEncoder() {
@@ -585,7 +600,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     // MARK: drawing helpers
 
     private func drawMesh(_ enc: MTLRenderCommandEncoder, _ m: GPUMesh, model: float4x4, highlight: Float = 0, ghost: Bool = false,
-                          wallTemp: Float = 293, materialOverride: Material? = nil) {
+                          wallTemp: Float = 293, materialOverride: Material? = nil, combustion: Float = 0) {
         let mat = materialOverride ?? m.material
         var du = DrawUniforms()
         du.model = model
@@ -593,7 +608,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         du.baseColor = Vec4(mat.baseColor, 1)
         du.params = Vec4(mat.metallic, mat.roughness, mat.kind.rawValue, highlight)
         du.emissive = Vec4(mat.emissive, wallTemp)
-        du.extra = Vec4(ghost ? 1 : 0, 0, 0, 0)
+        du.extra = Vec4(ghost ? 1 : 0, combustion, 0, 0)
         enc.setVertexBuffer(m.vertexBuffer, offset: 0, index: 0)
         enc.setVertexBytes(&du, length: MemoryLayout<DrawUniforms>.stride, index: 2)
         enc.setFragmentBytes(&du, length: MemoryLayout<DrawUniforms>.stride, index: 2)
@@ -602,12 +617,13 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     private func drawScene(_ enc: MTLRenderCommandEncoder, fs: FrameState, shadowPass: Bool) {
         let rel = float4x4(translation: -fs.cameraWorld.float)
-        for m in staticMeshes where (!shadowPass || m.castsShadow) {
+        for m in (fs.outdoor ? siteMeshes : hangarMeshes) where (!shadowPass || m.castsShadow) {
             drawMesh(enc, m, model: rel)
         }
         if let fixed = fs.engineFixedModel, let gim = fs.engineGimbalModel {
             for (m, gimballed) in engineMeshes {
-                drawMesh(enc, m, model: gimballed ? gim : fixed, highlight: fs.engineHighlight, ghost: fs.engineGhost, wallTemp: fs.wallTemp)
+                drawMesh(enc, m, model: gimballed ? gim : fixed, highlight: fs.engineHighlight, ghost: fs.engineGhost, wallTemp: fs.wallTemp,
+                         combustion: Float(fs.plume.brightness) + Float(fs.plume.flash))
             }
         }
         // gimbal actuators: housing fixed to the stand, polished rod to the engine
@@ -655,7 +671,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let camY = Float(fs.cameraWorld.y)
         if mode == 0 {
             let reach = min(L, zImp + 1)
-            var rmax = max(re, rjVis) * 3.4
+            var rmax = max(re, rjVis) * 3.4 + 0.16 * reach
             rmax = max(rmax, (re + reach * spreadTan) * Float(pl.vacuumness))
             rmax = min(rmax, 60)
             let a = fs.plumeExit - fs.plumeAxis * 0.6

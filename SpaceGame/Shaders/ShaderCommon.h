@@ -22,6 +22,7 @@ struct FrameUniforms {
     float4 pad;              // xy pad heat centre (world xz), z pad temperature K, w scorch 0..1
     float4 pad2;             // x stagnation radius, y wall-jet radius, z ground factor, w shock ring age
     float4 misc;             // x shadow texel, y env mip count, z exposure, w quality level
+    float4 scene;            // x outdoor (1) / hangar (0), yzw unused
 };
 
 struct DrawUniforms {
@@ -125,17 +126,18 @@ inline float glowIntensity(float tK) {
 
 // Sky radiance seen from the given altitude (km). Sun fixed high in the sky.
 inline float3 skyRadiance(float3 d, float altKm, float vacuum, float time) {
-    float3 sunDir = normalize(float3(-0.35, 0.82, -0.45));
+    float3 sunDir = normalize(float3(0.45, 0.62, 0.65));   // must match the key light in Renderer.swift
     float a = vacuum > 0.5 ? 200.0 : altKm;
     float thin = clamp(a / 60.0, 0.0, 1.0);
     float up = clamp(d.y, -1.0, 1.0);
-    float3 zenith = mix(float3(0.16, 0.34, 0.80), float3(0.002, 0.003, 0.010), pow(thin, 0.6));
-    float3 horizon = mix(float3(0.62, 0.74, 0.92), float3(0.05, 0.10, 0.25), pow(thin, 0.8));
+    // hazy, pale grey-blue Texas sky at sea level; deep blue → black with altitude
+    float3 zenith = mix(float3(0.34, 0.45, 0.62), float3(0.002, 0.003, 0.010), pow(thin, 0.6));
+    float3 horizon = mix(float3(0.70, 0.74, 0.78), float3(0.05, 0.10, 0.25), pow(thin, 0.8));
     horizon = mix(horizon, float3(0.0), smoothstep(0.7, 1.0, thin) * 0.85);
     float h = pow(1.0 - max(up, 0.0), 4.0);
     float3 c = mix(zenith, horizon, h) * 2.2;
     if (up < 0.0) {
-        float3 ground = mix(float3(0.22, 0.21, 0.19), float3(0.04, 0.07, 0.12), thin);
+        float3 ground = mix(float3(0.26, 0.20, 0.15), float3(0.04, 0.07, 0.12), thin);
         c = mix(horizon * 2.2, ground, smoothstep(0.0, 0.15, -up));
     }
     float sd = max(dot(d, sunDir), 0.0);

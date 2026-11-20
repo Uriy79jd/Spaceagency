@@ -256,6 +256,70 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         m.albedo *= 1.0 - f.pad.w * 0.7 * (1.0 - smoothstep(0.0, 6.0, p.y)) * (1.0 - smoothstep(2.0, 5.0, sootR));
     } else if (kind == 3) {
         m.emissive = d.emissive.rgb;
+    } else if (kind == 9) {
+        // ---- nozzle liner: dark copper/Inconel when cold, saturated white-hot glow while firing ----
+        float3 lp = in.localPos;
+        float n1 = fbm3(lp * 6.0, 3);
+        m.albedo *= 0.85 + 0.3 * n1;
+        float tW = 293.0 + (d.emissive.w - 293.0) * in.uv.z;
+        m.emissive += blackbodyColor(tW) * glowIntensity(tW);
+        float lit = d.extra.y;   // combustion brightness
+        // deeper inside (toward the throat) is hotter; slightly warm white
+        float depthIn = clamp((lp.y + 3.1) / 1.6, 0.0, 1.0);
+        m.emissive += mix(float3(1.0, 0.93, 0.85), float3(1.0, 0.98, 0.96), depthIn) * lit * (90.0 + 160.0 * depthIn);
+    } else if (kind == 11) {
+        // ---- cryogenic run tank: brushed stainless with frost, thicker toward the bottom ----
+        float3 p = wpAbs;
+        float3 lp = in.localPos;
+        float brush = vnoise2(float2(atan2(lp.z, lp.x) * 400.0, lp.y * 3.0));
+        m.rough = clamp(m.rough + 0.08 * (brush - 0.5), 0.15, 0.5);
+        float hN = clamp((p.y - 14.0) / 14.6, 0.0, 1.0);        // 0 at the tank base, 1 at the top
+        float fn = fbm3(p * float3(1.6, 0.8, 1.6), 5);
+        float frost = smoothstep(0.62 - 0.45 * (1.0 - hN), 0.70 - 0.40 * (1.0 - hN), fn);
+        frost = max(frost, smoothstep(0.25, 0.0, hN) * 0.85);
+        float crystals = vnoise2(p.xy * 60.0 + p.z * 13.0);
+        m.albedo = mix(m.albedo, float3(0.86, 0.88, 0.90) * (0.9 + 0.1 * crystals), frost);
+        m.metallic = mix(m.metallic, 0.0, frost);
+        m.rough = mix(m.rough, 0.75, frost);
+        h += frost * (0.002 + 0.002 * crystals);
+    } else if (kind == 7) {
+        // ---- ploughed field: furrows (faded with distance to avoid aliasing), clods, moisture patches ----
+        float2 p = wpAbs.xz;
+        float fw = fwidth(p.y);
+        float furrowAmp = 1.0 - smoothstep(0.08, 0.35, fw);
+        float fr = sin(p.y * 6.2831853 / 0.9 + vnoise2(p * 0.05) * 3.0);
+        float n1 = fbm2(p * 0.02, 4);
+        float n2 = fbm2(p * 1.7, 3);
+        float clods = vnoise2(p * 9.0);
+        m.albedo *= (0.82 + 0.3 * n1) * (1.0 + 0.12 * fr * furrowAmp) * (0.92 + 0.16 * n2);
+        m.albedo = mix(m.albedo, m.albedo * float3(0.75, 0.72, 0.7), smoothstep(0.55, 0.75, n1)); // damp patches
+        m.rough = clamp(0.92 + 0.06 * (n2 - 0.5), 0.8, 1.0);
+        h = (fr * 0.035 + (clods - 0.5) * 0.01) * furrowAmp;
+        m.ao *= 1.0 - 0.25 * furrowAmp * (0.5 - 0.5 * fr);
+        // beyond the ploughed ring: dry Texas grassland floor (instanced blades sit on top near the stand)
+        float rr = length(p);
+        float grassMix = smoothstep(28.0, 34.0, rr + (n1 - 0.5) * 10.0);
+        float3 dry = mix(float3(0.34, 0.31, 0.17), float3(0.40, 0.37, 0.22), n2) * (0.85 + 0.3 * n1);
+        m.albedo = mix(m.albedo, dry, grassMix);
+        h *= 1.0 - grassMix;
+        m.rough = mix(m.rough, 0.9, grassMix);
+    } else if (kind == 8) {
+        // ---- weathered structural concrete: vertical rain streaks, rust bleed, orange marker bands, form lines ----
+        float3 p = wpAbs;
+        float horiz = p.x + p.z;
+        float streak = fbm2(float2(horiz * 2.2, p.y * 0.12), 4);
+        float stain = smoothstep(0.55, 0.8, fbm2(float2(horiz * 0.6, p.y * 0.35) + 3.1, 4));
+        float n2 = fbm3(p * 3.0, 3);
+        m.albedo *= (0.78 + 0.32 * streak) * (0.9 + 0.2 * n2);
+        m.albedo = mix(m.albedo, float3(0.33, 0.22, 0.15), stain * 0.55);
+        // painted orange/red marker bands on the legs (as on the McGregor stands), chipped
+        float band = step(0.5, fract(p.y / 1.6)) * step(fract(p.y / 9.6), 0.5) * step(p.y, 11.5);
+        float chip = smoothstep(0.55, 0.65, n2);
+        m.albedo = mix(m.albedo, float3(0.55, 0.20, 0.08), band * 0.55 * (1.0 - chip) * step(4.4, abs(p.x)));
+        float form = 1.0 - smoothstep(0.0, 0.02, abs(fract(p.y / 1.2) - 0.5) - 0.48);
+        h = form * 0.004 + (n2 - 0.5) * 0.004;
+        m.rough = clamp(m.rough + 0.1 * (streak - 0.5), 0.6, 1.0);
+        m.ao *= 0.85 + 0.15 * streak;
     }
 
     m.N = perturbNormal(Ng, in.worldPos, h);
@@ -324,8 +388,15 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
     }
     // light haze in the hangar air
     float dist = length(in.worldPos);
-    float fog = 1.0 - exp(-dist * 0.004);
-    color = mix(color, float3(0.55, 0.6, 0.68) * f.sky.w, fog * 0.6);
+    if (f.scene.x > 0.5) {
+        // outdoor aerial perspective: hazy toward the horizon colour of the sky
+        float fogO = 1.0 - exp(-dist * 0.0028);
+        float3 hz = skyRadiance(normalize(float3(in.worldPos.x, 0.0, in.worldPos.z) + float3(0.0, 0.03, 0.0)), f.sky.x, f.sky.y, f.sky.z);
+        color = mix(color, hz, fogO * 0.85);
+    } else {
+        float fog = 1.0 - exp(-dist * 0.004);
+        color = mix(color, float3(0.55, 0.6, 0.68) * f.sky.w, fog * 0.6);
+    }
     return float4(color, 1.0);
 }
 

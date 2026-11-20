@@ -20,6 +20,7 @@ struct FrameUniforms {
     var pad = Vec4.zero
     var pad2 = Vec4.zero
     var misc = Vec4.zero
+    var scene = Vec4.zero
 }
 
 struct DrawUniforms {
@@ -70,8 +71,8 @@ struct QualityLevel {
     var fxaa: Bool
 
     static let levels: [QualityLevel] = [
-        QualityLevel(name: "Low", renderScale: 0.70, msaa: 1, shadowSize: 1024, shadowTaps: 0, ssao: false, bloomLevels: 4, plumeSteps: 22, groundSteps: 14, particleCap: 1200, fxaa: true),
-        QualityLevel(name: "Medium", renderScale: 0.85, msaa: 2, shadowSize: 1536, shadowTaps: 1, ssao: true, bloomLevels: 5, plumeSteps: 32, groundSteps: 20, particleCap: 2200, fxaa: false),
-        QualityLevel(name: "High", renderScale: 1.0, msaa: 4, shadowSize: 2048, shadowTaps: 2, ssao: true, bloomLevels: 6, plumeSteps: 44, groundSteps: 28, particleCap: 3200, fxaa: false),
+        QualityLevel(name: "Low", renderScale: 0.70, msaa: 1, shadowSize: 1024, shadowTaps: 0, ssao: false, bloomLevels: 5, plumeSteps: 30, groundSteps: 16, particleCap: 1200, fxaa: true),
+        QualityLevel(name: "Medium", renderScale: 0.85, msaa: 2, shadowSize: 1536, shadowTaps: 1, ssao: true, bloomLevels: 5, plumeSteps: 42, groundSteps: 22, particleCap: 2200, fxaa: false),
+        QualityLevel(name: "High", renderScale: 1.0, msaa: 4, shadowSize: 2048, shadowTaps: 2, ssao: true, bloomLevels: 6, plumeSteps: 56, groundSteps: 30, particleCap: 3200, fxaa: false),
     ]
 }

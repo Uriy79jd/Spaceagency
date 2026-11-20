@@ -48,6 +48,7 @@ final class GameUIModel: ObservableObject {
     @Published var qualityName = "High"
     @Published var fps: Double = 60
     @Published var showHint = true
+    @Published var outdoor = true
 
     /// Slider → altitude (m). Quadratic so low altitudes get resolution; last 3 % = vacuum.
     static func altitude(forSlider t: Double) -> (Double, Bool) {

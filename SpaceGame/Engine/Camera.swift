@@ -31,13 +31,13 @@ final class OrbitCamera {
         let up = simd_cross(right, fwd)
         let scale = distance * 2 * tan(Double(fovY) / 2) / max(viewHeight, 1)
         target += (-right * dx + up * dy) * scale
-        target.x = clampd(target.x, -30, 30)
-        target.y = clampd(target.y, 0.5, 18)
-        target.z = clampd(target.z, -14, 30)
+        target.x = clampd(target.x, -60, 60)
+        target.y = clampd(target.y, 0.5, 30)
+        target.z = clampd(target.z, -60, 60)
     }
 
     func zoom(scale: Double) {
-        distance = clampd(distance / max(scale, 0.01), 2.5, 70)
+        distance = clampd(distance / max(scale, 0.01), 2.5, 120)
     }
 
     /// View matrix in camera-relative space (camera at origin) — avoids float precision loss far from origin.

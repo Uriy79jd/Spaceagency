@@ -39,6 +39,7 @@ struct FrameState {
     var shockRingAge: Float = 99
     var altitude: Double = 0
     var vacuum = false
+    var outdoor = true
     var time: Double = 0
     var thrustFraction: Float = 0
     var vent: Float = 0
@@ -54,7 +55,8 @@ final class GameEngine {
     private(set) var engineEntity: Entity?
     private(set) var sim: RaptorSim?
     private var nextId = 1
-    let mountPoint = DVec3(0, Double(HangarMesh.mountHeight), 0)
+    private(set) var outdoor = true
+    var mountPoint: DVec3 { DVec3(0, Double(outdoor ? TestSiteMesh.mountHeight : HangarMesh.mountHeight), 0) }
 
     // fixed timestep
     let simDt = 1.0 / 120.0
@@ -92,14 +94,35 @@ final class GameEngine {
         let args = ProcessInfo.processInfo.arguments
         demoScreenshot = args.contains("-demoScreenshot")
         demoFire = args.contains("-demoFire")
+        outdoor = UserDefaults.standard.object(forKey: "sceneOutdoor") as? Bool ?? true
+        if args.contains("-hangar") { outdoor = false }
+        ui.outdoor = outdoor
+        frameCamera()
         if demoScreenshot {
             placeEngine(at: mountPoint)
             ui.showHint = false
             ui.engineSelected = false
-            camera.yaw = 0.5; camera.pitch = 0.04; camera.distance = 14; camera.target = DVec3(0, 5.0, 0)
         }
         let enabled = UserDefaults.standard.object(forKey: "soundEnabled") as? Bool ?? true
         audio.setEnabled(enabled)
+    }
+
+    // MARK: scene
+
+    /// Switch between the outdoor McGregor-style test stand and the indoor hangar (only while the engine is safed).
+    func setScene(outdoor o: Bool) {
+        if let s = sim, s.phase != .safed { return }
+        outdoor = o
+        if let e = engineEntity { e.position = mountPoint }
+        frameCamera()
+    }
+
+    func frameCamera() {
+        if outdoor {
+            camera.target = DVec3(0, 5.8, 0); camera.yaw = 0.42; camera.pitch = 0.06; camera.distance = 23
+        } else {
+            camera.target = DVec3(0, 5.0, 0); camera.yaw = 0.5; camera.pitch = 0.05; camera.distance = 15
+        }
     }
 
     // MARK: placement
@@ -378,6 +401,7 @@ final class GameEngine {
     private func buildFrameState() -> FrameState {
         var f = FrameState()
         f.time = simTime
+        f.outdoor = outdoor
         // camera shake: thrust-scaled, boosted by ground reflection, falls off with distance
         if let s = sim {
             let thr = s.thrust / s.def.thrustSeaLevelN

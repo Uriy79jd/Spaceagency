@@ -10,6 +10,7 @@ enum EnginePhase: String {
     case mainstage = "Mainstage"
     case shutdown = "Shutdown"
     case purge = "Purge"
+    case failure = "ENGINE FAILURE"
 
     var isRunning: Bool { self == .mainIgnition || self == .ramp || self == .mainstage }
     var isStarting: Bool { self == .chilldown || self == .spinStart || self == .preburnerIgnition || self == .mainIgnition || self == .ramp }
@@ -72,6 +73,19 @@ final class RaptorSim {
     var throttleCmd: Double = 1.0
     private var throttleActual: Double = 1.0
     var fastStart = false                        // compress chill-down (demo / screenshots)
+    // propellant run tanks (fractions of a full load) and engine-rich (fuel-starved) state
+    var ch4Level: Double = 1.0
+    var loxLevel: Double = 1.0
+    let ch4Capacity: Double = 190 * 95      // kg — ≈95 s at 100 % (gameplay-sized run tank)
+    let loxCapacity: Double = 650 * 115     // kg — ≈115 s at 100 %
+    private(set) var mixtureRatio: Double = 3.6
+    private(set) var engineRich: Double = 0      // 0..1 copper-attack severity (green plume)
+    private(set) var richTime: Double = 0        // s spent heavily engine-rich
+    private(set) var chamberWallTemp: Double = 293
+    private(set) var instability: Double = 0     // 0..1 combustion roughness
+    private(set) var failureEvents: Int = 0
+    private var jitterRng = XorShift(seed: 77)
+    private var jitter: Double = 0
     private(set) var timeSinceIgnition: Double = -1   // s since main ignition (−1 = not lit this run)
     var chillDuration: Double { fastStart ? 1.2 : 4.0 }
     /// Seconds until main-chamber ignition while starting (for the T− clock), nil otherwise.
@@ -145,6 +159,9 @@ final class RaptorSim {
             popEvents += 1
         case .shutdown:
             popEvents += 1
+        case .failure:
+            failureEvents += 1
+            flash = 1
         default: break
         }
     }
@@ -198,15 +215,28 @@ final class RaptorSim {
             approach(&rpmFrac, sqrt(pcFrac), 0.12)
             if phaseTime > 1.45 { enter(.mainstage) }
         case .mainstage:
-            approach(&pcFrac, throttleActual, 0.18)
+            // fuel starvation: as the CH4 run tank empties, fuel-pump inlet pressure falls and the
+            // mixture ratio climbs oxidiser-rich; chamber pressure sags and becomes rough
+            let starve = smoothstepd(0.10, 0.0, ch4Level)
+            jitter += (jitterRng.unitD() * 2 - 1 - jitter) * min(1, dt * 25)
+            let pcTarget = throttleActual * (1 - 0.55 * starve) * (1 + 0.18 * instability * jitter)
+            approach(&pcFrac, pcTarget, 0.12)
             combustion = 1
             approach(&rpmFrac, sqrt(pcFrac), 0.12)
+            if ch4Level <= 0.0005 || (richTime > 4.0 && engineRich > 0.85) { enter(.failure) }
         case .shutdown:
             // Main valves close: chamber pressure tail-off of a few hundred ms, pumps spin down.
             pcFrac *= exp(-dt / 0.12)
             approach(&rpmFrac, 0, 1.1)
             if pcFrac < 0.03 { approach(&combustion, 0, 0.05) }
             if phaseTime > 0.9 { enter(.purge) }
+        case .failure:
+            // Hardware failure: chamber breached, flame-out — pressure collapses, pumps coast down.
+            pcFrac *= exp(-dt / 0.05)
+            combustion = max(0, combustion - dt * 6)
+            approach(&rpmFrac, 0, 0.6)
+            vent = 0.9 * exp(-phaseTime / 2.5)
+            if phaseTime > 5.0 { enter(.safed) }
         case .purge:
             // Inert purge of manifolds: intermittent white vapour.
             pcFrac *= exp(-dt / 0.1)
@@ -218,10 +248,32 @@ final class RaptorSim {
         flash *= exp(-dt / 0.09)
         shockRingAge += dt
 
+        computePropellant(dt: dt)
         computePerformance()
         computeThermal(dt: dt)
         computePlume()
     }
+
+    private func computePropellant(dt: Double) {
+        let starve = smoothstepd(0.10, 0.0, ch4Level)
+        // O/F: nominal 3.6 → up to ~8 as fuel flow collapses
+        let mrTarget = def.mixtureRatio + 4.6 * starve * starve
+        mixtureRatio += (mrTarget - mixtureRatio) * min(1, dt * 3)
+        if combustion < 0.05 { mixtureRatio = def.mixtureRatio }
+        // above stoichiometric (≈4.0 for CH4/O2) hot excess oxygen attacks the copper-alloy liner
+        engineRich = combustion * smoothstepd(4.3, 7.0, mixtureRatio)
+        instability = min(1, engineRich * 1.2)
+        richTime = engineRich > 0.6 ? richTime + dt : max(0, richTime - dt * 2)
+        let fuelMdot = massFlow / (1 + mixtureRatio)
+        let oxMdot = massFlow - fuelMdot
+        ch4Level = max(0, ch4Level - fuelMdot * dt / ch4Capacity)
+        loxLevel = max(0, loxLevel - oxMdot * dt / loxCapacity)
+        let wallTarget = 293 + (650 + 2200 * engineRich) * combustion * max(pcFrac, 0.3)
+        chamberWallTemp += (wallTarget - chamberWallTemp) * min(1, dt / (wallTarget > chamberWallTemp ? 1.5 : 12))
+    }
+
+    func refill() { ch4Level = 1; loxLevel = 1; richTime = 0 }
+    func starveFuel() { ch4Level = min(ch4Level, 0.12) }
 
     private func computePerformance() {
         let pc = pcFrac * pc100
@@ -317,8 +369,8 @@ final class RaptorSim {
     var thrustVector: DVec3 { -gimbal.exhaustAxis * thrust }
     var sideForce: Double { let v = thrustVector; return sqrt(v.x * v.x + v.z * v.z) }
 
-    var oxFlow: Double { massFlow * def.mixtureRatio / (1 + def.mixtureRatio) }
-    var fuelFlow: Double { massFlow / (1 + def.mixtureRatio) }
+    var oxFlow: Double { massFlow * mixtureRatio / (1 + mixtureRatio) }
+    var fuelFlow: Double { massFlow / (1 + mixtureRatio) }
     var oxRPM: Double { rpmFrac * def.oxPumpRPM }
     var fuelRPM: Double { rpmFrac * def.fuelPumpRPM }
     var chamberPressureBar: Double { pcFrac * pc100 / 1e5 }

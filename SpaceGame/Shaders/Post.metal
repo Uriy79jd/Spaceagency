@@ -46,7 +46,17 @@ kernel void envGenerate(texturecube<float, access::write> dst [[texture(0)]],
     if (gid.x >= size || gid.y >= size) return;
     float2 uv = (float2(gid.xy) + 0.5) / float(size) * 2.0 - 1.0;
     float3 d = cubeDir(gid.z, uv);
-    dst.write(float4(hangarEnv(d, sky), 1.0), gid.xy, gid.z);
+    float3 c;
+    if (sky.w > 1.5) {
+        // outdoors: sky above, sunlit ploughed field below
+        float3 sunDir = normalize(float3(0.45, 0.62, 0.65));
+        if (d.y > -0.02) c = skyRadiance(d, sky.x, sky.y, sky.z);
+        else c = float3(0.30, 0.215, 0.15) * (3.5 * max(sunDir.y, 0.0) / 3.14159 + 0.35) * smoothstep(-1.0, -0.02, d.y) + float3(0.05);
+        c = min(c, float3(60.0));
+    } else {
+        c = hangarEnv(d, sky);
+    }
+    dst.write(float4(c, 1.0), gid.xy, gid.z);
 }
 
 inline float2 hammersley(uint i, uint n) {

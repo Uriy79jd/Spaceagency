@@ -31,9 +31,23 @@ struct ContentView: View {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("SPACE AGENCY").font(.system(size: 12, weight: .semibold)).tracking(2).foregroundColor(.white)
-                        TinyLabel(text: "Hangar · Test stand A")
+                        TinyLabel(text: ui.outdoor ? "McGregor · Vertical test stand" : "Hangar · Test stand A")
                     }
                     Spacer()
+                    Button {
+                        let o = !ui.outdoor
+                        controller.engine.setScene(outdoor: o)
+                        ui.outdoor = controller.engine.outdoor
+                        UserDefaults.standard.set(ui.outdoor, forKey: "sceneOutdoor")
+                    } label: {
+                        Text(ui.outdoor ? "HANGAR" : "TEST STAND")
+                            .font(.system(size: 10, weight: .semibold)).tracking(1).foregroundColor(.white)
+                            .padding(.horizontal, 10).frame(height: 34)
+                            .background(Capsule().fill(Color.black.opacity(0.45)))
+                    }
+                    .disabled(ui.running || ui.starting)
+                    .opacity(ui.running || ui.starting ? 0.4 : 1)
+                    .padding(.trailing, 8)
                     Text(String(format: "%.0f FPS · %@", ui.fps, ui.qualityName.uppercased()))
                         .font(.system(size: 9, weight: .medium)).monospacedDigit().foregroundColor(.white.opacity(0.5))
                         .padding(.trailing, 8)
