@@ -384,11 +384,15 @@ final class GameEngine {
             let air = clampd(s.ambient.pressure / Atmosphere.p0, 0, 1)
             let dist = simd_length(camera.eye - mountPoint)
             let ring = s.shockRingAge < 1.0 ? (1 - s.shockRingAge) * 2.5 : 0
-            let amp = (0.010 * thr * (0.25 + 0.75 * air) * (1 + 0.8 * s.plume.groundFactor) + 0.02 * s.flash + 0.01 * ring * s.plume.groundFactor)
-                * (12 / max(dist, 6))
+            let base: Double = 0.010 * thr * (0.25 + 0.75 * air) * (1 + 0.8 * s.plume.groundFactor)
+            let jolt: Double = 0.02 * s.flash + 0.01 * ring * s.plume.groundFactor
+            let amp: Double = (base + jolt) * (12 / max(dist, 6))
             shakePhase = simTime
             let t = shakePhase
-            camera.shake = DVec3(sin(t * 71.3) + 0.5 * sin(t * 113.7), sin(t * 89.1) + 0.5 * sin(t * 131.9), sin(t * 97.7)) * amp
+            let sx: Double = sin(t * 71.3) + 0.5 * sin(t * 113.7)
+            let sy: Double = sin(t * 89.1) + 0.5 * sin(t * 131.9)
+            let sz: Double = sin(t * 97.7)
+            camera.shake = DVec3(sx, sy, sz) * amp
         } else {
             camera.shake = .zero
         }

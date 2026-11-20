@@ -201,12 +201,22 @@ enum MeshBuilder {
     }
 
     static func catmull(_ p0: Vec3, _ p1: Vec3, _ p2: Vec3, _ p3: Vec3, _ t: Float) -> Vec3 {
-        let t2 = t * t, t3 = t2 * t
-        let a = 2 * p1
-        let b = (p2 - p0) * t
-        let c = (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2
-        let d = (3 * p1 - p0 - 3 * p2 + p3) * t3
-        return 0.5 * (a + b + c + d)
+        let t2: Float = t * t
+        let t3: Float = t2 * t
+        let a: Vec3 = p1 * 2
+        let b: Vec3 = (p2 - p0) * t
+        var c: Vec3 = p0 * 2
+        c -= p1 * 5
+        c += p2 * 4
+        c -= p3
+        c *= t2
+        var d: Vec3 = p1 * 3
+        d -= p0
+        d -= p2 * 3
+        d += p3
+        d *= t3
+        let sum: Vec3 = a + b + c + d
+        return sum * 0.5
     }
 
     /// Flat grid in XZ facing +Y.
