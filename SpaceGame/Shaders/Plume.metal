@@ -111,7 +111,7 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
     // distance LOD: a far plume covers few pixels, so it gets fewer steps
     float camDist = length(u.exitPos.xyz);
     int steps = max(int(u.anim.z * clamp(140.0 / max(camDist, 1.0), 0.45, 1.0)), 8);
-    float jitter = ign(in.position.xy + fract(time * 7.31) * 113.0);
+    float jitter = marchJitter(in.position.xy, f.scene.y);
 
     float3 accum = float3(0.0);
     float T = 1.0;

@@ -7,8 +7,8 @@
 //   cumulus      base 1.5 km, tops 2.2–3 km (height-shaped towers)
 //   altocumulus  4.2–5.0 km, thin patchy layer
 //   cirrus       sheet at 9 km (2-D fibrous)
-// Drawn at half resolution with interleaved-gradient jitter, blended with the previous frame while the
-// camera is still (temporal smoothing), limited by the scene depth, composited before the plume.
+// Drawn at half resolution with a per-frame low-discrepancy march jitter, then accumulated over frames by the
+// reprojecting temporal resolve (Post.metal), limited by the scene depth, composited before the plume.
 
 struct CloudParams {
     float4 p;      // x coverage 0..1, y time (s), z steps, w light steps
@@ -90,7 +90,7 @@ fragment float4 cloudFragment(FSQOut in [[stage_in]],
     float ph = min(0.72 * hgPhase(cosT, 0.6) + 0.28 * hgPhase(cosT, -0.25), 3.0);
     float3 skyUp = skyRadiance(float3(0.0, 1.0, 0.0), f.sky.x, f.sky.y, f.sky.z);
     float3 skyHz = skyRadiance(normalize(float3(rd.x, 0.02, rd.z)), f.sky.x, f.sky.y, f.sky.z);
-    float jit = ign(in.position.xy + fract(c.p.y * 7.13) * 97.0);
+    float jit = marchJitter(in.position.xy, f.scene.y);
     float2 drift = c.q.yz;
 
     float3 Ls = float3(0.0);

@@ -95,8 +95,9 @@ struct MetalView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> GameMTKView {
         let v = GameMTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
-        // cap at 2x: physically-based shading is per pixel; 3x panels cost a lot for little visible gain
-        v.contentScaleFactor = min(UIScreen.main.nativeScale, 2.0)
+        // drawable at the native scale (a reduced drawable reads as soft/grainy); the 3-D scene renders at the
+        // quality tier's px-per-point density and is upscaled in the composite, so this costs only the final pass
+        v.contentScaleFactor = UIScreen.main.nativeScale
         v.engine = engine
         v.installGestures()
         v.installLifecycleObservers()

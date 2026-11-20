@@ -176,12 +176,16 @@ kernel void ssaoKernel(depth2d<float, access::sample> depth [[texture(0)]],
 fragment float4 aoApplyFragment(FSQOut in [[stage_in]], texture2d<float> ao [[texture(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     float2 t = 1.0 / float2(ao.get_width(), ao.get_height());
-    float a = 0.0;
-    a += ao.sample(s, in.uv + float2(-1.5, -1.5) * t).r;
-    a += ao.sample(s, in.uv + float2(1.5, -1.5) * t).r;
-    a += ao.sample(s, in.uv + float2(-1.5, 1.5) * t).r;
-    a += ao.sample(s, in.uv + float2(1.5, 1.5) * t).r;
-    a *= 0.25;
+    // 3×3 bilinear taps 2 texels apart: a ~6×6 texel tent that removes the per-pixel rotation pattern
+    float a = 0.0, wsum = 0.0;
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            float w = (i == 0 ? 2.0 : 1.0) * (j == 0 ? 2.0 : 1.0);
+            a += ao.sample(s, in.uv + float2(i, j) * 2.0 * t).r * w;
+            wsum += w;
+        }
+    }
+    a /= wsum;
     return float4(a, a, a, 1.0);
 }
 
@@ -287,7 +291,9 @@ fragment float4 compositeFragment(FSQOut in [[stage_in]],
                                   constant CompositeParams& c [[buffer(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     float2 uv = in.uv;
-    float hz = distort.sample(s, uv).r * c.p.w;
+    float2 dt2 = 1.5 / float2(distort.get_width(), distort.get_height());
+    float hz = 0.25 * (distort.sample(s, uv + float2(-dt2.x, -dt2.y)).r + distort.sample(s, uv + float2(dt2.x, -dt2.y)).r
+                     + distort.sample(s, uv + float2(-dt2.x, dt2.y)).r + distort.sample(s, uv + float2(dt2.x, dt2.y)).r) * c.p.w;
     if (hz > 0.0005) {
         float t = c.p.z;
         float2 n = float2(vnoise2(uv * float2(90.0, 50.0) + float2(0.0, t * 6.0)), vnoise2(uv * float2(80.0, 60.0) + float2(t * 5.0, 3.7))) - 0.5;
@@ -332,8 +338,92 @@ fragment float4 fxaaFragment(FSQOut in [[stage_in]],
 
 // ---------------- half-res translucent layer (plume + particles) → full-res HDR ----------------
 // Premultiplied colour + coverage, bilinearly upsampled; blended with (one, oneMinusSourceAlpha).
-fragment float4 transCompositeFragment(FSQOut in [[stage_in]], texture2d<float> trans [[texture(0)]]) {
-    constexpr sampler s(filter::linear, address::clamp_to_edge);
-    float4 c = trans.sample(s, in.uv);
+struct UpsampleParams {
+    float4 p;   // x proj[2][2], y proj[3][2] (view depth = y / (d + x)), z depth-sample scale (full / half), w unused
+};
+
+inline float linearDepth(float d, constant UpsampleParams& u) {
+    return d >= 1.0 ? 1e6 : u.p.y / (d + u.p.x);
+}
+
+// Depth-aware (joint bilateral) upsample: of the 4 half-res texels around this full-res pixel, those whose
+// own scene depth (the full-res depth the half-res pass tested against) differs from this pixel's depth get
+// little weight, so the plume / clouds stay crisp against the stand legs, the vehicle and the horizon instead
+// of bleeding a blocky half-res halo over them.
+fragment float4 transCompositeFragment(FSQOut in [[stage_in]],
+                                       texture2d<float> trans [[texture(0)]],
+                                       depth2d<float> depth [[texture(1)]],
+                                       constant UpsampleParams& u [[buffer(0)]]) {
+    float2 hs = float2(trans.get_width(), trans.get_height());
+    uint2 fullMax = uint2(depth.get_width() - 1, depth.get_height() - 1);
+    float zc = linearDepth(depth.read(min(uint2(in.position.xy), fullMax)), u);
+    float2 pos = in.uv * hs - 0.5;
+    float2 i0 = floor(pos);
+    float2 fr = pos - i0;
+    float4 acc = float4(0.0);
+    float wsum = 0.0;
+    float4 bil = float4(0.0);
+    for (int k = 0; k < 4; k++) {
+        float2 o = float2(k & 1, k >> 1);
+        int2 t = clamp(int2(i0 + o), int2(0), int2(hs) - 1);
+        float wb = (o.x > 0.5 ? fr.x : 1.0 - fr.x) * (o.y > 0.5 ? fr.y : 1.0 - fr.y);
+        float4 c = trans.read(uint2(t));
+        bil += c * wb;
+        float zt = linearDepth(depth.read(min(uint2(float2(t) * u.p.z + floor(u.p.z * 0.5)), fullMax)), u);   // the texel the half-res pass tested
+        float rel = abs(zt - zc) / max(min(zt, zc), 0.1);
+        float w = wb * (1.0 / (1e-3 + rel * rel * 400.0 + rel * 4.0)) ;
+        acc += c * w;
+        wsum += w;
+    }
+    float4 c = wsum > 1e-4 ? acc / wsum : bil;
     return float4(c.rgb, clamp(c.a, 0.0, 1.0));
+}
+
+// ---------------- temporal resolve for the half-res ray-marched layers (clouds, plume + particles) ----------------
+struct TemporalParams {
+    float4x4 prevViewProj;   // previous frame's camera-relative view-projection
+    float4 camDelta;         // xyz current camera − previous camera (world m), w reprojection distance (m)
+    float4 p;                // x current-frame weight, y history valid (1/0), z,w unused
+};
+
+// Reprojects last frame's resolved layer along the view ray at a representative distance (the plume's distance
+// from the camera, or far for clouds), clips it to the 3×3 neighbourhood of the current frame (no ghosting /
+// smearing when the plume flickers or the camera moves), and blends. The current frame is lightly pre-filtered
+// (3×3 tent). Together with the per-frame golden-ratio march offset this turns the jitter into a smooth average.
+fragment float4 temporalResolveFragment(FSQOut in [[stage_in]],
+                                        constant FrameUniforms& f [[buffer(1)]],
+                                        constant TemporalParams& tp [[buffer(0)]],
+                                        texture2d<float> cur [[texture(0)]],
+                                        texture2d<float> hist [[texture(1)]]) {
+    constexpr sampler ls(filter::linear, address::clamp_to_edge);
+    int2 sz = int2(cur.get_width(), cur.get_height());
+    int2 px = int2(in.position.xy);
+    float4 mn = float4(1e9), mx = float4(-1e9);
+    float4 filt = float4(0.0);
+    float4 m1 = float4(0.0), m2 = float4(0.0);
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            float4 c = cur.read(uint2(clamp(px + int2(i, j), int2(0), sz - 1)));
+            float w = (i == 0 ? 2.0 : 1.0) * (j == 0 ? 2.0 : 1.0) / 16.0;
+            filt += c * w;
+            mn = min(mn, c); mx = max(mx, c);
+            m1 += c; m2 += c * c;
+        }
+    }
+    if (tp.p.y < 0.5) return filt;
+    // variance-tightened clip box (keeps the crisp core from smearing)
+    float4 mu = m1 / 9.0;
+    float4 sd = sqrt(max(m2 / 9.0 - mu * mu, 0.0));
+    float4 lo = max(mn, mu - 1.25 * sd), hi = min(mx, mu + 1.25 * sd);
+    // reprojection along this pixel's view ray
+    float2 uv = in.uv;
+    float4 w = f.invViewProj * float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.5, 1.0);
+    float3 rd = normalize(w.xyz / w.w);
+    float3 pPrev = rd * tp.camDelta.w + tp.camDelta.xyz;
+    float4 cp = tp.prevViewProj * float4(pPrev, 1.0);
+    if (cp.w <= 1e-4) return filt;
+    float2 puv = float2(cp.x / cp.w * 0.5 + 0.5, 0.5 - cp.y / cp.w * 0.5);
+    if (any(puv < 0.0) || any(puv > 1.0)) return filt;
+    float4 h = clamp(hist.sample(ls, puv), lo, hi);
+    return mix(h, filt, tp.p.x);
 }

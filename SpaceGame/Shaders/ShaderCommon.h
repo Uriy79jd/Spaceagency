@@ -22,7 +22,7 @@ struct FrameUniforms {
     float4 pad;              // xy pad heat centre (world xz), z pad temperature K, w scorch 0..1
     float4 pad2;             // x stagnation radius, y wall-jet radius, z ground factor, w shock ring age
     float4 misc;             // x shadow texel, y env mip count, z exposure, w quality level
-    float4 scene;            // x outdoor (1) / hangar (0), y fog density (1/m), z cloud cover, w time (s)
+    float4 scene;            // x outdoor (1) / hangar (0), y per-frame jitter offset (golden-ratio sequence), z,w unused
 };
 
 struct DrawUniforms {
@@ -123,6 +123,10 @@ inline float fbm2(float2 p, int oct) {
     return s;
 }
 inline float ign(float2 px) { return fract(52.9829189 * fract(dot(px, float2(0.06711056, 0.00583715)))); }
+/// Ray-march start offset: interleaved gradient noise in space + a golden-ratio offset per frame, so every
+/// pixel walks a low-discrepancy sequence over time and the temporal resolve averages it out (no static
+/// dither pattern, no white-noise grain).
+inline float marchJitter(float2 px, float frameOffset) { return fract(ign(px) + frameOffset); }
 
 inline float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 

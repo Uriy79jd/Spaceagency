@@ -64,10 +64,17 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var depth: MTLTexture?
     private var distort: MTLTexture?          // half-res heat-haze channel
     private var trans: MTLTexture?            // half-res premultiplied plume + particles
-    private var cloudTex: [MTLTexture] = []   // half-res volumetric clouds, ping-pong (temporal history)
-    private var cloudIndex = 0
-    private var lastCloudView = matrix_identity_float4x4
+    private var cloudTex: [MTLTexture] = []   // half-res volumetric clouds: [0] this frame's march
+    private var cloudHist: [MTLTexture] = []  // resolved clouds, ping-pong (temporal history)
+    private var transHist: [MTLTexture] = []  // resolved plume + particles, ping-pong
+    private var histIndex = 0
     private var cloudHistoryValid = false
+    private var transHistoryValid = false
+    private var prevViewProj = matrix_identity_float4x4
+    private var prevCamWorld = SIMD3<Double>(0, 0, 0)
+    private var temporalPipeline: MTLRenderPipelineState!
+    /// Screen scale of the drawable (px per pt), set by the view.
+    var drawableScale: Float = 2
     private var noiseBaseTex: MTLTexture?
     private var noiseDetailTex: MTLTexture?
     private var noiseReady = false
@@ -263,6 +270,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
         }
         cloudPipeline = makeRender("fullscreenVertex", "cloudFragment", colors: [Renderer.hdrFormat], depth: .invalid)
+        temporalPipeline = makeRender("fullscreenVertex", "temporalResolveFragment", colors: [Renderer.hdrFormat], depth: .invalid)
         plumePipeline = makeRender("plumeVertex", "plumeFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
             // colour: premultiplied emission + absorption (dense far plume partly hides what is behind it)
             let c = d.colorAttachments[0]!
@@ -355,8 +363,9 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     private func rebuildTargets(drawableSize: CGSize) {
         let q = QualityLevel.levels[quality]
-        let w = Int(Float(drawableSize.width) * q.renderScale)
-        let h = Int(Float(drawableSize.height) * q.renderScale)
+        let scale = min(q.renderScale / max(drawableScale, 1), 1)
+        let w = Int(Float(drawableSize.width) * scale)
+        let h = Int(Float(drawableSize.height) * scale)
         let msaa = isSimulator ? 1 : q.msaa
         if msaa > 1 {
             hdrMSAA = makeTex(Renderer.hdrFormat, w, h, usage: .renderTarget, samples: msaa, memoryless: true)
@@ -370,8 +379,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         let hw = max(w / 2, 1), hh = max(h / 2, 1)
         distort = makeTex(Renderer.distortFormat, hw, hh, usage: [.renderTarget, .shaderRead])
         trans = makeTex(Renderer.hdrFormat, hw, hh, usage: [.renderTarget, .shaderRead])
-        cloudTex = (0..<2).compactMap { _ in makeTex(Renderer.hdrFormat, hw, hh, usage: [.renderTarget, .shaderRead]) }
+        cloudTex = (0..<1).compactMap { _ in makeTex(Renderer.hdrFormat, hw, hh, usage: [.renderTarget, .shaderRead]) }
+        cloudHist = (0..<2).compactMap { _ in makeTex(Renderer.hdrFormat, hw, hh, usage: [.renderTarget, .shaderRead]) }
+        transHist = (0..<2).compactMap { _ in makeTex(Renderer.hdrFormat, hw, hh, usage: [.renderTarget, .shaderRead]) }
         cloudHistoryValid = false
+        transHistoryValid = false
         aoTex = makeTex(.r16Float, max(w / 2, 1), max(h / 2, 1), usage: [.shaderRead, .shaderWrite])
         ldr = makeTex(.rgba8Unorm, Int(drawableSize.width), Int(drawableSize.height), usage: [.renderTarget, .shaderRead])
         bloomDown = []
@@ -459,6 +471,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     func draw(in view: MTKView) {
         let size = view.drawableSize
         guard size.width > 8, size.height > 8 else { return }
+        let ds = Float(view.contentScaleFactor)
+        if abs(ds - drawableScale) > 0.01 { drawableScale = ds; builtQuality = -1 }
         inFlight.wait()
         updateThermalCap()
         adaptQuality()
@@ -503,7 +517,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let sunDim: Float = fs.vacuum ? 1.15 : 1.0
         fu.lightDir = Vec4(lightDir, (outdoor ? 4.6 : 3.0) * sunDim)
         fu.lightColor = Vec4(1.0, 0.94, 0.86, 1)
-        fu.scene = Vec4(outdoor ? 1 : 0, 0, 0, 0)
+        // y: per-frame golden-ratio offset of every ray-march start (accumulated by the temporal resolve)
+        fu.scene = Vec4(outdoor ? 1 : 0, Float((Double(frameIndex % 4096) * 0.6180339887).truncatingRemainder(dividingBy: 1)), 0, 0)
         // light matrix in absolute world space, then shifted to camera-relative (stable shadows)
         let center = fs.shadowCenter ?? (outdoor ? Vec3(0, 22, 0) : Vec3(0, 4, 0))
         let ext: Float = fs.shadowCenter != nil ? 26 : (outdoor ? 36 : 22)
@@ -528,6 +543,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.pad = Vec4(fs.padCenterWorld.x, fs.padCenterWorld.y, fs.padTemp, fs.scorch)
         fu.pad2 = Vec4(rjVis * 1.2, Float(pl.wallJetRadius), Float(pl.groundFactor), fs.shockRingAge)
         fu.misc = Vec4(1 / Float(shadowMap.width), Float(envMips), exposure, q.shadowTaps)
+        // reprojection for the temporal resolve: last frame's camera-relative viewProj + camera motion
+        let camDeltaD = fs.cameraWorld - prevCamWorld
+        let camJump = simd_length(camDeltaD) > 60          // site switch / reset: drop history
+        if camJump { cloudHistoryValid = false; transHistoryValid = false }
+        let camDelta = Vec3(Float(camDeltaD.x), Float(camDeltaD.y), Float(camDeltaD.z))
+        let pvp = prevViewProj
+        defer { prevViewProj = fu.viewProj; prevCamWorld = fs.cameraWorld }
+        let hi = histIndex, hiPrev = 1 - histIndex
+        defer { histIndex = 1 - histIndex }
 
         // TV-1 skirt crumple after a hard landing: rewrite the skirt vertices once per new dent
         if abs(fs.vehicleDent - tv1LastDent) > 0.002, let sk = tv1SkirtMesh, !tv1SkirtBase.isEmpty {
@@ -642,17 +666,15 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.endEncoding()
         }
 
-        // ---------- volumetric clouds at real altitudes (half res, temporal while the camera is still) ----------
+        // ---------- volumetric clouds at real altitudes (half res, jittered march + reprojected temporal resolve) ----------
         var cloudOut: MTLTexture? = nil
-        if outdoor && cloudTex.count == 2, let pso = cloudPipeline {
-            let cur = cloudTex[cloudIndex], prev = cloudTex[1 - cloudIndex]
-            let still = cloudHistoryValid && Renderer.matricesClose(lastCloudView, fu.viewProj)
-            lastCloudView = fu.viewProj
+        if outdoor && cloudTex.count == 1 && cloudHist.count == 2, let pso = cloudPipeline, let tpso = temporalPipeline {
+            let raw = cloudTex[0]
             let tm = Float(fs.time.truncatingRemainder(dividingBy: 100_000))
             var cp = CloudParams(p: Vec4(0.42, tm, Float(q.cloudSteps), Float(q.cloudLightSteps)),
-                                 q: Vec4(still ? 0.8 : 0, tm * 9, tm * 3, 0))
+                                 q: Vec4(0, tm * 9, tm * 3, 0))
             let rp = MTLRenderPassDescriptor()
-            rp.colorAttachments[0].texture = cur
+            rp.colorAttachments[0].texture = raw
             rp.colorAttachments[0].loadAction = .dontCare
             rp.colorAttachments[0].storeAction = .store
             if let enc = cb.makeRenderCommandEncoder(descriptor: rp) {
@@ -662,12 +684,16 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentTexture(depth, index: 0)
                 enc.setFragmentTexture(noiseBaseTex, index: 1)
                 enc.setFragmentTexture(noiseDetailTex, index: 2)
-                enc.setFragmentTexture(prev, index: 3)
+                enc.setFragmentTexture(cloudHist[hiPrev], index: 3)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 enc.endEncoding()
-                cloudOut = cur
+            }
+            // clouds are kilometres away: reproject at 3 km; 12 % of the new frame per frame (~8-frame average)
+            var tpar = TemporalParams(prevViewProj: pvp, camDelta: Vec4(camDelta, 3000),
+                                      p: Vec4(0.12, cloudHistoryValid ? 1 : 0, 0, 0))
+            if resolveTemporal(cb, fu: &fu, params: &tpar, current: raw, history: cloudHist[hiPrev], out: cloudHist[hi], pso: tpso) {
+                cloudOut = cloudHist[hi]
                 cloudHistoryValid = true
-                cloudIndex = 1 - cloudIndex
             }
         } else {
             cloudHistoryValid = false
@@ -753,6 +779,23 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.endEncoding()
         }
 
+        // ---------- temporal resolve of the translucent layer (reprojected at the plume's distance) ----------
+        var transOut: MTLTexture = trans
+        if transHist.count == 2, let tpso = temporalPipeline {
+            let L = Float(pl.length)
+            let zImp = pl.groundFactor > 0.02 ? Float(pl.impingementDistance) : L
+            let mid = fs.plumeExit + fs.plumeAxis * (0.35 * min(L, zImp + 1))
+            let dist = pl.active > 0.01 ? max(simd_length(mid), 2) : max(simd_length(fs.plumeExit), 5)
+            // the plume flickers: keep 30 % of the new frame, clipped to its neighbourhood (no smear)
+            var tpar = TemporalParams(prevViewProj: pvp, camDelta: Vec4(camDelta, dist),
+                                      p: Vec4(0.30, transHistoryValid ? 1 : 0, 0, 0))
+            if resolveTemporal(cb, fu: &fu, params: &tpar, current: trans, history: transHist[hiPrev], out: transHist[hi], pso: tpso) {
+                transOut = transHist[hi]
+                transHistoryValid = true
+            }
+        }
+        var ups = UpsampleParams(p: Vec4(proj.columns.2.z, proj.columns.3.z, Float(hdr.width) / Float(max(trans.width, 1)), 0))
+
         // ---------- full-res: AO multiply, then the upsampled translucent layer over the HDR image ----------
         let up = MTLRenderPassDescriptor()
         up.colorAttachments[0].texture = hdr
@@ -769,11 +812,15 @@ final class Renderer: NSObject, MTKViewDelegate {
             if let pso = transCompositePipeline, let ct = cloudOut {
                 enc.setRenderPipelineState(pso)
                 enc.setFragmentTexture(ct, index: 0)
+                enc.setFragmentTexture(depth, index: 1)
+                enc.setFragmentBytes(&ups, length: MemoryLayout<UpsampleParams>.stride, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             }
             if let pso = transCompositePipeline {
                 enc.setRenderPipelineState(pso)
-                enc.setFragmentTexture(trans, index: 0)
+                enc.setFragmentTexture(transOut, index: 0)
+                enc.setFragmentTexture(depth, index: 1)
+                enc.setFragmentBytes(&ups, length: MemoryLayout<UpsampleParams>.stride, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             }
             enc.endEncoding()
@@ -865,6 +912,25 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     // MARK: drawing helpers
+
+    /// Half-res temporal resolve: `current` (this frame's jittered march) + reprojected `history` → `out`.
+    @discardableResult
+    private func resolveTemporal(_ cb: MTLCommandBuffer, fu: inout FrameUniforms, params: inout TemporalParams,
+                                 current: MTLTexture, history: MTLTexture, out: MTLTexture, pso: MTLRenderPipelineState) -> Bool {
+        let rp = MTLRenderPassDescriptor()
+        rp.colorAttachments[0].texture = out
+        rp.colorAttachments[0].loadAction = .dontCare
+        rp.colorAttachments[0].storeAction = .store
+        guard let enc = cb.makeRenderCommandEncoder(descriptor: rp) else { return false }
+        enc.setRenderPipelineState(pso)
+        enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+        enc.setFragmentBytes(&params, length: MemoryLayout<TemporalParams>.stride, index: 0)
+        enc.setFragmentTexture(current, index: 0)
+        enc.setFragmentTexture(history, index: 1)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        enc.endEncoding()
+        return true
+    }
 
     private func drawMesh(_ enc: MTLRenderCommandEncoder, _ m: GPUMesh, model: float4x4, highlight: Float = 0, ghost: Bool = false,
                           wallTemp: Float = 293, materialOverride: Material? = nil, combustion: Float = 0,

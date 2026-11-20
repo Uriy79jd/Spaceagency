@@ -82,9 +82,9 @@ inline float shadowFactor(depth2d<float> sm, float4 sp, float texel, float2 px, 
     float3 p = sp.xyz / sp.w;
     float2 uv = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || p.z > 1.0) return 1.0;
-    float ang = ign(px) * 6.2831853;
-    float2x2 rot = float2x2(float2(cos(ang), sin(ang)), float2(-sin(ang), cos(ang)));
-    float radius = texel * 2.2;
+    // fixed Poisson disc + hardware bilinear compare: smooth penumbra without a per-pixel rotated dither
+    float2x2 rot = float2x2(float2(1.0, 0.0), float2(0.0, 1.0));
+    float radius = texel * 1.8;
     float s = 0.0;
     for (int i = 0; i < taps; i++) {
         float2 o = rot * poisson16[i] * radius;
