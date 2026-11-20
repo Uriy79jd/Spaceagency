@@ -146,6 +146,7 @@ final class TV1Vehicle {
     private(set) var structuralFailure = false
     private(set) var impactEvents = 0
     private var wasInContact = true
+    private var contactImpact = 0.0                      // largest closing speed in the current contact episode
     // aero / authority readouts
     private(set) var aeroTorqueBody = DVec3.zero
     private(set) var dynamicPressure: Double = 0
@@ -287,46 +288,59 @@ final class TV1Vehicle {
         F += simd_act(orientation, fAeroB)
         Tb += aeroT + dampT
 
-        // --- ground contact at the foot ring / tank points against the surface list ---
-        let k = m * 900 / 8                       // per-point stiffness (≈ 8 points carry the vehicle)
-        let c = 2 * 0.32 * sqrt(k * m / 8)        // ζ ≈ 0.32 → a hard landing rebounds a little
+        // --- ground contact: stiff, (over-)critically damped, steel skirt on concrete ---
+        // Per-point spring–damper against the surface list. Stiffness gives ω ≈ 45 rad/s with the 8 foot points
+        // sharing the load (≈ 1.5 cm static sag); damping is set per point from the mass each TOUCHING point
+        // carries (m / n), ζ = 1.15, so a first contact on one or two points is as dead as a full-ring contact
+        // (build 180 used ζ = 0.32 for 8 points: e ≈ 0.35 and far less when fewer points touched → bouncy).
+        // Stable at the 240 Hz step (2ζωdt ≈ 0.43). Restitution is enforced below (e ≈ 0.08).
+        let wn = 45.0
+        let k = m * wn * wn / 8
         let mu = 0.65
-        var touching = 0
-        var impact = 0.0
         let omegaW = simd_act(orientation, omegaBody)
         let dentDrop = dent
+        var pen: [(DVec3, Double)] = []
+        pen.reserveCapacity(8)
         for (i, pb) in contactPoints.enumerated() {
             var pLocal = pb
             if i < 8 { pLocal.y += dentDrop * 0.6 }            // crumpled skirt foot sits higher on the body
             let pw = toWorld(pLocal)
             let d = surfaces.sceneDistance(pw)
-            guard d < 0 else { continue }
-            touching += 1
-            let n = surfaces.normal(at: pw)
-            let rW = pw - comW
-            let vp = velocity + simd_cross(omegaW, rW)
-            let vnS = simd_dot(vp, n)
-            impact = max(impact, -vnS)
-            let fn = max(0, -k * d - c * vnS)
-            let vt = vp - n * vnS
-            let vtl = simd_length(vt)
-            var ft = DVec3.zero
-            if vtl > 1e-5 {
-                // regularised Coulomb: viscous below the slip limit (static), capped at μ·N (sliding)
-                let slip: Double = m / 8 * vtl / max(dt * 4, 1e-4)
-                let mag: Double = min(mu * fn, slip)
-                ft = vt * (-mag / vtl)
+            if d < 0 { pen.append((pw, d)) }
+        }
+        let touching = pen.count
+        var impact = 0.0
+        if touching > 0 {
+            let c = 2 * 1.15 * sqrt(k * m / Double(touching))
+            for (pw, d) in pen {
+                let n = surfaces.normal(at: pw)
+                let rW = pw - comW
+                let vp = velocity + simd_cross(omegaW, rW)
+                let vnS = simd_dot(vp, n)
+                impact = max(impact, -vnS)
+                // no pull (max 0) and no push-out "kick": the spring term is limited so it can at most stop the
+                // point's penetration velocity plus a slow recovery of the overlap, never launch it
+                let fn = max(0, -k * d - c * vnS)
+                let vt = vp - n * vnS
+                let vtl = simd_length(vt)
+                var ft = DVec3.zero
+                if vtl > 1e-5 {
+                    // regularised Coulomb: viscous below the slip limit (static), capped at μ·N (sliding)
+                    let slip: Double = m / Double(max(touching, 4)) * vtl / max(dt * 4, 1e-4)
+                    let mag: Double = min(mu * fn, slip)
+                    ft = vt * (-mag / vtl)
+                }
+                let fW = n * fn + ft
+                F += fW
+                Tb += simd_act(orientation.inverse, simd_cross(rW, fW))
             }
-            let fW = n * fn + ft
-            F += fW
-            Tb += simd_act(orientation.inverse, simd_cross(rW, fW))
         }
         contactCount = touching
         inContact = touching > 0
         if inContact && !wasInContact && impact > 0.3 {
             registerImpact(speed: impact)
         }
-        if !inContact && simd_length(velocity) > 2 { wasInContact = false }
+        if !inContact && simd_length(velocity) > 0.5 { wasInContact = false }
         if inContact { wasInContact = true }
 
         if holdDown {
@@ -345,6 +359,24 @@ final class TV1Vehicle {
         let wq = simd_quatd(ix: omegaBody.x, iy: omegaBody.y, iz: omegaBody.z, r: 0)
         orientation = simd_normalize(orientation + (orientation * wq) * (0.5 * dt))
         position = comNew - simd_act(orientation, com)
+
+        // restitution of a steel skirt on concrete (e ≈ 0.08): while the ground is carrying the vehicle (engine
+        // not lifting it), the upward velocity it can leave with is capped at e × the impact speed of this
+        // contact episode; spin from a one-sided hit is bled the same way. Hard hits crush the skirt instead
+        // (registerImpact) rather than bouncing.
+        if inContact {
+            contactImpact = max(contactImpact, impact)
+            let lift = simd_dot(simd_act(orientation, thrustB), DVec3(0, 1, 0))
+            if lift < 0.9 * m * TV1Vehicle.g0 {
+                let vMax = 0.08 * contactImpact + 0.02
+                if velocity.y > vMax { velocity.y = vMax }
+                let wl = simd_length(DVec3(omegaBody.x, 0, omegaBody.z))
+                let wMax = 0.08 * contactImpact / 3 + 0.01
+                if wl > wMax { omegaBody.x *= wMax / wl; omegaBody.z *= wMax / wl }
+            }
+        } else if position.y > 0.5 || simd_length(velocity) > 0.5 {
+            contactImpact = 0
+        }
     }
 
     private func registerImpact(speed v: Double) {
