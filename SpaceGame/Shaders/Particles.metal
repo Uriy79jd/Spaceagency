@@ -212,7 +212,7 @@ fragment TransOut particleFragment(ParticleVOut in [[stage_in]],
     uint2 px = uint2(in.position.xy * 2.0);
     float dz = depth.read(min(px, uint2(depth.get_width() - 1, depth.get_height() - 1)));
     float sd = 1e9;
-    if (dz < 1.0) {
+    if (dz > 0.0) {                       // reversed-Z
         float2 uv = (float2(px) + 0.5) * f.screen.zw;
         float4 w = f.invViewProj * float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, dz, 1.0);
         sd = length(w.xyz / w.w);

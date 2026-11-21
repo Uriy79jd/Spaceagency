@@ -78,7 +78,7 @@ fragment float4 cloudFragment(FSQOut in [[stage_in]],
     px = min(px, uint2(depth.get_width() - 1, depth.get_height() - 1));
     float dz = depth.read(px);
     float tScene = 1e9;
-    if (dz < 1.0) {
+    if (dz > 0.0) {                       // reversed-Z: 0 = sky
         float4 w = f.invViewProj * float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, dz, 1.0);
         tScene = length(w.xyz / w.w);
     }

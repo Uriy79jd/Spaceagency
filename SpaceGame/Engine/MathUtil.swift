@@ -27,6 +27,16 @@ extension float4x4 {
         return float4x4(columns: (Vec4(xs, 0, 0, 0), Vec4(0, ys, 0, 0), Vec4(0, 0, zs, -1), Vec4(0, 0, zs * near, 0)))
     }
 
+    /// Right-handed REVERSED-Z perspective projection with an INFINITE far plane: depth 1 at the near plane → 0 at
+    /// infinity (Metal [0, 1] clip depth). Used with a `greater` depth test and a depth clear of 0, so a float32 depth
+    /// buffer keeps centimetre precision near the vehicle and still reaches the planet / an orbit 20,000 km away.
+    /// View depth from a stored depth d: near / d (the general A/B formula with A = 0, B = near).
+    static func perspectiveReversedInfinite(fovyRadians fovy: Float, aspect: Float, near: Float) -> float4x4 {
+        let ys = 1 / tanf(fovy * 0.5)
+        let xs = ys / aspect
+        return float4x4(columns: (Vec4(xs, 0, 0, 0), Vec4(0, ys, 0, 0), Vec4(0, 0, 0, -1), Vec4(0, 0, near, 0)))
+    }
+
     /// Right-handed look-at view matrix.
     static func lookAt(eye: Vec3, center: Vec3, up: Vec3) -> float4x4 {
         let f = simd_normalize(center - eye)

@@ -134,7 +134,7 @@ kernel void ssaoKernel(depth2d<float, access::sample> depth [[texture(0)]],
     float2 texel = 1.0 / float2(w, h);
     float2 uv = (float2(gid) + 0.5) * texel;
     float d = depth.sample(pt, uv);
-    if (d >= 1.0) { ao.write(float4(1.0), gid); return; }
+    if (d <= 0.0) { ao.write(float4(1.0), gid); return; }   // reversed-Z: sky
     float3 P = viewPosFromDepth(uv, d, sp.invProj);
     float3 Px = viewPosFromDepth(uv + float2(texel.x, 0), depth.sample(pt, uv + float2(texel.x, 0)), sp.invProj);
     float3 Py = viewPosFromDepth(uv + float2(0, texel.y), depth.sample(pt, uv + float2(0, texel.y)), sp.invProj);
@@ -164,6 +164,7 @@ kernel void ssaoKernel(depth2d<float, access::sample> depth [[texture(0)]],
         float2 suv = float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
         if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;
         float sd = depth.sample(pt, suv);
+        if (sd <= 0.0) continue;                            // sky (reversed-Z)
         float3 SP = viewPosFromDepth(suv, sd, sp.invProj);
         float range = smoothstep(0.0, 1.0, radius / max(abs(P.z - SP.z), 1e-3));
         occ += (SP.z >= S.z + 0.02 ? 1.0 : 0.0) * range;
@@ -360,7 +361,7 @@ struct UpsampleParams {
 };
 
 inline float linearDepth(float d, constant UpsampleParams& u) {
-    return d >= 1.0 ? 1e6 : u.p.y / (d + u.p.x);
+    return d <= 0.0 ? 1e6 : u.p.y / (d + u.p.x);     // reversed-Z infinite: x = 0, y = near
 }
 
 // Depth-aware (joint bilateral) upsample: of the 4 half-res texels around this full-res pixel, those whose
