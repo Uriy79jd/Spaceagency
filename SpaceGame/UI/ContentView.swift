@@ -22,7 +22,11 @@ struct ContentView: View {
             MetalView(engine: controller.engine)
                 .ignoresSafeArea()
 
-            if !ui.uiHidden {
+            if !ui.uiHidden && ui.site == "tsr" {
+                TSRHUD(ui: ui)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .ignoresSafeArea()
+            } else if !ui.uiHidden {
                 WebcastHUD(ui: ui)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .ignoresSafeArea()
@@ -36,7 +40,7 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                 if !ui.uiHidden {
-                if ui.showHint && !ui.enginePlaced {
+                if ui.showHint && !ui.enginePlaced && ui.site != "tsr" {
                     Text("Drag the Raptor 3 from the tray onto the test stand")
                         .font(.system(size: 10, weight: .medium)).foregroundColor(.white)
                         .padding(.horizontal, 10).padding(.vertical, 6)
@@ -61,7 +65,9 @@ struct ContentView: View {
 
                 // left side: altitude slider + gimbal joystick (stand) / TV-1 telemetry + manual stick (pad)
                 HStack(alignment: .bottom, spacing: 10) {
-                    if ui.site == "pad" {
+                    if ui.site == "tsr" {
+                        TSRLeftPanel(ui: ui)
+                    } else if ui.site == "pad" {
                         TV1LeftPanel(ui: ui)
                         if !ui.tv1Autopilot {
                             GimbalJoystick { v in controller.engine.joystick = v }
@@ -90,7 +96,9 @@ struct ContentView: View {
     }
 
     @ViewBuilder private var rightPanel: some View {
-        if ui.site == "pad" {
+        if ui.site == "tsr" {
+            TSRPanel(ui: ui, engine: controller.engine)
+        } else if ui.site == "pad" {
             TV1Panel(ui: ui, engine: controller.engine)
         } else if ui.engineSelected && ui.enginePlaced {
             EnginePanel(ui: ui, engine: controller.engine)
@@ -99,11 +107,28 @@ struct ContentView: View {
         }
     }
 
+    private var siteLabel: String {
+        switch ui.site {
+        case "tsr": return "Texas site · TSR launch pad"
+        case "pad": return "McGregor · TV-1 launch pad"
+        default: return ui.outdoor ? "McGregor · Vertical test stand" : "Hangar · Test stand A"
+        }
+    }
+
+    private var nextSiteName: String {
+        switch ui.site {
+        case "stand": return "TV-1 PAD"
+        case "pad": return "TSR PAD"
+        case "tsr": return "HANGAR"
+        default: return "TEST STAND"
+        }
+    }
+
     private var topBar: some View {
         HStack(alignment: .center, spacing: 6) {
             VStack(alignment: .leading, spacing: 1) {
                 Text("SPACE AGENCY").font(.system(size: 10, weight: .semibold)).tracking(1.6).foregroundColor(.white)
-                TinyLabel(text: ui.site == "pad" ? "McGregor · TV-1 launch pad" : (ui.outdoor ? "McGregor · Vertical test stand" : "Hangar · Test stand A"))
+                TinyLabel(text: siteLabel)
             }
             .fixedSize()
             Spacer(minLength: 8)
@@ -122,7 +147,7 @@ struct ContentView: View {
                 // the engine owns the site (and persists it); the UI only asks for the next one
                 controller.engine.cycleSite()
             } label: {
-                Text(ui.site == "stand" ? "TV-1 PAD" : (ui.site == "pad" ? "HANGAR" : "TEST STAND"))
+                Text(nextSiteName)
                     .font(.system(size: 8.5, weight: .semibold)).tracking(0.8).foregroundColor(.white)
                     .padding(.horizontal, 8).frame(height: 26)
                     .background(Capsule().fill(Color.black.opacity(0.45)))

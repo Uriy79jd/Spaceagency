@@ -81,6 +81,53 @@ struct TV1Telemetry: Equatable {
     var dynPressureKPa: Double = 0
 }
 
+/// TSR (The Stainless Rocket) launch-to-orbit state for the HUD / panels (pushed at ~10 Hz).
+struct TSRUIState: Equatable {
+    var phase = "READY"
+    var clock = "T- 00:00:05"
+    var stage = 1
+    var altitudeKm: Double = 0
+    var speed: Double = 0
+    var airSpeed: Double = 0
+    var apoKm: Double? = nil
+    var periKm: Double? = nil
+    var qKPa: Double = 0
+    var maxQKPa: Double = 0
+    var mach: Double = 0
+    var accelG: Double = 0
+    var downrangeKm: Double = 0
+    var boosterPropT: Double = 1400
+    var upperPropT: Double = 300
+    var targetKm: Double = 275
+    var orbit = false
+    var fairing = "attached"
+    var payloadFlags: [String] = []
+    var events: [String] = []
+    var parts: [F9PartInfo] = []
+    var idle = true
+    var engineOn: [Bool] = []
+    var engineEnabled: [Bool] = []
+
+    static func phaseName(_ p: String) -> String {
+        switch p {
+        case "idle": return "READY"
+        case "prelaunch": return "IGNITION"
+        case "vertical": return "LIFTOFF"
+        case "pitchKick": return "PITCH KICK"
+        case "gravityTurn": return "GRAVITY TURN"
+        case "guidedAscent": return "CLOSED-LOOP ASCENT"
+        case "mecoCoast": return "MECO"
+        case "s2Coast": return "STAGE SEPARATION"
+        case "s2Burn": return "SECOND STAGE BURN"
+        case "secoCoast": return "SECO · COAST"
+        case "circCoast": return "COAST TO APOAPSIS"
+        case "circBurn": return "CIRCULARIZATION"
+        case "done": return "PAYLOAD DEPLOYED"
+        default: return p.uppercased()
+        }
+    }
+}
+
 /// SwiftUI-facing state. Updated by `GameEngine` at ~10 Hz (telemetry) or on events.
 final class GameUIModel: ObservableObject {
     @Published var enginePlaced = false
@@ -111,6 +158,10 @@ final class GameUIModel: ObservableObject {
     @Published var tv1Profile: FlightProfile = .tenK
     @Published var tv1Scenario: TestScenario = .nominal
     @Published var tv1LandAtPad = false
+    // TSR launch pad
+    @Published var tsr = TSRUIState()
+    @Published var tsrSelected: String? = nil
+    @Published var tsrWarp: Double = 1
     @Published var cameraMode = 0                 // 0 = MAIN, then the vehicle's mounts
     @Published var cameraNames: [String] = ["MAIN", "ENGINE"]
 

@@ -54,6 +54,9 @@ struct FrameState {
     var vehicleKey = SIMD4<Float>(0, 0, 0, 0)     // changes whenever the vehicle moved (shadow cache key)
     var copper: Float = 0
     var wind = Vec3(1.2, 0, 0.4)                  // surface wind (world, m/s) for grass / steam
+    // TSR launch vehicle: (F9Model component index, camera-relative model matrix) for every visible component
+    var f9Draws: [(Int, float4x4)] = []
+    var shadowExtent: Float? = nil
 }
 
 /// Game/editor core: owns the world, fixed-timestep simulation, camera, input and selection.
@@ -71,6 +74,11 @@ final class GameEngine {
     /// TV-1 launch-pad site: the engine rides the vehicle, the flight sim drives everything.
     private(set) var tv1Mode = false
     private(set) var flight: TV1Flight?
+    /// TSR launch pad site: the orbital launch vehicle (F9Flight sim, F9Mesh components on the F9 pad).
+    private(set) var tsrMode = false
+    private(set) var tsr: F9Flight?
+    var tsrWarp: Double = 1
+    let tsrModel = F9Mesh.build(TSRRender.config)
     var mountPoint: DVec3 { DVec3(0, Double(outdoor ? TestSiteMesh.mountHeight : HangarMesh.mountHeight), 0) }
 
     // fixed timestep
@@ -124,6 +132,10 @@ final class GameEngine {
         if !demoScreenshot && !args.contains("-hangar") && outdoor && UserDefaults.standard.string(forKey: "site") == "pad" {
             enterPad()
         }
+        // TSR is the default vehicle / scene (Ren 2026-11-21): open on its pad unless a test argument picks a site
+        if !demoScreenshot && !args.contains("-hangar") && !args.contains("-stand") && !args.contains("-tv1") {
+            enterTSR()
+        }
         let enabled = UserDefaults.standard.object(forKey: "soundEnabled") as? Bool ?? true
         audio.setEnabled(enabled)
     }
@@ -134,6 +146,7 @@ final class GameEngine {
     func setScene(outdoor o: Bool) {
         if let s = sim, s.phase != .safed { return }
         if tv1Mode { leavePad() }
+        if tsrMode { leaveTSR() }
         outdoor = o
         configureImpingementSurfaces()
         if let e = engineEntity { e.position = mountPoint }
@@ -153,10 +166,186 @@ final class GameEngine {
         if let s = sim, s.phase != .safed && s.phase != .purge { return }
         if let f = flight, f.phase == .countdown { return }
         if let f = flight, f.missionTime >= 0 && f.phase != .done && f.phase != .lost && f.phase != .aborted { return }
-        if tv1Mode { setScene(outdoor: false) }
+        if let t = tsr, tsrMode, t.tPlus != nil, t.phase != "done" { return }
+        if tsrMode { setScene(outdoor: false) }
+        else if tv1Mode { leavePad(); enterTSR() }
         else if outdoor { enterPad() }
         else { setScene(outdoor: true) }
     }
+
+    // MARK: TSR (launch to orbit)
+
+    func enterTSR() {
+        if tv1Mode { leavePad() }
+        outdoor = true
+        tsrMode = true
+        configureImpingementSurfaces()
+        engineEntity = nil
+        ui.enginePlaced = false
+        ui.engineSelected = false
+        resetTSR()
+        ui.site = "tsr"
+        ui.outdoor = true
+        ui.cameraNames = ["MAIN"]
+        ui.cameraMode = 0
+        frameCamera()
+        UserDefaults.standard.set(true, forKey: "sceneOutdoor")
+    }
+
+    private func leaveTSR() {
+        tsrMode = false
+        tsr = nil
+        sim = nil
+        ui.tsrSelected = nil
+        camera.maxDistance = 120
+        camera.near = 0.05
+    }
+
+    /// Fresh vehicle on the pad (full tanks, every part enabled), autopilot armed.
+    func resetTSR() {
+        let f = F9Flight()
+        tsr = f
+        sim = f.engines[0].sim
+        tsrWarp = 1
+        ui.tsrWarp = 1
+        ui.tsrSelected = nil
+        ui.running = false
+        ui.starting = false
+        frameCamera()
+    }
+
+    func tsrLaunch() { tsr?.launch() }
+
+    func tsrPerform(_ action: F9PartInfo.Action, on id: String) {
+        guard let f = tsr else { return }
+        f.perform(action, on: id)
+        pushTSR(f)
+    }
+
+    func tsrSetWarp(_ w: Double) { tsrWarp = w; ui.tsrWarp = w }
+
+    /// World (renderer) position of a pad-frame point.
+    private func tsrWorld(_ p: DVec3) -> DVec3 { F9PadSite.center + p }
+
+    /// The engine whose plume / sound the single-plume renderer shows: the centre booster engine (or the first one
+    /// still burning) while the booster flies, the RVac after staging.
+    private func tsrRepresentativeEngine(_ f: F9Flight) -> F9Engine {
+        if f.bodyU != nil { return f.rvac }
+        let b = f.boosterEngines
+        if b[0].running || b[0].sim.combustion > 0.05 { return b[0] }
+        return b.first { $0.running } ?? b[0]
+    }
+
+    /// Tap on the vehicle: pick an engine, an RCS thruster or the fairing (nearest hit along the ray).
+    private func tsrPick(_ ray: Ray, _ f: F9Flight) -> String? {
+        let poses = f.segmentPoses()
+        var best: (Double, String)? = nil
+        func sphere(_ c: DVec3, _ r: Double, _ id: String) {
+            let oc = ray.origin - c
+            let b = simd_dot(oc, ray.direction)
+            let cc = simd_dot(oc, oc) - r * r
+            let disc = b * b - cc
+            guard disc >= 0 else { return }
+            let t = -b - disc.squareRoot()
+            guard t > 0 else { return }
+            if best == nil || t < best!.0 { best = (t, id) }
+        }
+        for e in f.engines {
+            guard let pose = poses[e.segment.name] else { continue }
+            let mid = (e.slot.pivot + e.slot.exit) * 0.5
+            let w = tsrWorld(pose.position + simd_act(pose.orientation, e.segment.toBody(mid) - e.segment.offset))
+            sphere(w, e.slot.ring || e.segment === f.segB ? 0.8 : 1.4, e.id)
+        }
+        for t in f.thrusters {
+            guard let pose = poses[t.segment.name] else { continue }
+            let w = tsrWorld(pose.position + simd_act(pose.orientation, t.segment.toBody(t.spec.position) - t.segment.offset))
+            sphere(w, 0.45, t.id)
+        }
+        if f.fairing == "attached", let pose = poses["fairing.plusX"] {
+            var y = 0.5
+            while y < F9Assembly.fairingLength - 1 {
+                let w = tsrWorld(pose.position + simd_act(pose.orientation, DVec3(0, y, 0)))
+                sphere(w, F9Assembly.radius * (y < F9Assembly.fairingCylinder ? 1.0 : 0.8), "fairing")
+                y += 1.0
+            }
+        }
+        return best?.1
+    }
+
+    private func tsrComponentDraws(_ f: F9Flight, cam: DVec3) -> [(Int, float4x4)] {
+        let poses = f.segmentPoses()
+        let m = tsrModel
+        let cfg = m.config
+        func segModel(_ name: String, meshOrigin: Float) -> float4x4? {
+            guard let p = poses[name] else { return nil }
+            let q = p.orientation
+            let qf = simd_quatf(ix: Float(q.imag.x), iy: Float(q.imag.y), iz: Float(q.imag.z), r: Float(q.real))
+            return float4x4(translation: (tsrWorld(p.position) - cam).float) * float4x4(qf) * float4x4(translation: Vec3(0, -meshOrigin, 0))
+        }
+        var out: [(Int, float4x4)] = []
+        // component indices follow F9Model.all: booster, engines 0…8, interstage, s2, rvac, fairingA, fairingB, adapter, banana
+        let nE = m.engines.count
+        let iInter = 1 + nE, iS2 = iInter + 1, iRvac = iS2 + 1, iFA = iRvac + 1, iFB = iFA + 1, iAd = iFB + 1, iBan = iAd + 1
+        let states = f.engineStates
+        func gimbalRot(_ st: F9EngineState) -> float4x4 {
+            float4x4(rotationAxis: Vec3(0, 0, 1), angle: Float(st.gimbalYaw)) * float4x4(rotationAxis: Vec3(1, 0, 0), angle: Float(st.gimbalPitch))
+        }
+        if let b = segModel("booster", meshOrigin: 0) {
+            out.append((0, b * m.booster.restTransform))
+            out.append((iInter, b * m.interstage.restTransform))
+            for (k, comp) in m.engines.enumerated() {
+                // the sim's engine k sits where the mesh's engine k sits (same ring layout)
+                let st: F9EngineState? = k < states.count ? states[k] : nil
+                let g = st.map { gimbalRot($0) } ?? matrix_identity_float4x4
+                out.append((1 + k, b * comp.restTransform * g))
+            }
+        }
+        if let u = segModel("upper", meshOrigin: cfg.s2Base) {
+            out.append((iS2, u * m.s2.restTransform))
+            let g = states.last.map { gimbalRot($0) } ?? matrix_identity_float4x4
+            out.append((iRvac, u * m.rvac.restTransform * g))
+            out.append((iAd, u * m.payloadAdapter.restTransform))
+        }
+        // fairing halves: the segment frame is the fairing base centre; F9Mesh parts hang off the hinge
+        if let a = segModel("fairing.plusX", meshOrigin: cfg.s2Top) { out.append((iFA, a * m.fairingA.restTransform)) }
+        if let bb = segModel("fairing.minusX", meshOrigin: cfg.s2Top) { out.append((iFB, bb * m.fairingB.restTransform)) }
+        if let p = segModel("payload", meshOrigin: cfg.s2Top + cfg.adapterHeight) { out.append((iBan, p * m.banana.restTransform)) }
+        return out
+    }
+
+    private func pushTSR(_ f: F9Flight) {
+        var u = TSRUIState()
+        let t = f.snapshot()
+        u.phase = TSRUIState.phaseName(f.phase)
+        if let tp = t.tPlus { u.clock = "T+ " + GameEngine.clock(tp) } else { u.clock = f.phase == "idle" ? "T- 00:00:05" : "T- 00:00:00" }
+        u.stage = t.stage
+        u.altitudeKm = t.altitude / 1000
+        u.speed = t.speedInertial
+        u.airSpeed = t.speedRelative
+        u.apoKm = t.apoapsis.map { $0 / 1000 }
+        u.periKm = t.periapsis.map { $0 / 1000 }
+        u.qKPa = t.dynamicPressure / 1000
+        u.maxQKPa = t.maxQ / 1000
+        u.mach = t.mach
+        u.accelG = t.accelG
+        u.downrangeKm = t.downrange / 1000
+        u.boosterPropT = t.boosterPropellant / 1000
+        u.upperPropT = t.upperPropellant / 1000
+        u.targetKm = t.targetAltitude / 1000
+        u.orbit = t.orbitAchieved
+        u.fairing = t.fairing
+        u.payloadFlags = t.payloadFlags
+        u.events = f.events.suffix(7).map { (e: F9Event) -> String in
+            let ts = e.tPlus.map { String(format: "T+%03.0f", $0) } ?? "T-"
+            return ts + "  " + e.text
+        }
+        u.parts = f.parts
+        u.idle = f.phase == "idle"
+        u.engineOn = f.engines.map { $0.sim.combustion > 0.05 }
+        u.engineEnabled = f.engines.map { $0.enabled }
+        if u != ui.tsr { ui.tsr = u }
+    }
+
 
     func enterPad() {
         outdoor = true
@@ -227,6 +416,7 @@ final class GameEngine {
     }
 
     private func configureImpingementSurfaces() {
+        if tsrMode { impingement.surfaces = [.plane(point: DVec3(0, 0, 0), normal: DVec3(0, 1, 0))]; return }
         impingement.surfaces = outdoor ? TestSiteMesh.impingementSurfaces()
                                        : [.plane(point: DVec3(0, 0, 0), normal: DVec3(0, 1, 0))]
     }
@@ -238,6 +428,13 @@ final class GameEngine {
 
     func frameCamera() {
         camera.stopFollowing()
+        if tsrMode, let f = tsr {
+            camera.maxDistance = 6000
+            camera.yaw = 0.62; camera.pitch = 0.12; camera.distance = 170
+            camera.screenOffset = SIMD2(0, 0)
+            camera.follow(tsrWorld(f.activeCoMPad))
+            return
+        }
         if tv1Mode, let f = flight {
             camera.maxDistance = 3000
             camera.yaw = 0.55; camera.pitch = 0.10; camera.distance = 48
@@ -317,6 +514,10 @@ final class GameEngine {
     // MARK: input
 
     func tap(at p: CGPoint) {
+        if tsrMode, let f = tsr {
+            ui.tsrSelected = tsrPick(camera.ray(at: p, viewSize: viewSize), f)
+            return
+        }
         guard let e = engineEntity else { ui.engineSelected = false; return }
         let ray = camera.ray(at: p, viewSize: viewSize)
         let r = e.def.pickRadius
@@ -388,6 +589,19 @@ final class GameEngine {
         if demoFire, !demoStarted, simTime > 0.6, let s = sim {
             demoStarted = true
             s.requestStart()
+        }
+        if tsrMode, let f = tsr {
+            let rep = tsrRepresentativeEngine(f)
+            // ground interaction of the shown plume: cast the representative nozzle's axis at the deck
+            if let pose = f.segmentPoses()[rep.segment.name] {
+                let exitW = tsrWorld(pose.position + simd_act(pose.orientation, rep.segment.toBody(rep.slot.exit) - rep.segment.offset))
+                let axis = simd_act(pose.orientation, rep.sim.gimbal.exhaustAxis)
+                rep.sim.impingement = impingement.cast(origin: exitW, direction: axis)
+                rep.sim.exitHeight = max(exitW.y, 0.5)
+            }
+            sim = rep.sim
+            f.advance(dt * tsrWarp)
+            return
         }
         if tv1Mode, let f = flight, let e = engineEntity {
             f.manualThrottle = ui.throttle
@@ -685,6 +899,39 @@ final class GameEngine {
             f.vehicleKey = SIMD4<Float>(Float((p.x * 50).rounded()), Float((p.y * 50).rounded()), Float((p.z * 50).rounded()),
                                         Float((qd.imag.x * 2000).rounded() + (qd.imag.z * 2000).rounded() * 0.001))
         }
+        if tsrMode, let fl = tsr {
+            f.f9Draws = tsrComponentDraws(fl, cam: cam)
+            let ab = fl.activeBody
+            f.altitude = ab.altitude
+            f.vacuum = ab.altitude > 120_000
+            let com = tsrWorld(fl.activeCoMPad)
+            f.shadowCenter = com.float
+            f.shadowExtent = 70
+            f.vehicleKey = SIMD4<Float>(Float((com.x * 20).rounded()), Float((com.y * 20).rounded()), Float((com.z * 20).rounded()),
+                                        Float((fl.time * 10).rounded()))
+            let rep = tsrRepresentativeEngine(fl)
+            let s = rep.sim
+            if let pose = fl.segmentPoses()[rep.segment.name] {
+                let exitW = tsrWorld(pose.position + simd_act(pose.orientation, rep.segment.toBody(rep.slot.exit) - rep.segment.offset))
+                let axis = simd_act(pose.orientation, s.gimbal.exhaustAxis)
+                let hit = s.impingement
+                let imp = hit.hit ? hit.point : exitW + axis * 200
+                f.plume = s.plume
+                f.plumeExit = (exitW - cam).float
+                f.plumeAxis = axis.float
+                f.plumeAxisFar = axis.float
+                f.impingement = (imp - cam).float
+                f.padCenterWorld = SIMD2<Float>(Float(imp.x), Float(imp.z))
+                f.exitRadius = Float(s.exitRadiusPhysical)
+                f.wallTemp = Float(s.wallTemp)
+                f.padTemp = Float(s.padTemp)
+                f.scorch = Float(s.scorch)
+                f.shockRingAge = Float(s.shockRingAge)
+                f.thrustFraction = Float(s.thrust / s.def.thrustSeaLevelN)
+                f.vent = Float(s.vent)
+            }
+            return f
+        }
         if let e = engineEntity, let s = sim {
             let q = s.gimbal.rotation
             let qf = simd_quatf(ix: Float(q.imag.x), iy: Float(q.imag.y), iz: Float(q.imag.z), r: Float(q.real))
@@ -733,6 +980,13 @@ final class GameEngine {
             guard let s = sim else { return 0 }
             return s.thrust / s.def.thrustSeaLevelN + s.flash
         }()
+        if tsrMode, let fl = tsr {
+            camera.override = nil
+            camera.overrideFov = nil
+            camera.follow(tsrWorld(fl.activeCoMPad))
+            camera.near = 0.5
+            return
+        }
         if tv1Mode, let fl = flight {
             let v = fl.vehicle
             if mode > 0 && mode <= TV1Cameras.mounts.count {
@@ -779,6 +1033,7 @@ final class GameEngine {
             fpsAccum = 0; fpsFrames = 0
             if abs(ui.fps - fps) > 0.5 { ui.fps = fps }
         }
+        if tsrMode, let f = tsr { pushTSR(f) }
         guard let s = sim else { return }
         if tv1Mode, let fl = flight { pushTV1(fl) }
         var t = Telemetry()

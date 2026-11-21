@@ -53,6 +53,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     // scene meshes
     private var hangarMeshes: [GPUMesh] = []
     private var siteMeshes: [GPUMesh] = []
+    private var f9PadMeshes: [GPUMesh] = []                  // TSR launch pad (pad frame, drawn at F9PadSite.center)
+    private var f9ComponentMeshes: [([GPUMesh], Bool)] = []  // per F9Model.all component: (meshes, double-sided)
     private var lastEnvOutdoor = true
     private var engineMeshes: [(GPUMesh, Bool, Bool)] = []    // (mesh, gimballed, interior liner: drawn double-sided)
     private var unitCylinder: GPUMesh?
@@ -362,6 +364,16 @@ final class Renderer: NSObject, MTKViewDelegate {
         for part in TestSiteMesh.buildSite() + TV1SiteMesh.build() {
             if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { siteMeshes.append(m) }
         }
+        for part in LaunchPadMesh.build() {
+            if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { f9PadMeshes.append(m) }
+        }
+        for comp in engine.tsrModel.all {
+            var ms: [GPUMesh] = []
+            for part in comp.parts {
+                if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { ms.append(m) }
+            }
+            f9ComponentMeshes.append((ms, comp.doubleSided))
+        }
         let tv1 = TV1Mesh.build()
         for (i, (part, twoSided)) in tv1.parts.enumerated() {
             guard let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) else { continue }
@@ -553,7 +565,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.scene = Vec4(outdoor ? 1 : 0, Float((Double(frameIndex % 4096) * 0.6180339887).truncatingRemainder(dividingBy: 1)), 0, 0)
         // light matrix in absolute world space, then shifted to camera-relative (stable shadows)
         let center = fs.shadowCenter ?? (outdoor ? Vec3(0, 22, 0) : Vec3(0, 4, 0))
-        let ext: Float = fs.shadowCenter != nil ? 26 : (outdoor ? 36 : 22)
+        let ext: Float = fs.shadowExtent ?? (fs.shadowCenter != nil ? 26 : (outdoor ? 36 : 22))
         let lv = float4x4.lookAt(eye: center + lightDir * 80, center: center, up: Vec3(0, 1, 0))
         let lp = float4x4.orthographic(left: -ext, right: ext, bottom: -ext, top: ext, near: 1, far: 180)
         fu.lightViewProj = lp * lv * float4x4(translation: fs.cameraWorld.float)
@@ -1028,6 +1040,16 @@ final class Renderer: NSObject, MTKViewDelegate {
         let rel = float4x4(translation: -fs.cameraWorld.float)
         for m in (fs.outdoor ? siteMeshes : hangarMeshes) where (!shadowPass || m.castsShadow) {
             drawMesh(enc, m, model: rel)
+        }
+        if fs.outdoor {
+            let padModel = float4x4(translation: (F9PadSite.center - fs.cameraWorld).float)
+            for m in f9PadMeshes where (!shadowPass || m.castsShadow) { drawMesh(enc, m, model: padModel) }
+        }
+        for (idx, model) in fs.f9Draws where idx < f9ComponentMeshes.count {
+            let (ms, twoSided) = f9ComponentMeshes[idx]
+            if twoSided && !shadowPass { enc.setCullMode(.none) }
+            for m in ms where (!shadowPass || m.castsShadow) { drawMesh(enc, m, model: model) }
+            if twoSided && !shadowPass { enc.setCullMode(.back) }
         }
         if let vm = fs.vehicleModel {
             for (m, twoSided, frosted) in tv1Meshes {
