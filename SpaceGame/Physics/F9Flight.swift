@@ -65,6 +65,35 @@ enum F9Frames {
         return Apsides(apoapsis: a * (1 + e) - earthRadius, periapsis: a * (1 - e) - earthRadius, eccentricity: e, energy: eps, h: h)
     }
 
+    /// Points (ECI) of the osculating Kepler ellipse through state (r, v), one full revolution starting at the
+    /// current position, for the renderer's orbit line. Empty for an escape trajectory or a degenerate state.
+    static func orbitPoints(_ r: DVec3, _ v: DVec3, count: Int) -> [DVec3] {
+        let rr = simd_length(r), vv = simd_dot(v, v)
+        let hv = simd_cross(r, v)
+        let hl = simd_length(hv)
+        let eps = vv / 2 - mu / rr
+        guard eps < 0, hl > 1, rr > 1, count >= 3 else { return [] }
+        let a = -mu / (2 * eps)
+        let ev = (r * (vv - mu / rr) - v * simd_dot(r, v)) / mu
+        let e = simd_length(ev)
+        guard e < 0.999 else { return [] }
+        let hHat = hv / hl
+        // in-plane basis: P toward periapsis (or the current position on a near-circular orbit), Q 90° ahead
+        let pHat: DVec3 = e > 1e-6 ? ev / e : r / rr
+        let qHat = simd_normalize(simd_cross(hHat, pHat))
+        let p = a * (1 - e * e)
+        // true anomaly of the current position, so the line starts at the vehicle
+        let nu0 = atan2(simd_dot(r, qHat), simd_dot(r, pHat))
+        var out: [DVec3] = []
+        out.reserveCapacity(count)
+        for i in 0..<count {
+            let nu = nu0 + 2 * Double.pi * Double(i) / Double(count - 1)
+            let rad = p / (1 + e * cos(nu))
+            out.append((pHat * cos(nu) + qHat * sin(nu)) * rad)
+        }
+        return out
+    }
+
     /// Kepler time (s) to the next apoapsis (1e9 when not elliptic).
     static func timeToApoapsis(_ r: DVec3, _ v: DVec3) -> Double {
         let rr = simd_length(r), vv = simd_dot(v, v)
