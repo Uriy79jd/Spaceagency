@@ -169,7 +169,7 @@ enum F9Mesh {
     /// Raptor 3 parts from RaptorMesh, uniformly scaled to the configured nozzle exit and merged per material.
     static func scaledRaptor(_ s: Float) -> [MeshPart] {
         let t = float4x4(scaling: Vec3(repeating: s))
-        return RaptorMesh.build().map { p in
+        return RaptorMesh.build().map { (p: MeshPart) -> MeshPart in
             var d = MeshData()
             d.append(p.data, transform: t)
             return MeshPart(name: "raptor_" + p.name, data: d, material: p.material, castsShadow: p.castsShadow, gimballed: p.gimballed)
@@ -320,12 +320,12 @@ enum F9Mesh {
         let a1 = a0 + .pi
         let g = c.fairingSeamGap
         var skin = MeshData(), welds = MeshData()
-        let inner: [SIMD2<Float>] = prof.reversed().map { SIMD2(max($0.x - c.fairingThickness, 0.0), $0.y) }
+        let inner: [SIMD2<Float>] = prof.reversed().map { (p: SIMD2<Float>) -> SIMD2<Float> in SIMD2<Float>(max(p.x - c.fairingThickness, 0), p.y) }
         skin.append(latheArc(prof, from: a0 + g, to: a1 - g, segments: 64))
         skin.append(latheArc(inner, from: a0 + g, to: a1 - g, segments: 64))
         // seam edges: close the shell thickness, plus a raised seam rail along each split line
         for (a, sgn) in [(a0 + g, Float(-1)), (a1 - g, Float(1))] {
-            skin.append(edgeWall(outer: prof, inner: inner.reversed(), angle: a, facingSign: sgn))
+            skin.append(edgeWall(outer: prof, inner: Array(inner.reversed()), angle: a, facingSign: sgn))
             let band: Float = 0.035 / R
             let ba = sgn < 0 ? a : a - band
             welds.append(latheArc(prof.map { SIMD2($0.x + 0.012, $0.y) }, from: ba, to: ba + band, segments: 1))
