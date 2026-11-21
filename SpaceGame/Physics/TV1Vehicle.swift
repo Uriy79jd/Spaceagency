@@ -61,11 +61,15 @@ final class GimbalActuator: ControlActuator {
     }
 }
 
-/// Cold-gas nitrogen RCS: four pods near the top. A single lateral thruster at the pod gives a torque about the
-/// CoM (and a small side force); roll from tangential thrusters at the tank radius. Finite N₂ supply.
+/// Cold-gas nitrogen RCS: six quad pods (TV1Assembly: three on the upper ring, three on the lower ring, between
+/// the legs). Each pod is an RCS housing part with four RCS thruster parts; the tangential pair (t+x / t−x) does
+/// the work: per ring the three signed tangential commands are solved from the wanted horizontal force and
+/// roll torque (3 equations, 3 unknowns), so a ring gives a lateral force (→ pitch / yaw about the CoM through
+/// its height) or translation (both rings together, force through the CoM) or roll. Forces and torques are
+/// applied at the actual thruster exits from the assembly. Finite N₂ supply.
 final class RCSActuator: ControlActuator {
     let name = "RCS"
-    let thrusterForce = 6_000.0          // N per thruster
+    let thrusterForce: Double            // N per thruster (from the rcsThruster part)
     let isp = 68.0                       // s, cold N₂
     var n2Mass = 420.0                   // kg
     let n2Capacity = 420.0
@@ -74,25 +78,86 @@ final class RCSActuator: ControlActuator {
     /// Pilot translation command, body x / z, −1…1.
     var translate = SIMD2<Double>(0, 0)
     /// Last firing per pod (for puffs/sound), body frame: the EXHAUST direction × thrust (N) — opposite to the
-    /// force it puts on the vehicle. Pods 0–3 at the top (+x, −x, +z, −z), 4–7 on the skirt (same order);
-    /// matches TV1Mesh.rcsPods.
-    private(set) var podFiring: [DVec3] = Array(repeating: .zero, count: 8)
+    /// force it puts on the vehicle. Indexed like TV1Assembly.shared.pods / TV1Mesh.rcsPods (upper ring 0–2,
+    /// lower ring 3–5).
+    private(set) var podFiring: [DVec3]
     private(set) var lastForceBody = DVec3.zero
     private(set) var lastTorqueBody = DVec3.zero
 
+    private struct Jet { var pos: DVec3; var tangent: DVec3; var top: Bool }   // tangent = exhaust of the t+x thruster
+    private let jets: [Jet]
+    /// Lateral force one ring can always produce in any direction (3 pods at 120°: 1.5 × one thruster).
+    var ringLateral: Double { thrusterForce * 1.5 }
+
+    init() {
+        let b = TV1Assembly.shared
+        let thr = b.assembly.thrusters(kind: .rcsThruster)
+        func ref(_ i: Int) -> ThrusterRef? { thr.first { $0.instance == i } }
+        var js: [Jet] = []
+        for pod in b.pods {
+            let p = ref(pod.plus), m = ref(pod.minus)
+            let pos = ((p?.position ?? pod.center) + (m?.position ?? pod.center)) * 0.5
+            js.append(Jet(pos: pos, tangent: p?.exhaust ?? DVec3(1, 0, 0), top: pod.top))
+        }
+        jets = js
+        thrusterForce = thr.first?.maxForce ?? 6_000
+        podFiring = Array(repeating: .zero, count: js.count)
+    }
+
+    private func ringHeight(_ top: Bool) -> Double {
+        let r = jets.filter { $0.top == top }
+        return r.isEmpty ? (top ? TV1Vehicle.rcsHeight : TV1Vehicle.rcsLowHeight) : r.map { $0.pos.y }.reduce(0, +) / Double(r.count)
+    }
+    private var rollArm: Double { jets.map { simd_length(DVec3($0.pos.x, 0, $0.pos.z)) }.reduce(0, +) / Double(max(jets.count, 1)) }
+
     func authority(_ v: TV1Vehicle, _ e: RaptorSim) -> DVec3 {
         guard enabled, n2Mass > 0 else { return .zero }
-        let arm = TV1Vehicle.rcsHeight - v.comHeight
-        return DVec3(thrusterForce * abs(arm), 2 * thrusterForce * TV1Vehicle.radius, thrusterForce * abs(arm))
+        let arm = ringHeight(true) - v.comHeight
+        let lat = ringLateral * abs(arm)
+        return DVec3(lat, Double(jets.count) * thrusterForce * rollArm * 0.9, lat)
+    }
+
+    /// Signed tangential commands for one ring producing horizontal force `f` and roll torque `tau` (body y).
+    /// Least-norm solution of A·c = b with A rows (Fx, Fz, τy) per jet; force of jet i = −c_i·t_i.
+    private func solveRing(_ idx: [Int], force f: DVec3, roll tau: Double) -> [Double] {
+        let n = idx.count
+        guard n >= 3 else { return Array(repeating: 0, count: n) }
+        var A: [[Double]] = [[], [], []]
+        for i in idx {
+            let j = jets[i]
+            let fi = -j.tangent
+            let ti = simd_cross(DVec3(j.pos.x, 0, j.pos.z), fi).y
+            A[0].append(fi.x); A[1].append(fi.z); A[2].append(ti)
+        }
+        // M = A Aᵀ (3×3), y = M⁻¹ b, c = Aᵀ y
+        var M = [[Double]](repeating: [0, 0, 0], count: 3)
+        for r in 0..<3 { for c in 0..<3 { var s = 0.0; for k in 0..<n { s += A[r][k] * A[c][k] }; M[r][c] = s } }
+        let det = M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0])
+            + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0])
+        guard abs(det) > 1e-9 else { return Array(repeating: 0, count: n) }
+        let b = [f.x, f.z, tau]
+        var y = [0.0, 0.0, 0.0]
+        for col in 0..<3 {                      // Cramer's rule
+            var Mc = M
+            for r in 0..<3 { Mc[r][col] = b[r] }
+            let dc = Mc[0][0] * (Mc[1][1] * Mc[2][2] - Mc[1][2] * Mc[2][1]) - Mc[0][1] * (Mc[1][0] * Mc[2][2] - Mc[1][2] * Mc[2][0])
+                + Mc[0][2] * (Mc[1][0] * Mc[2][1] - Mc[1][1] * Mc[2][0])
+            y[col] = dc / det
+        }
+        var cmd = (0..<n).map { k in A[0][k] * y[0] + A[1][k] * y[1] + A[2][k] * y[2] }
+        // a thruster cannot exceed its rating: scale the whole ring (keeps the force direction)
+        let peak = cmd.map { abs($0) }.max() ?? 0
+        if peak > thrusterForce { cmd = cmd.map { $0 * thrusterForce / peak } }
+        return cmd
     }
 
     func allocate(_ r: DVec3, _ v: TV1Vehicle, _ e: RaptorSim, dt: Double) -> DVec3 {
-        podFiring = Array(repeating: .zero, count: 8)
+        podFiring = Array(repeating: .zero, count: jets.count)
         lastForceBody = .zero; lastTorqueBody = .zero
         guard enabled, n2Mass > 0 else { return .zero }
         let com = v.comHeight
-        let armT = TV1Vehicle.rcsHeight - com          // top pods above the CoM (> 0)
-        let armB = TV1Vehicle.rcsLowHeight - com       // skirt pods below it (< 0)
+        let armT = ringHeight(true) - com              // upper ring above the CoM (> 0)
+        let armB = ringHeight(false) - com             // lower ring below it (< 0)
         let a = authority(v, e)
         // deadband + proportional-width firing (PWM averaged over the step)
         func duty(_ want: Double, _ maxT: Double) -> Double {
@@ -101,59 +166,67 @@ final class RCSActuator: ControlActuator {
             return abs(x) < deadband ? 0 : clampd(x, -1, 1)
         }
         let dp = duty(r.x, a.x), dr = duty(r.y, a.y), dy = duty(r.z, a.z)
-        // rotation: lateral force at the top pods. F along +z → torque (armT ŷ × F ẑ) = +x → pitch;
+        // rotation: lateral force at the upper ring. F along +z → torque (armT ŷ × F ẑ) = +x → pitch;
         // F along +x → torque −z·armT → yaw
         let sgn = armT >= 0 ? 1.0 : -1.0
-        var fTop = DVec3(-dy * thrusterForce * sgn, 0, dp * thrusterForce * sgn)
-        // translation: split the force between top and skirt pods so it acts through the CoM
+        let lat = ringLateral
+        var fTop = DVec3(-dy * lat * sgn, 0, dp * lat * sgn)
+        // translation: split the force between the rings so it acts through the CoM
         var fBot = DVec3.zero
         let tr = SIMD2<Double>(clampd(translate.x, -1, 1), clampd(translate.y, -1, 1))
         if simd_length(tr) > 0.05 && armT - armB > 0.5 {
             let kTop = -armB / (armT - armB), kBot = armT / (armT - armB)
-            let fMax = thrusterForce / max(kTop, kBot)
+            let fMax = lat / max(kTop, kBot)
             let fDes = DVec3(tr.x, 0, tr.y) * fMax
             fTop += fDes * kTop
             fBot += fDes * kBot
         }
-        fTop = DVec3(clampd(fTop.x, -thrusterForce, thrusterForce), 0, clampd(fTop.z, -thrusterForce, thrusterForce))
-        fBot = DVec3(clampd(fBot.x, -thrusterForce, thrusterForce), 0, clampd(fBot.z, -thrusterForce, thrusterForce))
-        let rollT = DVec3(0, dr * a.y, 0)
-        let torque = simd_cross(DVec3(0, armT, 0), fTop) + simd_cross(DVec3(0, armB, 0), fBot) + rollT
-        let used = (abs(fTop.x) + abs(fTop.z) + abs(fBot.x) + abs(fBot.z) + 2 * abs(dr) * thrusterForce) / (isp * 9.80665) * dt
-        n2Mass = max(0, n2Mass - used)
-        lastForceBody = fTop + fBot
-        lastTorqueBody = torque
-        // the pod on the side OPPOSITE the force fires, its exhaust pointing outward (away from the force)
-        func fire(_ f: DVec3, base: Int) {
-            if f.z > 1 { podFiring[base + 3] += DVec3(0, 0, -1) * f.z } else if f.z < -1 { podFiring[base + 2] += DVec3(0, 0, 1) * -f.z }
-            if f.x > 1 { podFiring[base + 1] += DVec3(-1, 0, 0) * f.x } else if f.x < -1 { podFiring[base + 0] += DVec3(1, 0, 0) * -f.x }
+        let rollT = dr * a.y
+        let top = jets.indices.filter { jets[$0].top }, bot = jets.indices.filter { !jets[$0].top }
+        let cTop = solveRing(top, force: fTop, roll: rollT * 0.5)
+        let cBot = solveRing(bot, force: fBot, roll: rollT * 0.5)
+        var F = DVec3.zero, T = DVec3.zero, used = 0.0
+        let comB = DVec3(0, com, 0)
+        for (list, cmd) in [(top, cTop), (bot, cBot)] {
+            for (k, i) in list.enumerated() where abs(cmd[k]) > 1 {
+                let j = jets[i]
+                let fi = -j.tangent * cmd[k]               // c > 0 fires t+x (exhaust +t), c < 0 fires t−x
+                F += fi
+                T += simd_cross(j.pos - comB, fi)
+                used += abs(cmd[k])
+                podFiring[i] = -fi                        // exhaust vector × thrust
+            }
         }
-        fire(fTop, base: 0)
-        fire(fBot, base: 4)
-        // roll: tangential thrusters on the ±x top pods (exhaust ±z)
-        if abs(dr) > 0 { podFiring[0] += DVec3(0, 0, dr) * thrusterForce; podFiring[1] += DVec3(0, 0, -dr) * thrusterForce }
-        return torque
+        n2Mass = max(0, n2Mass - used / (isp * 9.80665) * dt)
+        lastForceBody = F
+        lastTorqueBody = T
+        return T
     }
 }
 
-/// TV-1, a stainless-steel ground-test / hop vehicle (Ø5 m, ~14 m tall) on one Raptor-3-class engine.
+/// TV-1, a stainless-steel test / hop vehicle (Ø9 m barrel, 17.6 m to the dome crown, three tripod legs) on one
+/// Raptor-3-class engine. Geometry, dry mass, CoM and inertia come from the part assembly (TV1Assembly).
 /// 6-DOF rigid body in double precision: mass / CoM / inertia from structure, ballast and the live tank model;
 /// thrust vector from the gimbal; gravity; aero drag + cross-flow normal force with a centre of pressure above
-/// the CoM (weathervaning) and wind; RCS; ground contact at points around the skirt foot and the tank against
-/// the same collidable surface list the plume uses (spring–damper normal force, Coulomb friction, restitution);
-/// touchdown damage. Local origin = centre of the skirt foot, +Y = vehicle axis.
+/// the CoM (weathervaning) and wind; RCS; ground contact against
+/// the same collidable surface list the plume uses (spring–damper normal force, Coulomb friction, restitution) at
+/// the three foot pads (plus skirt / barrel / dome points for tip-overs); touchdown damage crushes the legs.
+/// Local origin = on the ground plane under the axis (foot-pad bottoms at y = 0), +Y = vehicle axis.
 final class TV1Vehicle {
-    static let radius = 2.5
-    static let height = 14.0
-    static let mountHeight = 4.2                 // engine mount (top of gimbal block)
-    static let rcsHeight = 12.0
-    static let rcsLowHeight = 2.4                // skirt RCS pods (translation pairs with the top pods)
-    static let footRadius = 2.72
-    static let cpHeight = 7.4                    // cross-flow centre of pressure
-    static let dryStructureMass = 52_000.0       // kg, stainless structure, avionics, N₂ bottles
-    static let ballastMass = 28_000.0            // kg, steel ballast ring at the skirt foot (test article)
-    static let engineMass = 1_600.0
+    static let radius = TV1Assembly.radius
+    static let height = TV1Assembly.top
+    static let mountHeight = TV1Assembly.mountHeight     // engine mount (top of gimbal block)
+    static let rcsHeight = TV1Assembly.rcsTopHeight
+    static let rcsLowHeight = TV1Assembly.rcsLowHeight   // lower RCS ring (translation pairs with the upper ring)
+    static let footRadius = TV1Assembly.footRadius       // foot-pad centres from the axis
+    static let cpHeight = 9.2                            // cross-flow centre of pressure (barrel + dome + legs)
     static let g0 = 9.80665
+    /// Dry mass properties from the part assembly (structure, legs, engine, RCS, lines, equipment, ballast).
+    static let dry = TV1Assembly.shared.dry
+    static let feet = TV1Assembly.shared.feet
+    /// Liquid bases: LOX sits on the inverted aft dome, CH4 on the common dome above it.
+    static let loxBase = TV1Assembly.barrelBottom + 0.5
+    static let ch4Base = TV1Assembly.barrelBottom + 4.4
 
     // state
     var position = DVec3.zero                    // world position of the local origin
@@ -190,15 +263,18 @@ final class TV1Vehicle {
 
     init(fill: Double) {
         tanks = PropellantSystem(fill: fill)
-        var pts: [DVec3] = []
-        for i in 0..<8 {
-            let a = Double(i) / 8 * 2 * .pi
-            pts.append(DVec3(cos(a) * TV1Vehicle.footRadius, 0, sin(a) * TV1Vehicle.footRadius))
+        // the three foot pads first (they carry the vehicle; the leg crush offsets them), then the skirt rim,
+        // barrel and dome shoulder points that only touch in a tip-over
+        var pts: [DVec3] = TV1Vehicle.feet
+        for i in 0..<6 {
+            let a = (Double(i) + 0.5) / 6 * 2 * .pi
+            pts.append(DVec3(cos(a) * TV1Assembly.skirtBottomRadius, TV1Assembly.skirtBottom, sin(a) * TV1Assembly.skirtBottomRadius))
         }
-        for y in [6.5, 13.2] {
+        for (y, r) in [(TV1Assembly.barrelBottom + 0.2, TV1Vehicle.radius), (TV1Assembly.barrelTop - 0.5, TV1Vehicle.radius),
+                       (TV1Assembly.barrelTop + 1.8, TV1Assembly.hull.radius(at: TV1Assembly.barrelTop + 1.8))] {
             for i in 0..<8 {
                 let a = (Double(i) + 0.5) / 8 * 2 * .pi
-                pts.append(DVec3(cos(a) * TV1Vehicle.radius, y, sin(a) * TV1Vehicle.radius))
+                pts.append(DVec3(cos(a) * r, y, sin(a) * r))
             }
         }
         pts.append(DVec3(0, TV1Vehicle.height, 0))
@@ -210,24 +286,26 @@ final class TV1Vehicle {
     struct MassProps { var mass: Double; var comY: Double; var iLat: Double; var iRoll: Double }
 
     var massProps: MassProps {
-        let r = TV1Vehicle.radius
+        let r = TV1Vehicle.radius - 0.05
         let lox = tanks.lox.liquidMass, ch4 = tanks.ch4.liquidMass
-        // LOX tank barrel 4.6…7.7 m, CH4 7.9…10.1 m (liquid settles to the bottom of each)
+        // liquid settles on the bottom of each tank (full Ø9 m barrel cross-section)
         let area = Double.pi * r * r
         let loxH = tanks.lox.liquidVolume / area, ch4H = tanks.ch4.liquidVolume / area
-        let loxC = 4.6 + loxH / 2, ch4C = 7.9 + ch4H / 2
-        let parts: [(Double, Double)] = [(TV1Vehicle.dryStructureMass, 7.2), (TV1Vehicle.ballastMass, 0.9),
-                                         (TV1Vehicle.engineMass, 2.6), (lox, loxC), (ch4, ch4C), (rcs.n2Mass, 11.5)]
+        let loxC = TV1Vehicle.loxBase + loxH / 2, ch4C = TV1Vehicle.ch4Base + ch4H / 2
+        let d = TV1Vehicle.dry
+        // dry CoM projected on the axis (plumbing puts it a few mm off; the sim keeps the CoM on the axis)
+        let dryY = d.com.y
+        let n2Y = 12.2
+        let parts: [(Double, Double)] = [(d.mass, dryY), (lox, loxC), (ch4, ch4C), (rcs.n2Mass, n2Y)]
         var m = 0.0, my = 0.0
         for (pm, py) in parts { m += pm; my += pm * py }
         let cy = my / m
-        // lateral inertia: thin shell structure + ballast ring + liquid cylinders, parallel axis to the CoM
-        var iLat = TV1Vehicle.dryStructureMass * (r * r / 2 + 14 * 14 / 12) + TV1Vehicle.dryStructureMass * pow(7.2 - cy, 2)
-        iLat += TV1Vehicle.ballastMass * (r * r / 2 + pow(0.9 - cy, 2))
-        iLat += TV1Vehicle.engineMass * pow(2.6 - cy, 2)
+        // lateral inertia: assembly tensor about the dry CoM + liquid discs, parallel axis to the vehicle CoM
+        var iLat = 0.5 * (d.inertia.xx + d.inertia.zz) + d.mass * pow(dryY - cy, 2)
         iLat += lox * (r * r / 4 + loxH * loxH / 12 + pow(loxC - cy, 2))
         iLat += ch4 * (r * r / 4 + ch4H * ch4H / 12 + pow(ch4C - cy, 2))
-        let iRoll = (TV1Vehicle.dryStructureMass + TV1Vehicle.ballastMass) * r * r + (lox + ch4) * r * r / 2
+        iLat += rcs.n2Mass * pow(n2Y - cy, 2)
+        let iRoll = d.inertia.yy + (lox + ch4) * r * r / 2
         return MassProps(mass: m, comY: cy, iLat: iLat, iRoll: iRoll)
     }
     var mass: Double { massProps.mass }
@@ -242,13 +320,10 @@ final class TV1Vehicle {
     var tiltAngle: Double { acos(clampd(up.y, -1, 1)) }
     var omegaWorld: DVec3 { simd_act(orientation, omegaBody) }
 
-    /// Height of the skirt foot above the surface below it (surface list).
+    /// Height of the lowest foot pad (or the vehicle origin) above the surface below it (surface list).
     func groundClearance(_ surfaces: ImpingementSystem) -> Double {
         var d = surfaces.sceneDistance(position)
-        for i in 0..<4 {
-            let a = Double(i) * .pi / 2 + .pi / 4
-            d = min(d, surfaces.sceneDistance(toWorld(DVec3(cos(a), 0, sin(a)) * TV1Vehicle.footRadius)))
-        }
+        for f in TV1Vehicle.feet { d = min(d, surfaces.sceneDistance(toWorld(f))) }
         return d
     }
 
@@ -317,7 +392,7 @@ final class TV1Vehicle {
         dynamicPressure = 0.5 * rho * speed * speed
         mach = ambient.speedOfSound > 1 ? speed / ambient.speedOfSound : 0
         let machFactor = 1 + 0.6 * smoothstepd(0.75, 1.15, mach) - 0.25 * smoothstepd(1.3, 2.5, mach)
-        let cdAx = (vb.y > 0 ? 0.55 : 1.05) * machFactor          // nose dome leading vs open skirt leading
+        let cdAx = (vb.y > 0 ? 0.6 : 1.1) * machFactor            // nose dome leading vs skirt + legs leading
         let fAx = -0.5 * rho * abs(vb.y) * vb.y * cdAx * aRef
         let vn = DVec3(vb.x, 0, vb.z)
         let cdN = 1.15
@@ -332,14 +407,14 @@ final class TV1Vehicle {
         F += simd_act(orientation, fAeroB)
         Tb += aeroT + dampT
 
-        // --- ground contact: stiff, (over-)critically damped, steel skirt on concrete ---
-        // Per-point spring–damper against the surface list. Stiffness gives ω ≈ 45 rad/s with the 8 foot points
-        // sharing the load (≈ 1.5 cm static sag); damping is set per point from the mass each TOUCHING point
-        // carries (m / n), ζ = 1.15, so a first contact on one or two points is as dead as a full-ring contact
-        // (build 180 used ζ = 0.32 for 8 points: e ≈ 0.35 and far less when fewer points touched → bouncy).
+        // --- ground contact: stiff, (over-)critically damped, steel foot pads on concrete ---
+        // Per-point spring–damper against the surface list. Stiffness gives ω ≈ 45 rad/s with the 3 foot pads
+        // sharing the load (≈ 0.5 cm static sag); damping is set per point from the mass each TOUCHING point
+        // carries (m / n), ζ = 1.15, so a first contact on one pad is as dead as a three-pad contact.
         // Stable at the 240 Hz step (2ζωdt ≈ 0.43). Restitution is enforced below (e ≈ 0.08).
         let wn = 45.0
-        let k = m * wn * wn / 8
+        let nFeet = TV1Vehicle.feet.count
+        let k = m * wn * wn / Double(max(nFeet, 1))
         let mu = 0.65
         let omegaW = simd_act(orientation, omegaBody)
         let dentDrop = dent
@@ -347,7 +422,7 @@ final class TV1Vehicle {
         pen.reserveCapacity(8)
         for (i, pb) in contactPoints.enumerated() {
             var pLocal = pb
-            if i < 8 { pLocal.y += dentDrop * 0.6 }            // crumpled skirt foot sits higher on the body
+            if i < nFeet { pLocal.y += dentDrop * 0.6 }        // crushed leg: its pad sits higher on the body
             let pw = toWorld(pLocal)
             let d = surfaces.sceneDistance(pw)
             if d < 0 { pen.append((pw, d)) }
@@ -404,7 +479,7 @@ final class TV1Vehicle {
         orientation = simd_normalize(orientation + (orientation * wq) * (0.5 * dt))
         position = comNew - simd_act(orientation, com)
 
-        // restitution of a steel skirt on concrete (e ≈ 0.08): while the ground is carrying the vehicle (engine
+        // restitution of steel foot pads on concrete (e ≈ 0.08): while the ground is carrying the vehicle (engine
         // not lifting it), the upward velocity it can leave with is capped at e × the impact speed of this
         // contact episode; spin from a one-sided hit is bled the same way. Hard hits crush the skirt instead
         // (registerImpact) rather than bouncing.
@@ -428,7 +503,8 @@ final class TV1Vehicle {
         peakImpactSpeed = max(peakImpactSpeed, v)
         impactEvents += 1
         if touchdownSpeed == nil { touchdownSpeed = v }
-        // crumple the skirt foot: energy above the ~2.5 m/s design limit goes into plastic deformation
+        // crush the legs (crush cores / buckled lower struts): energy above the ~2.5 m/s design limit goes into
+        // plastic deformation
         if v > 2.5 {
             let e = 0.5 * mass * (v * v - 2.5 * 2.5)
             dent = min(dent + e / 1.2e7, 1.6)
