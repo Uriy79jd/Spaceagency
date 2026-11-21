@@ -60,6 +60,7 @@ struct InertiaTensor {
 enum PartKind: String {
     case tankBarrel, dome, aftSkirt, landingLeg, rcsThruster, rcsPod, engineMount, engine, domeFitting
     case hatch, raceway, equipment, ballast, line
+    case interstage, thrustStructure, fairingHalf, payloadAdapter, payload
 }
 
 /// A part definition. `mesh` + `params` drive the procedural mesh builder (renderer side); everything else is
@@ -473,6 +474,66 @@ enum PartLibrary {
     static func ballastRing(mass: Double, radius: Double, height: Double = 0.5) -> PartTemplate {
         PartTemplate(id: "ballast", name: "Ballast Ring", kind: .ballast, mesh: "ballast", params: ["radius": radius, "height": height],
                      massKg: mass, inertia: InertiaTensor.diagonal(DVec3(mass * radius * radius / 2, mass * radius * radius, mass * radius * radius / 2)))
+    }
+
+    // MARK: multi-stage launch vehicle parts (TSR). Same conventions: part frame origin at the bottom centre, +Y up.
+
+    /// Vacuum Raptor (big bell). Part frame: origin at the gimbal-block top, nozzle down to y = −height.
+    static func raptorVacEngine(_ def: PartDefinition, mass: Double = 2_100) -> PartTemplate {
+        let h = def.heightM
+        let I = InertiaTensor.diagonal(DVec3(mass * (h * h / 12 + 0.4), mass * 0.8, mass * (h * h / 12 + 0.4)))
+        return PartTemplate(id: def.id, name: def.name, kind: .engine, mesh: def.mesh, massKg: mass,
+                            com: DVec3(0, -h * 0.42, 0), inertia: I,
+                            nodes: [AttachNode(id: "mount", position: .zero, direction: DVec3(0, 1, 0), up: DVec3(0, 0, 1))],
+                            thrustAxis: DVec3(0, -1, 0), maxThrustN: def.thrustSeaLevelN, thrustOrigin: DVec3(0, -h, 0))
+    }
+
+    /// Engine thrust structure (octaweb / thrust puck), modelled as a disc of `radius`, `height`.
+    static func thrustStructure(mass m: Double, radius r: Double, height h: Double) -> PartTemplate {
+        let I = InertiaTensor.diagonal(DVec3(m * (r * r / 4 + h * h / 12), m * r * r / 2, m * (r * r / 4 + h * h / 12)))
+        return PartTemplate(id: "thrustStructure", name: "Thrust Structure", kind: .thrustStructure, mesh: "", massKg: m,
+                            com: DVec3(0, h / 2, 0), inertia: I)
+    }
+
+    /// Stainless interstage shell (stays with the booster, covers the upper-stage nozzle).
+    static func interstage(radius r: Double, height h: Double, wall: Double = 0.005) -> PartTemplate {
+        let m = 2 * Double.pi * r * h * wall * steelDensity * 1.25
+        let I = InertiaTensor.diagonal(DVec3(m * (r * r / 2 + h * h / 12), m * r * r, m * (r * r / 2 + h * h / 12)))
+        return PartTemplate(id: "interstage", name: "Stainless Interstage", kind: .interstage, mesh: "interstage",
+                            params: ["radius": r, "height": h], massKg: m, com: DVec3(0, h / 2, 0), inertia: I,
+                            nodes: [AttachNode(id: "bottom", position: .zero, direction: DVec3(0, -1, 0), up: DVec3(0, 0, 1)),
+                                    AttachNode(id: "top", position: DVec3(0, h, 0), direction: DVec3(0, 1, 0), up: DVec3(0, 0, 1))])
+    }
+
+    /// Conical payload adapter on top of the upper stage.
+    static func payloadAdapter(mass m: Double, radius r: Double, height h: Double) -> PartTemplate {
+        let I = InertiaTensor.diagonal(DVec3(m * (r * r / 2 + h * h / 12), m * r * r, m * (r * r / 2 + h * h / 12)))
+        return PartTemplate(id: "payloadAdapter", name: "Payload Adapter", kind: .payloadAdapter, mesh: "payloadAdapter",
+                            massKg: m, com: DVec3(0, h / 2, 0), inertia: I)
+    }
+
+    /// The banana: real-banana size, satellite mass. Part frame: origin at its lower end, standing on +Y.
+    static func bananaPayload(mass m: Double, length l: Double) -> PartTemplate {
+        let rr = 0.018
+        let I = InertiaTensor.diagonal(DVec3(m * (l * l / 12 + rr * rr / 4), m * rr * rr / 2, m * (l * l / 12 + rr * rr / 4)))
+        return PartTemplate(id: "banana", name: "Banana Payload", kind: .payload, mesh: "banana", massKg: m,
+                            com: DVec3(0, l / 2, 0), inertia: I)
+    }
+
+    /// One stainless clamshell fairing half (the +X half; mount the other rotated π about +Y). Part frame: origin at
+    /// the fairing base centre on the vehicle axis. Straight barrel `cylinder` m, then an ogive `nose` m.
+    /// Node "hinge" = the outer base edge it swings open about.
+    static func fairingHalf(radius r: Double, cylinder lc: Double, nose ln: Double, wall: Double = 0.0025) -> PartTemplate {
+        let aCyl = Double.pi * r * lc
+        let aNose = Double.pi * r * sqrt(r * r + ln * ln) / 2 * 1.1
+        let m = (aCyl + aNose) * wall * steelDensity * 1.25
+        let cy = (aCyl * lc / 2 + aNose * (lc + ln / 3)) / (aCyl + aNose)
+        let cx = 2 * r / Double.pi * 0.9
+        let lt = lc + ln
+        let I = InertiaTensor.diagonal(DVec3(m * (r * r * 0.5 + lt * lt / 12), m * r * r * 0.67, m * (r * r * 0.5 + lt * lt / 12)))
+        return PartTemplate(id: "fairingHalf", name: "Stainless Fairing Half", kind: .fairingHalf, mesh: "fairingHalf",
+                            params: ["radius": r, "cylinder": lc, "nose": ln], massKg: m, com: DVec3(cx, cy, 0), inertia: I,
+                            nodes: [AttachNode(id: "hinge", position: DVec3(r, 0, 0), direction: DVec3(1, 0, 0), up: DVec3(0, 1, 0))])
     }
 
     /// Every template the library offers (editor palette later). Parametric ones are listed at TV-1 defaults.
