@@ -379,8 +379,12 @@ enum PartLibrary {
         let mBrace = braceLen * 95
         let mPad = 420.0, mFairing = 0.5 * footOut * footDown * 0.45 * 0.003 * steelDensity, mHinge = 260.0
         let m = mStrut + mBrace + mPad + mFairing + mHinge
-        let com = (DVec3(0, -footDown / 2, footOut / 2) * (mStrut + mFairing) + (pB + DVec3(0, -braceDown, -braceIn)) * 0.5 * mBrace
-                   + DVec3(0, -footDown, footOut) * mPad) / m
+        // split into typed terms: the one-line sum timed out the type checker
+        let cStrut: DVec3 = DVec3(0, -footDown / 2, footOut / 2) * (mStrut + mFairing)
+        let braceEnd: DVec3 = pB + DVec3(0, -braceDown, -braceIn)
+        let cBrace: DVec3 = braceEnd * (0.5 * mBrace)
+        let cPad: DVec3 = DVec3(0, -footDown, footOut) * mPad
+        let com: DVec3 = (cStrut + cBrace + cPad) / m
         // slender rod along the strut + pad, about the leg CoM (approximate)
         let ilen = (mStrut + mBrace) * strutLen * strutLen / 12
         let I = InertiaTensor.diagonal(DVec3(ilen, ilen * 0.15, ilen))
