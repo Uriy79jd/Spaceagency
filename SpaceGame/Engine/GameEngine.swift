@@ -57,6 +57,12 @@ struct FrameState {
     // TSR launch vehicle: (F9Model component index, camera-relative model matrix) for every visible component
     var f9Draws: [(Int, float4x4)] = []
     var shadowExtent: Float? = nil
+    // round Earth (TSR scene): world centre of the R⊕ sphere, camera altitude above it, flat-site fade, orbit line
+    var shadowCenterWorld: DVec3? = nil           // double-precision shadow centre (used far from the origin)
+    var earthCentre: DVec3? = nil
+    var cameraAltitude: Double = 0
+    var siteFade: Float = 1
+    var orbitLine: [Vec4] = []                    // camera-relative points, w = 0…1 along the revolution
 }
 
 /// Game/editor core: owns the world, fixed-timestep simulation, camera, input and selection.
@@ -199,6 +205,22 @@ final class GameEngine {
         ui.tsrSelected = nil
         camera.maxDistance = 120
         camera.near = 0.05
+        camera.planet = nil
+        camera.frame = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)
+    }
+
+    /// World (renderer) centre of the round Earth: straight below the TSR pad by R⊕. F9Flight's pad frame is the
+    /// Earth-fixed tangent frame with its origin on the pad deck at radius R⊕, and the renderer places the pad frame at
+    /// F9PadSite.center, so this sphere is exactly the sim's planet (and does not rotate in render space).
+    static var earthCentreWorld: DVec3 { F9PadSite.center + DVec3(0, -F9Frames.earthRadius, 0) }
+
+    /// Shortest-arc rotation taking +Y to the unit vector `up` (the camera's local-vertical frame).
+    static func upFrame(_ up: DVec3) -> simd_quatd {
+        let y = DVec3(0, 1, 0)
+        let c = simd_dot(y, up)
+        if c < -0.999999 { return simd_quatd(ix: 1, iy: 0, iz: 0, r: 0) }
+        let ax = simd_cross(y, up)
+        return simd_normalize(simd_quatd(ix: ax.x, iy: ax.y, iz: ax.z, r: 1 + c))
     }
 
     /// Fresh vehicle on the pad (full tanks, every part enabled), autopilot armed.
@@ -310,6 +332,23 @@ final class GameEngine {
         if let a = segModel("fairing.plusX", meshOrigin: cfg.s2Top) { out.append((iFA, a * m.fairingA.restTransform)) }
         if let bb = segModel("fairing.minusX", meshOrigin: cfg.s2Top) { out.append((iFB, bb * m.fairingB.restTransform)) }
         if let p = segModel("payload", meshOrigin: cfg.s2Top + cfg.adapterHeight) { out.append((iBan, p * m.banana.restTransform)) }
+        return out
+    }
+
+    /// Camera-relative points of the active vehicle's osculating orbit (after liftoff, once it is clear of the pad).
+    private func tsrOrbitLine(_ f: F9Flight, cam: DVec3) -> [Vec4] {
+        guard f.tPlus != nil else { return [] }
+        let b = f.activeBody
+        guard b.altitude > 2_000 else { return [] }
+        let pts = F9Frames.orbitPoints(b.comWorld, b.velocity, count: 256)
+        if pts.isEmpty { return [] }
+        var out: [Vec4] = []
+        out.reserveCapacity(pts.count)
+        let n = Double(max(pts.count - 1, 1))
+        for (i, p) in pts.enumerated() {
+            let w = tsrWorld(F9Frames.padPosition(p, time: f.time))
+            out.append(Vec4((w - cam).float, Float(Double(i) / n)))
+        }
         return out
     }
 
@@ -429,7 +468,9 @@ final class GameEngine {
     func frameCamera() {
         camera.stopFollowing()
         if tsrMode, let f = tsr {
-            camera.maxDistance = 6000
+            // zoom out to ~20,000 km to see the whole orbit around the round Earth
+            camera.maxDistance = 2.0e7
+            camera.planet = (GameEngine.earthCentreWorld, F9Frames.earthRadius)
             camera.yaw = 0.62; camera.pitch = 0.12; camera.distance = 170
             camera.screenOffset = SIMD2(0, 0)
             camera.follow(tsrWorld(f.activeCoMPad))
@@ -901,11 +942,19 @@ final class GameEngine {
         }
         if tsrMode, let fl = tsr {
             f.f9Draws = tsrComponentDraws(fl, cam: cam)
+            let ec = GameEngine.earthCentreWorld
+            f.earthCentre = ec
+            let camAlt = simd_length(cam - ec) - F9Frames.earthRadius
+            f.cameraAltitude = camAlt
+            // the flat Texas site (30 km ground plane, pads, stand) fades out onto the sphere between 6 and 22 km
+            f.siteFade = Float(1 - smoothstepd(6_000, 22_000, camAlt))
+            f.orbitLine = tsrOrbitLine(fl, cam: cam)
             let ab = fl.activeBody
             f.altitude = ab.altitude
             f.vacuum = ab.altitude > 120_000
             let com = tsrWorld(fl.activeCoMPad)
             f.shadowCenter = com.float
+            f.shadowCenterWorld = com
             f.shadowExtent = 70
             f.vehicleKey = SIMD4<Float>(Float((com.x * 20).rounded()), Float((com.y * 20).rounded()), Float((com.z * 20).rounded()),
                                         Float((fl.time * 10).rounded()))
@@ -983,7 +1032,14 @@ final class GameEngine {
         if tsrMode, let fl = tsr {
             camera.override = nil
             camera.overrideFov = nil
-            camera.follow(tsrWorld(fl.activeCoMPad))
+            let target = tsrWorld(fl.activeCoMPad)
+            // orbit frame follows the local vertical under the vehicle, so pitch / yaw stay level with the horizon
+            let ec = GameEngine.earthCentreWorld
+            camera.planet = (ec, F9Frames.earthRadius)
+            let rel = target - ec
+            let rl = simd_length(rel)
+            if rl > 1 { camera.frame = GameEngine.upFrame(rel / rl) }
+            camera.follow(target)
             camera.near = 0.5
             return
         }

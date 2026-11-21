@@ -21,6 +21,9 @@ struct FrameUniforms {
     var pad2 = Vec4.zero
     var misc = Vec4.zero
     var scene = Vec4.zero
+    var earth = Vec4.zero        // xyz Earth centre camera-relative, w radius (0 = none)
+    var earthUp = Vec4.zero      // xyz local vertical at the camera, w camera altitude (m)
+    var earthMisc = Vec4.zero    // x site fade, y star visibility
 }
 
 struct DrawUniforms {

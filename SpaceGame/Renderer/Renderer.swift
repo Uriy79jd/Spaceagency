@@ -45,8 +45,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var lumPipeline: MTLComputePipelineState!
     private var bloomDownPipeline: MTLComputePipelineState!
     private var bloomUpPipeline: MTLComputePipelineState!
-    private var depthWrite: MTLDepthStencilState!
+    private var depthWrite: MTLDepthStencilState!        // main pass, reversed-Z (greater)
+    private var depthShadow: MTLDepthStencilState!       // shadow map, conventional orthographic depth (less)
     private var depthSky: MTLDepthStencilState!
+    private var depthLine: MTLDepthStencilState!         // orbit line: tested, not written
+    private var orbitLinePipelines: [Int: MTLRenderPipelineState] = [:]
+    private var orbitLineBuffers: [MTLBuffer] = []
     private var depthNone: MTLDepthStencilState!
     private let vertexDescriptor: MTLVertexDescriptor
 
@@ -269,6 +273,19 @@ final class Renderer: NSObject, MTKViewDelegate {
         return p
     }
 
+    private func orbitLinePipeline(samples: Int) -> MTLRenderPipelineState? {
+        if let p = orbitLinePipelines[samples] { return p }
+        let p = makeRender("orbitLineVertex", "orbitLineFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+            let c = d.colorAttachments[0]!
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        }
+        orbitLinePipelines[samples] = p
+        return p
+    }
+
     private func skyPipeline(samples: Int) -> MTLRenderPipelineState? {
         if let p = skyPipelines[samples] { return p }
         let p = makeRender("skyVertex", "skyFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
@@ -343,14 +360,23 @@ final class Renderer: NSObject, MTKViewDelegate {
         bloomDownPipeline = makeCompute("bloomDownsample")
         bloomUpPipeline = makeCompute("bloomUpsample")
 
+        // main pass: reversed-Z with an infinite far plane (Camera.projection): nearer = larger depth, clear 0
         let dw = MTLDepthStencilDescriptor()
-        dw.depthCompareFunction = .less
+        dw.depthCompareFunction = .greater
         dw.isDepthWriteEnabled = true
         depthWrite = device.makeDepthStencilState(descriptor: dw)
+        let dsh = MTLDepthStencilDescriptor()
+        dsh.depthCompareFunction = .less
+        dsh.isDepthWriteEnabled = true
+        depthShadow = device.makeDepthStencilState(descriptor: dsh)
         let ds = MTLDepthStencilDescriptor()
-        ds.depthCompareFunction = .lessEqual
+        ds.depthCompareFunction = .greaterEqual
         ds.isDepthWriteEnabled = false
         depthSky = device.makeDepthStencilState(descriptor: ds)
+        let dl = MTLDepthStencilDescriptor()
+        dl.depthCompareFunction = .greaterEqual
+        dl.isDepthWriteEnabled = false
+        depthLine = device.makeDepthStencilState(descriptor: dl)
         let dn = MTLDepthStencilDescriptor()
         dn.depthCompareFunction = .always
         dn.isDepthWriteEnabled = false
@@ -569,6 +595,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         let lv = float4x4.lookAt(eye: center + lightDir * 80, center: center, up: Vec3(0, 1, 0))
         let lp = float4x4.orthographic(left: -ext, right: ext, bottom: -ext, top: ext, near: 1, far: 180)
         fu.lightViewProj = lp * lv * float4x4(translation: fs.cameraWorld.float)
+        if let cw = fs.shadowCenterWorld, simd_length(fs.cameraWorld) > 50_000 {
+            // far from the world origin (TSR climbing / in orbit): absolute float coordinates lose metres of
+            // precision, so build the light matrix camera-relative instead (double subtraction, then float)
+            let cRel = (cw - fs.cameraWorld).float
+            let lvRel = float4x4.lookAt(eye: cRel + lightDir * 80, center: cRel, up: Vec3(0, 1, 0))
+            fu.lightViewProj = lp * lvRel
+        }
         let pl = fs.plume
         let bright = Float(pl.brightness)
         let rich = Float(engine.sim?.richness ?? 0)
@@ -580,6 +613,20 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.plumeLight1 = Vec4(fs.impingement + Vec3(0, 0.8, 0), 260 * bright * Float(pl.groundFactor))
         fu.plumeLight1Color = Vec4(1.0, 0.60, 0.62, 1)
         fu.sky = Vec4(altKm, fs.vacuum ? 1 : 0, Float(fs.time.truncatingRemainder(dividingBy: 1000)), 1.0)
+        fu.earthMisc = Vec4(1, 0, 0, 0)
+        if let ec = fs.earthCentre {
+            // round Earth: centre camera-relative (double → float), local vertical and altitude of the CAMERA
+            let rel = ec - fs.cameraWorld
+            let rl = simd_length(rel)
+            let up: DVec3 = rl > 1 ? -rel / rl : DVec3(0, 1, 0)
+            fu.earth = Vec4(rel.float, Float(F9Frames.earthRadius))
+            fu.earthUp = Vec4(up.float, Float(max(fs.cameraAltitude, 0)))
+            let stars = Float(smoothstepd(60_000, 90_000, fs.cameraAltitude))
+            // z: the flat site's ground plane (y = 0) means nothing for a vehicle high up / far downrange on the sphere
+            let freeFlight: Float = fs.altitude > 5_000 ? 1 : 0
+            fu.earthMisc = Vec4(fs.siteFade, stars, freeFlight, 0)
+            fu.sky.x = Float(fs.cameraAltitude / 1000)          // sky colour from where the camera is
+        }
         fu.screen = Vec4(Float(hdr.width), Float(hdr.height), 1 / Float(hdr.width), 1 / Float(hdr.height))
         let reVis = Float(RaptorMesh.exitRadius)
         let reScale = reVis / max(fs.exitRadius, 0.01)
@@ -623,7 +670,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         sp.depthAttachment.clearDepth = 1
         if shadowNeeded, let enc = cb.makeRenderCommandEncoder(descriptor: sp), let pso = shadowPipeline {
             enc.setRenderPipelineState(pso)
-            enc.setDepthStencilState(depthWrite)
+            enc.setDepthStencilState(depthShadow)
             enc.setFrontFacing(.counterClockwise)
             enc.setCullMode(.none)
             enc.setDepthBias(0.002, slopeScale: 2.0, clamp: 0.01)
@@ -652,7 +699,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         mp.colorAttachments[0].loadAction = .clear
         mp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         mp.depthAttachment.loadAction = .clear
-        mp.depthAttachment.clearDepth = 1
+        mp.depthAttachment.clearDepth = 0              // reversed-Z: 0 = infinitely far
         if let enc = cb.makeRenderCommandEncoder(descriptor: mp), let pso = pbrPipeline(samples: msaa) {
             enc.setRenderPipelineState(pso)
             enc.setDepthStencilState(depthWrite)
@@ -665,7 +712,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setFragmentTexture(materialDetailTex, index: 2)
             drawScene(enc, fs: fs, shadowPass: false)
             // instanced grass around the camera (skipped high above the ground)
-            if outdoor && fs.cameraWorld.y < 150, let gp = grassPipeline(samples: msaa) {
+            let camHeight: Double = fs.earthCentre != nil ? fs.cameraAltitude : fs.cameraWorld.y
+            if outdoor && camHeight < 150 && fs.siteFade > 0.99, let gp = grassPipeline(samples: msaa) {
                 let n = q.grassCells
                 let cell = q.grassCell
                 let half = Float(n) * cell * 0.5
@@ -690,7 +738,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setCullMode(.back)
             }
             // South-Texas scrub trees: near instanced meshes + far impostors around the camera (skipped high up)
-            if outdoor && fs.cameraWorld.y < 2500, let tm = treeMesh, let tp = treePipeline(samples: msaa),
+            if outdoor && camHeight < 2500 && fs.siteFade > 0.99, let tm = treeMesh, let tp = treePipeline(samples: msaa),
                let ip = treeImpostorPipeline(samples: msaa) {
                 let cell: Float = 16
                 let camXZ = SIMD2<Float>(Float(fs.cameraWorld.x), Float(fs.cameraWorld.z))
@@ -716,6 +764,27 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: q.treeFar * q.treeFar)
                 enc.setCullMode(.back)
             }
+            // orbit line (TSR): the active vehicle's Kepler orbit around the round Earth, additive, depth-tested
+            if !fs.orbitLine.isEmpty, let lp = orbitLinePipeline(samples: msaa) {
+                let n = min(fs.orbitLine.count, 512)
+                let len = MemoryLayout<Vec4>.stride * 512
+                if orbitLineBuffers.isEmpty {
+                    for _ in 0..<3 { if let b = device.makeBuffer(length: len, options: .storageModeShared) { orbitLineBuffers.append(b) } }
+                }
+                if !orbitLineBuffers.isEmpty {
+                    let ob = orbitLineBuffers[frameIndex % orbitLineBuffers.count]
+                    fs.orbitLine.withUnsafeBytes { raw in
+                        if let base = raw.baseAddress { ob.contents().copyMemory(from: base, byteCount: n * MemoryLayout<Vec4>.stride) }
+                    }
+                    enc.setRenderPipelineState(lp)
+                    enc.setDepthStencilState(depthLine)
+                    enc.setCullMode(.none)
+                    enc.setVertexBuffer(ob, offset: 0, index: 0)
+                    enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                    enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                    enc.drawPrimitives(type: .lineStrip, vertexStart: 0, vertexCount: n)
+                }
+            }
             if let sky = skyPipeline(samples: msaa) {
                 enc.setRenderPipelineState(sky)
                 enc.setDepthStencilState(depthSky)
@@ -740,10 +809,12 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         // ---------- volumetric clouds at real altitudes (half res, jittered march + reprojected temporal resolve) ----------
         var cloudOut: MTLTexture? = nil
-        if outdoor && cloudTex.count == 1 && cloudHist.count == 2, let pso = cloudPipeline, let tpso = temporalPipeline {
+        let cloudsVisible = fs.earthCentre == nil || fs.cameraAltitude < 25_000
+        if outdoor && cloudsVisible && cloudTex.count == 1 && cloudHist.count == 2, let pso = cloudPipeline, let tpso = temporalPipeline {
             let raw = cloudTex[0]
             let tm = Float(fs.time.truncatingRemainder(dividingBy: 100_000))
-            var cp = CloudParams(p: Vec4(0.42, tm, Float(q.cloudSteps), Float(q.cloudLightSteps)),
+            let cloudCover: Float = fs.earthCentre != nil ? 0.42 * Float(1 - smoothstepd(12_000, 25_000, fs.cameraAltitude)) : 0.42
+            var cp = CloudParams(p: Vec4(cloudCover, tm, Float(q.cloudSteps), Float(q.cloudLightSteps)),
                                  q: Vec4(0, tm * 9, tm * 3, 0))
             let rp = MTLRenderPassDescriptor()
             rp.colorAttachments[0].texture = raw
@@ -1021,7 +1092,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     private func drawMesh(_ enc: MTLRenderCommandEncoder, _ m: GPUMesh, model: float4x4, highlight: Float = 0, ghost: Bool = false,
                           wallTemp: Float = 293, materialOverride: Material? = nil, combustion: Float = 0,
-                          extraZW: SIMD2<Float> = .zero) {
+                          extraZW: SIMD2<Float> = .zero, site: Bool = false) {
         let mat = materialOverride ?? m.material
         var du = DrawUniforms()
         du.model = model
@@ -1029,7 +1100,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         du.baseColor = Vec4(mat.baseColor, 1)
         du.params = Vec4(mat.metallic, mat.roughness, mat.kind.rawValue, highlight)
         du.emissive = Vec4(mat.emissive, wallTemp)
-        du.extra = Vec4(ghost ? 1 : 0, combustion, extraZW.x, extraZW.y)
+        // extra.x: 1 = ghost, −1 = flat-site mesh (dithered out with altitude on the round Earth, PBR.metal)
+        du.extra = Vec4(ghost ? 1 : (site ? -1 : 0), combustion, extraZW.x, extraZW.y)
         enc.setVertexBuffer(m.vertexBuffer, offset: 0, index: 0)
         enc.setVertexBytes(&du, length: MemoryLayout<DrawUniforms>.stride, index: 2)
         enc.setFragmentBytes(&du, length: MemoryLayout<DrawUniforms>.stride, index: 2)
@@ -1038,12 +1110,16 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     private func drawScene(_ enc: MTLRenderCommandEncoder, fs: FrameState, shadowPass: Bool) {
         let rel = float4x4(translation: -fs.cameraWorld.float)
-        for m in (fs.outdoor ? siteMeshes : hangarMeshes) where (!shadowPass || m.castsShadow) {
-            drawMesh(enc, m, model: rel)
+        // the flat site is skipped once it has faded out onto the round Earth (TSR far up / far downrange)
+        let siteOn = fs.siteFade > 0.001 && (!shadowPass || fs.siteFade > 0.5)
+        if siteOn || !fs.outdoor {
+            for m in (fs.outdoor ? siteMeshes : hangarMeshes) where (!shadowPass || m.castsShadow) {
+                drawMesh(enc, m, model: rel, site: fs.outdoor)
+            }
         }
-        if fs.outdoor {
+        if fs.outdoor && siteOn {
             let padModel = float4x4(translation: (F9PadSite.center - fs.cameraWorld).float)
-            for m in f9PadMeshes where (!shadowPass || m.castsShadow) { drawMesh(enc, m, model: padModel) }
+            for m in f9PadMeshes where (!shadowPass || m.castsShadow) { drawMesh(enc, m, model: padModel, site: true) }
         }
         for (idx, model) in fs.f9Draws where idx < f9ComponentMeshes.count {
             let (ms, twoSided) = f9ComponentMeshes[idx]
@@ -1131,7 +1207,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             let b = fs.plumeExit + fs.plumeAxis * reach
             var lo = simd_min(a, b) - Vec3(repeating: rmax)
             let hi = simd_max(a, b) + Vec3(repeating: rmax)
-            lo.y = max(lo.y, -camY - 4.0)          // down into the TV-1 flame trench
+            if !(fs.earthCentre != nil && fs.altitude > 5_000) {
+                lo.y = max(lo.y, -camY - 4.0)      // down into the TV-1 flame trench (flat site only)
+            }
             u.boundsMin = Vec4(lo, rmax)                       // w: bounding-cylinder radius around the axis
             u.boundsMax = Vec4(hi, 0)
         } else {

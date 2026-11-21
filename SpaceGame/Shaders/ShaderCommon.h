@@ -23,7 +23,11 @@ struct FrameUniforms {
     float4 pad2;             // x stagnation radius, y wall-jet radius, z ground factor, w shock ring age
     float4 misc;             // x shadow texel, y env mip count, z exposure, w quality level
     float4 scene;            // x outdoor (1) / hangar (0), y per-frame jitter offset (golden-ratio sequence), z,w unused
+    float4 earth;            // xyz Earth centre, camera-relative (m), w radius (0 = no planet: flat-site sky)
+    float4 earthUp;          // xyz local vertical at the camera, w camera altitude above the sphere (m)
+    float4 earthMisc;        // x site fade (1 = flat site fully drawn, 0 = hidden), y star visibility, z 1 = vehicle far from the flat site (no ground clip), w unused
 };
+// Depth buffer convention: REVERSED-Z with an infinite far plane (1 = near, 0 = infinitely far / nothing drawn).
 
 struct DrawUniforms {
     float4x4 model;
@@ -175,6 +179,110 @@ inline float3 skyRadiance(float3 d, float altKm, float vacuum, float time) {
         c += float3(star) * smoothstep(0.4, 0.9, thin) * 1.5;
     }
     return c;
+}
+
+// ---------- basic round Earth (analytic sphere drawn by the sky pass) ----------
+// R = 6,371,000 m, centred straight below the TSR pad (pad frame = Earth-fixed local tangent frame of F9Flight, so the
+// planet does not rotate in render space). Everything is camera-relative; the ray–sphere test uses the camera's
+// altitude h and local vertical (computed in double precision on the CPU) so it stays stable from 1 m to 20,000 km.
+// The flat site meshes are opaque and win over the sphere near the pads; they fade out with altitude.
+
+/// Distance along the unit ray d to the Earth surface, or -1 when the ray misses it.
+inline float earthHit(float3 d, constant FrameUniforms& f) {
+    float R = f.earth.w;
+    if (R <= 0.0) return -1.0;
+    float h = max(f.earthUp.w, 0.0);
+    float Rh = R + h;
+    float mu = dot(d, f.earthUp.xyz);
+    float b = Rh * mu;                       // dot(camera - centre, d)
+    float cc = h * (2.0 * R + h);            // |camera - centre|^2 - R^2, exact
+    float disc = b * b - cc;
+    if (b >= 0.0 || disc <= 0.0) return -1.0;
+    return cc / (-b + sqrt(disc));           // near root, cancellation-free
+}
+
+/// Rough procedural continents: ~70 % ocean, land around the pad (South-Texas coast, Gulf to the east).
+inline float earthLand(float3 n) {
+    float c = fbm3(n * 2.6 + float3(11.3, 4.7, 2.9), 5);
+    float detail = fbm3(n * 11.0 + 3.1, 3);
+    float v = c + 0.18 * (detail - 0.5);
+    // keep the launch site on a coastline: land to the west of the pad (−X), Gulf water to the east (+X)
+    float3 padN = float3(0.0, 1.0, 0.0);
+    float near = exp(-pow(acos(clamp(dot(n, padN), -1.0, 1.0)) / 0.10, 2.0));
+    float wob = fbm3(n * 60.0 + 7.7, 4) - 0.5;                   // ragged coastline, ~10–60 km wiggles
+    v += near * clamp((-n.x + 0.03 * wob) * 14.0, -0.35, 0.35);
+    return smoothstep(0.555, 0.575, v);
+}
+
+/// Sky / planet radiance seen along the unit ray d (camera-relative world directions).
+inline float3 earthSkyRadiance(float3 d, constant FrameUniforms& f) {
+    float3 sunDir = normalize(float3(0.45, 0.62, 0.65));        // matches the key light in Renderer.swift
+    float3 up = f.earthUp.xyz;
+    float h = max(f.earthUp.w, 0.0);
+    float R = f.earth.w;
+    float altKm = h * 0.001;
+    float thin = clamp(altKm / 60.0, 0.0, 1.0);
+    float mu = dot(d, up);
+    float Rh = R + h;
+    float muH = -sqrt(max(h * (2.0 * R + h), 0.0)) / Rh;       // cosine of the geometric horizon (dips with altitude)
+    float3 sunC = float3(1.0, 0.94, 0.86) * 4.6;
+    float3 atmBlue = float3(0.30, 0.52, 1.0);
+
+    // ---- sky behind / around the planet: altitude-dependent gradient relative to the true horizon ----
+    float3 zenith = mix(float3(0.34, 0.45, 0.62), float3(0.002, 0.003, 0.010), pow(thin, 0.6));
+    float3 horizon = mix(float3(0.70, 0.74, 0.78), float3(0.05, 0.10, 0.25), pow(thin, 0.8));
+    horizon = mix(horizon, float3(0.0), smoothstep(0.7, 1.0, thin) * 0.85);
+    float above = clamp((mu - muH) / max(1.0 - muH, 1e-3), 0.0, 1.0);
+    float3 sky = mix(zenith, horizon, pow(1.0 - above, 4.0)) * 2.2;
+    sky *= exp(-max(altKm - 60.0, 0.0) / 25.0);                   // above the air: black space (the limb is added below)
+    float sd = max(dot(d, sunDir), 0.0);
+    sky += float3(1.0, 0.93, 0.85) * pow(sd, 8.0) * 0.6 * (1.0 - thin * 0.8);
+    sky += float3(1.0, 0.97, 0.92) * smoothstep(0.9995, 0.99975, sd) * 400.0;
+    // stars once the sky is black (above ~80 km)
+    if (f.earthMisc.y > 0.01) {
+        float3 sp = d * 420.0;
+        float3 cell = floor(sp);
+        float s = hash31(cell);
+        float3 off = fract(sp) - 0.5;
+        float star = step(0.9965, s) * smoothstep(0.25, 0.0, length(off)) * (0.6 + 2.0 * hash31(cell + 3.1));
+        sky += float3(star) * f.earthMisc.y * 1.5;
+    }
+
+    float t = earthHit(d, f);
+    if (t < 0.0) {
+        // ---- limb: thin glowing atmosphere shell, brightest where the ray grazes the surface, lit side only ----
+        float dmin = Rh * sqrt(max(1.0 - mu * mu, 0.0));
+        float hm = (mu < 0.0) ? dmin - R : h;                     // closest approach height above the surface
+        float3 cp = up * Rh + d * max(-Rh * mu, 0.0);              // closest point, relative to the centre
+        float lit = smoothstep(-0.25, 0.35, dot(normalize(cp), sunDir));
+        float shell = exp(-max(hm, 0.0) / 9000.0);
+        float limb = shell * lit * smoothstep(5.0, 40.0, altKm);   // only reads as a rim from high up
+        return sky * (1.0 - 0.6 * limb) + atmBlue * limb * 3.2 + float3(0.55, 0.75, 1.0) * pow(shell, 6.0) * lit * 2.0 * thin;
+    }
+
+    // ---- planet surface ----
+    float3 n = normalize(up * Rh + d * t);
+    float land = earthLand(n);
+    // polar caps around the rotation axis (pad latitude 26.0° N: axis = (0, sin φ, −cos φ) in the pad frame)
+    float3 axisN = float3(0.0, 0.4384, -0.8988);
+    float lat = abs(dot(n, axisN));
+    float ice = smoothstep(0.945, 0.965, lat + 0.02 * (fbm3(n * 9.0, 2) - 0.5));
+    float tex = fbm3(n * 40.0 + 1.7, 3);
+    float3 ocean = mix(float3(0.010, 0.035, 0.095), float3(0.020, 0.070, 0.150), tex);
+    float3 dry = mix(float3(0.19, 0.16, 0.10), float3(0.09, 0.12, 0.05), smoothstep(0.35, 0.65, tex));   // scrub ↔ green
+    float3 alb = mix(ocean, dry, land);
+    alb = mix(alb, float3(0.80, 0.83, 0.86), ice);
+    float ndl = max(dot(n, sunDir), 0.0);
+    float3 col = alb * sunC * ndl + alb * 0.06;                                  // sun + faint skylight
+    float3 rl = reflect(d, n);
+    col += sunC * pow(max(dot(rl, sunDir), 0.0), 180.0) * 0.35 * (1.0 - land) * (1.0 - ice) * ndl;   // ocean glint
+    // aerial perspective: sea-level-equivalent air column between the camera and the ground (exponential
+    // atmosphere, 8 km scale height; ≈ the path length when low, H / cos(zenith) from space), over a ~45 km visibility
+    float cosS = max(-dot(d, n), 0.035);
+    float column = 8000.0 * (1.0 - exp(-min(h, 200000.0) / 8000.0)) / cosS;
+    float haze = 1.0 - exp(-column / 70000.0);
+    float3 hazeC = mix(horizon * 2.2, atmBlue * 0.55, thin) * (0.25 + 0.75 * smoothstep(-0.15, 0.3, dot(n, sunDir)));
+    return mix(col, hazeC, clamp(haze, 0.0, 1.0));
 }
 
 // ---------- site collision geometry (world metres) ----------

@@ -56,7 +56,7 @@ inline float sceneDistanceHalf(depth2d<float> depth, float4 fragPos, constant Fr
     uint2 px = uint2(fragPos.xy * 2.0);
     px = min(px, uint2(depth.get_width() - 1, depth.get_height() - 1));
     float dz = depth.read(px);
-    if (dz >= 1.0) return 1e9;
+    if (dz <= 0.0) return 1e9;            // reversed-Z: 0 = nothing drawn
     float2 uv = (float2(px) + 0.5) * f.screen.zw;
     float4 w = f.invViewProj * float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, dz, 1.0);
     return length(w.xyz / w.w);
@@ -151,7 +151,8 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
             if (z > min(L, zImp + 0.6)) continue;
             float r = length(qc - axis * z);
             // never inside or through solid geometry; fades in the last ~0.6 m above any surface
-            float surf = surfaceDistance(p + camW, outdoor, site);
+            // (no ground clip once the vehicle is far above / beyond the flat site on the round Earth: earthMisc.z)
+            float surf = f.earthMisc.z > 0.5 ? 1e6 : surfaceDistance(p + camW, outdoor, site);
             if (surf <= 0.0) continue;
             float clipK = smoothstep(0.0, 0.6, surf);
 
@@ -328,7 +329,7 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
 inline float sceneDistanceFull(depth2d<float> depth, float4 fragPos, constant FrameUniforms& f) {
     uint2 px = min(uint2(fragPos.xy), uint2(depth.get_width() - 1, depth.get_height() - 1));
     float dz = depth.read(px);
-    if (dz >= 1.0) return 1e9;
+    if (dz <= 0.0) return 1e9;            // reversed-Z: 0 = nothing drawn
     float2 uv = (float2(px) + 0.5) * f.screen.zw;
     float4 w = f.invViewProj * float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, dz, 1.0);
     return length(w.xyz / w.w);
