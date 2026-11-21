@@ -1,0 +1,54 @@
+// TSR launch-to-orbit harness: flies the full autopilot profile headless and prints the key numbers per case.
+// Build (macOS / Linux with a Swift toolchain), from the repo root:
+//   tools/tsr_harness/build.sh && /tmp/tsr_harness/tsr
+// The Python mirror (tools/tsr_harness/tsr_model.py) prints the same report.
+import Foundation
+import simd
+
+struct Case { let name: String; let actions: [(Double, (F9Flight) -> Void)] }
+
+let cases: [Case] = [
+    Case(name: "nominal", actions: []),
+    Case(name: "outer_out_T30", actions: [(30, { $0.setEnabled("booster.engine.3", false) })]),
+    Case(name: "centre_out_T60", actions: [(60, { $0.setEnabled("booster.engine.0", false) })]),
+    Case(name: "two_out_T90", actions: [(90, { f in f.setEnabled("booster.engine.1", false); f.setEnabled("booster.engine.2", false) })]),
+    Case(name: "rcs_out", actions: [(10, { f in f.setEnabled("upper.rcs.0", false); f.setEnabled("booster.rcs.5", false) })]),
+    Case(name: "early_fairing_T75", actions: [(75, { $0.separateFairing(by: "player") })]),
+]
+
+func km(_ v: Double?) -> String { v.map { String(format: "%.2f", $0 / 1000) } ?? "—" }
+func show(_ label: String, _ t: F9Telemetry?) {
+    guard let t = t else { print("  \(label): —"); return }
+    print(String(format: "  %@: T+%.2f s  alt %.2f km  v %.1f m/s (air %.1f)  apo %@ / peri %@ km",
+                 label, t.tPlus ?? -1, t.altitude / 1000, t.speedInertial, t.speedRelative, km(t.apoapsis), km(t.periapsis)))
+}
+
+let only = CommandLine.arguments.dropFirst().first
+for c in cases where only == nil || only == c.name {
+    let f = F9Flight()
+    f.scheduled = c.actions
+    f.launch()
+    var paySep: Double? = nil
+    while f.time < 4000 {
+        f.step()
+        if f.phase == "done" && paySep == nil { paySep = f.time }
+        if let p = paySep, f.time - p > 20 { break }
+        if let u = f.body(of: f.segU), u.landed { break }
+    }
+    print("== \(c.name)")
+    for e in f.events where ["MECO", "stageSep", "SES", "SECO", "fairingSep", "payloadSep", "replan", "engineOut", "maxQ", "impact", "payloadHeat", "circBurn"].contains(e.kind) {
+        print(String(format: "  [T+%7.2f] %-12@ %@", e.tPlus ?? -1, e.kind, e.text))
+    }
+    show("MECO", f.mecoInfo); show("SES ", f.sesInfo); show("SECO", f.secoInfo)
+    print(String(format: "  separation clearance at SES (RVac exit above interstage top): %.2f m", f.sepClearance ?? -1))
+    let u = f.snapshot(f.bodyU)
+    print("  final upper stage: apo \(km(u.apoapsis)) km  peri \(km(u.periapsis)) km  incl \(String(format: "%.3f", u.inclinationDeg))°")
+    if let p = f.bodyP {
+        let ap = F9Frames.apsides(p.comWorld, p.velocity)
+        print("  banana: apo \(km(ap.apoapsis)) km  peri \(km(ap.periapsis)) km")
+    }
+    print(String(format: "  target %.0f km (shortfall %.1f km) · %@ · S2 propellant left %.2f t · booster left %.2f t · N2 B %.0f / U %.0f kg",
+                 u.targetAltitude / 1000, u.shortfall / 1000, u.orbitAchieved ? "ORBIT ACHIEVED" : "ORBIT MISSED",
+                 u.upperPropellant / 1000, u.boosterPropellant / 1000, u.boosterN2, u.upperN2))
+    print(String(format: "  payload heating: peak %.0f W/m², skin %.0f K, flags %@", f.heatPeakFlux, f.heatPeakSkinT, f.heatFlags.joined(separator: ",")))
+}
