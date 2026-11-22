@@ -68,6 +68,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var ocean: PlanetOcean?                           // ocean surface (TSR only): wet terrain patches at sea level + near wave grid
     private var oceanPatchPipelines: [Int: MTLRenderPipelineState] = [:]
     private var oceanGridPipelines: [Int: MTLRenderPipelineState] = [:]
+    private var oceanFogPipelines: [Int: MTLRenderPipelineState] = [:]
     private var f9ComponentMeshes: [([GPUMesh], Bool)] = []  // per F9Model.all component: (meshes, double-sided)
     private var lastEnvOutdoor = true
     private var engineMeshes: [(GPUMesh, Bool, Bool)] = []    // (mesh, gimballed, interior liner: drawn double-sided)
@@ -320,6 +321,21 @@ final class Renderer: NSObject, MTKViewDelegate {
             c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         }
         if grid { oceanGridPipelines[samples] = p } else { oceanPatchPipelines[samples] = p }
+        return p
+    }
+
+    /// Under-water fog layers (Ocean.metal oceanFogVertex/Fragment): premultiplied-alpha blend, drawn with depthLine.
+    private func oceanFogPipeline(samples: Int) -> MTLRenderPipelineState? {
+        if let p = oceanFogPipelines[samples] { return p }
+        let p = makeRender("oceanFogVertex", "oceanFogFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+            let c = d.colorAttachments[0]!
+            c.isBlendingEnabled = true
+            c.sourceRGBBlendFactor = .one
+            c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            c.sourceAlphaBlendFactor = .one
+            c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        }
+        oceanFogPipelines[samples] = p
         return p
     }
 
@@ -738,6 +754,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         mp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         mp.depthAttachment.loadAction = .clear
         mp.depthAttachment.clearDepth = 0              // reversed-Z: 0 = infinitely far
+        var oceanFrame: OceanParams? = nil             // set by the ocean pass; drives the under-water fog
         if let enc = cb.makeRenderCommandEncoder(descriptor: mp), let pso = pbrPipeline(samples: msaa) {
             enc.setRenderPipelineState(pso)
             enc.setDepthStencilState(depthWrite)
@@ -775,6 +792,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let wet = items.filter { $0.wet }
                 if !wet.isEmpty, let oc = ocean, let ppso = oceanPipeline(grid: false, samples: msaa) {
                     var op = PlanetOcean.params(camera: fs.cameraWorld, earthCentre: ec, time: fs.time, quality: quality)
+                    oceanFrame = op
                     enc.setRenderPipelineState(ppso)
                     enc.setCullMode(.none)                       // seen from below when the camera is under water
                     enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
@@ -876,6 +894,16 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setCullMode(.none)
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            }
+            // camera under water (D1): stepped blue fog over everything already drawn, sky included
+            if var op = oceanFrame, op.misc.x > 0.5, let fp = oceanFogPipeline(samples: msaa) {
+                enc.setRenderPipelineState(fp)
+                enc.setDepthStencilState(depthLine)
+                enc.setCullMode(.none)
+                enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                enc.setFragmentBytes(&op, length: MemoryLayout<OceanParams>.stride, index: 3)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3, instanceCount: 4)
             }
             enc.endEncoding()
         }

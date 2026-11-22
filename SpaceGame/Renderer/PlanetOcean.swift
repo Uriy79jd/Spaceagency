@@ -29,7 +29,7 @@ struct OceanParams {
 }
 
 final class PlanetOcean {
-    /// Near wave-grid resolution per quality tier (rings × segments).
+    /// Near wave-grid resolution per quality tier (rings × segments): Low 48×64, Medium 80×128, High 128×192.
     static func tier(_ quality: Int) -> (rings: Int, segments: Int) {
         switch quality {
         case ..<1: return (48, 64)
@@ -54,7 +54,6 @@ final class PlanetOcean {
 
     /// Index buffer of the polar grid for a tier: vertex id = ring * segments + seg (ring 0 = centre, degenerate).
     func gridIndices(quality: Int) -> (buffer: MTLBuffer, count: Int, rings: Int, segments: Int)? {
-        let quality = 1                        // fixed Medium grid for now (tier switch: D1 step 2)
         let t = PlanetOcean.tier(quality)
         if let g = gridIndex[quality] { return (g.buffer, g.count, t.rings, t.segments) }
         let S = t.segments
@@ -78,12 +77,15 @@ final class PlanetOcean {
         let alt = simd_length(rel) - PlanetSurface.radius
         let t = waveTime(time)
         let p = wavePhase(camera)
-        let tr = tier(1)                       // fixed Medium grid for now (tier switch: D1 step 2)
+        let tr = tier(quality)
         // grid radius grows with altitude (keeps the displaced band in view), off above 8 km: flat sphere + normal only
         let L: Float = alt < 8_000 ? Float(max(1_500, min(abs(alt) * 6, 12_000))) : 0
         let amp = Float(1 - smoothstepd(2_000, 8_000, alt))
+        // camera under water: below the local Gerstner surface over real ocean (never on land / the pad plane)
+        let waveH = Double(PlanetSurface.waveHeight(p, t)) * Double(amp)
+        let under = alt < waveH + 0.05 && PlanetSurface.isOcean(rel)
         return OceanParams(grid: SIMD4<Float>(L, Float(tr.rings), Float(tr.segments), 0.45),
                            wave: SIMD4<Float>(p.x, p.y, t, Float(alt)),
-                           misc: SIMD4<Float>(0, 15_000, amp, 0))
+                           misc: SIMD4<Float>(under ? 1 : 0, 15_000, amp, Float(max(waveH - alt, 0))))
     }
 }

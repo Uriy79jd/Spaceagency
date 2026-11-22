@@ -205,3 +205,34 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     rgb = mix(rgb, hz * alpha, fogO * 0.7);
     return float4(rgb, alpha);
 }
+
+// ---- under water: simple blue fog tint (camera below the wave surface) ----
+// Four full-screen layers at view distances 0.3 / 6 / 20 / 60 m, each depth-tested (≥, no write) so it only tints what
+// lies beyond it: a stepped distance fog without reading the depth buffer. Premultiplied alpha.
+struct OceanFogOut {
+    float4 position [[position]];
+    float layer;
+};
+
+vertex OceanFogOut oceanFogVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                  constant FrameUniforms& f [[buffer(1)]]) {
+    const float dists[4] = { 0.3, 6.0, 20.0, 60.0 };
+    float2 uv = float2((vid << 1) & 2, vid & 2);
+    float4 c = f.proj * float4(0.0, 0.0, -dists[min(iid, 3u)], 1.0);   // reversed-Z depth of that view distance
+    OceanFogOut o;
+    o.position = float4(uv * 2.0 - 1.0, clamp(c.z / c.w, 0.0, 0.9999), 1.0);   // a layer nearer than the near plane sits on it
+    o.layer = float(iid);
+    return o;
+}
+
+fragment float4 oceanFogFragment(OceanFogOut in [[stage_in]],
+                                 constant FrameUniforms& f [[buffer(1)]],
+                                 constant OceanParams& op [[buffer(3)]]) {
+    const float alphas[4] = { 0.18, 0.35, 0.45, 0.6 };
+    float3 up = f.earthUp.xyz;
+    float muS = dot(f.sunDir.xyz, up);
+    float3 light = f.lightColor.rgb * f.lightDir.w * max(muS, 0.0) * 0.18 + float3(0.02, 0.035, 0.05);
+    float3 fogC = float3(0.02, 0.16, 0.19) * light * exp(-op.misc.w / 25.0);   // darker the deeper the camera
+    float a = alphas[min(int(in.layer), 3)];
+    return float4(fogC * a, a);
+}
