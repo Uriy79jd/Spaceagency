@@ -1072,8 +1072,11 @@ final class Renderer: NSObject, MTKViewDelegate {
             let mid = fs.plumeExit + fs.plumeAxis * (0.35 * min(L, zImp + 1))
             let dist = anyPlume ? max(simd_length(mid), 2) : max(simd_length(fs.plumeExit), 5)
             // the sheath flickers: keep 40 % of the new frame (the shock core is not in this layer), clipped to its neighbourhood (no smear)
+            // thin-air plume: smooth glow, so lean a little more on history to average the jittered march
+            let ratioRep = pl.exitPressure / max(pl.ambientPressure, 1e-3)
+            let softRep = Float(max(smoothstepd(0.15, 2.0, log10(max(ratioRep, 1))), pl.vacuumness))
             var tpar = TemporalParams(prevViewProj: pvp, camDelta: Vec4(camDelta, dist),
-                                      p: Vec4(0.40, transHistoryValid ? 1 : 0, 0, 0))
+                                      p: Vec4(0.40 - 0.12 * softRep, transHistoryValid ? 1 : 0, 0, 0))
             if resolveTemporal(cb, fu: &fu, params: &tpar, current: trans, history: transHist[hiPrev], out: transHist[hi], pso: tpso) {
                 transOut = transHist[hi]
                 transHistoryValid = true
@@ -1354,8 +1357,16 @@ final class Renderer: NSObject, MTKViewDelegate {
         // visual shock-cell spacing: sea-level methalox shows diamonds ~1–1.5 exit diameters apart; allow
         // them to stretch out as the jet becomes under-expanded with altitude
         let vacF = Float(pl.vacuumness)
-        let sVis = clampf(Float(pl.shockSpacing) * reScale, 2 * re * 1.0, 2 * re * (1.5 + 4.5 * vacF))
-        u.shape = Vec4(rjVis, sVis, Float(pl.diamondStrength), spreadTan)
+        // altitude look: under-expansion 0 (sea level / near ideal, look unchanged) → 1 (Pe/Pa ≳ 100, ~34 km).
+        // Shock cells stretch and fade, the sheath balloons into a smooth wide glow (Plume.metal, bell.z).
+        let peRatio = pl.exitPressure / max(pl.ambientPressure, 1e-3)
+        let under = Float(smoothstepd(0.15, 2.0, log10(max(peRatio, 1))))
+        let soft = max(under, vacF)
+        var sVis = clampf(Float(pl.shockSpacing) * reScale, 2 * re * 1.0, 2 * re * (1.5 + 4.5 * vacF))
+        sVis *= 1 + 2.0 * under
+        // diamonds: weaker with altitude; a vacuum engine keeps two faint ones (needs no air for its own shocks)
+        let dstr = max(Float(pl.diamondStrength) * (1 - 0.6 * under), 0.35 * vacF * Float(pl.active))
+        u.shape = Vec4(rjVis, sVis, dstr, spreadTan)
         u.look = Vec4(vacF, Float(pl.brightness), Float(pl.afterburn), inst.copper)
         u.anim = Vec4(Float(fs.time.truncatingRemainder(dividingBy: 1000)), Float(pl.flash), Float(steps), Float(mode))
         u.ground = Vec4(inst.impingement, gf)
@@ -1364,12 +1375,19 @@ final class Renderer: NSObject, MTKViewDelegate {
         let hn = hl > 1e-4 ? h / hl : SIMD2<Float>(1, 0)
         u.ground2 = Vec4(Float(pl.wallJetRadius), Float(pl.wallJetSpeed) * 0.16, fs.shockRingAge, hl)
         u.ground3 = Vec4(hn.x, hn.y, Float(fs.cameraWorld.y), inst.rich)
-        u.bell = Vec4(inst.bellLength, inst.throatRadius, 0, 1 - vacF)
+        // core gain: full at sea level, dimmer with altitude, faint (two blue diamonds) in vacuum
+        let coreGain = (1 - vacF) * (1 - 0.7 * under) + vacF * 0.10
+        u.bell = Vec4(inst.bellLength, inst.throatRadius, under, coreGain)
         let camY = Float(fs.cameraWorld.y)
         if mode == 2 {
-            // shock core capsule: first 6 cells (ends between two diamonds), cut short by the pad
-            let rc = max(re, rjVis) * 1.05
-            let len = max(min(6 * sVis, zImp - 0.3), 0)
+            // shock core capsule: first 6 cells at sea level → 2 in thin air / vacuum (ends between two diamonds),
+            // cut short by the pad. The diamonds' width is capped near the exit radius (no giant serrated disks).
+            let cells = Float(Int(6 - 4 * soft + 0.5))
+            let rjCore = min(rjVis, re * (1.15 + 0.5 * under))
+            u.shape.x = rjCore
+            let rc = max(re, rjCore) * 1.05
+            let len = max(min(cells * sVis, zImp - 0.3), 0)
+            u.anim.z = Float(min(max(steps, Int(cells) * 7), 48))
             let a = inst.exit
             let b = inst.exit + inst.axis * len
             u.boundsMin = Vec4(simd_min(a, b) - Vec3(repeating: rc), rc)
@@ -1378,7 +1396,12 @@ final class Renderer: NSObject, MTKViewDelegate {
             let reach = min(L, zImp + 1)
             var rmax = max(re, rjVis) * 4.0 + 0.2 * reach
             rmax = max(rmax, (re + reach * spreadTan) * vacF)
+            // ballooned envelope (Plume.metal: Rbig = clamp(1.5 Rj, 2 Re, 45) + slow growth)
+            let rBig = clampf(1.5 * rjVis, 2 * re, 45) + 0.05 * reach
+            rmax = max(rmax, rBig * 1.3 * soft)
             rmax = min(rmax, 60)
+            // more (jittered) steps through the bigger, softer volume: no step banding
+            u.anim.z = Float(steps) * (1 + 0.6 * soft)
             let a = inst.exit - inst.axis * (inst.bellLength + 0.16)   // include the bell interior up to the throat
             let b = inst.exit + inst.axis * reach
             var lo = simd_min(a, b) - Vec3(repeating: rmax)

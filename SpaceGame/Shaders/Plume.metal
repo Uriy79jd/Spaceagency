@@ -115,6 +115,8 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
     float rich = u.ground3.w;
     float copper = clamp(u.look.w, 0.0, 1.0);    // engine-rich copper erosion: green emission
     float air = 1.0 - vac;
+    float A = clamp(u.bell.z, 0.0, 1.0);          // under-expansion (altitude look); 0 at sea level = unchanged
+    float Aeff = max(A, vac);
     // distance LOD: a far plume covers few pixels, so it gets fewer steps
     float camDist = length(u.exitPos.xyz);
     int steps = max(int(u.anim.z * clamp(140.0 / max(camDist, 1.0), 0.45, 1.0)), 8);
@@ -191,9 +193,15 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                 // resolution, straight into the HDR target. This layer is the shear-layer gas around them: magenta /
                 // pink / violet, streaky along the flow, almost no absorption (the background shows through), staying
                 // narrow (≈2.5° half-angle near field) and turning whitish-pink downstream.
-                float Rb = Rj + (Re - Rj) * cos(6.2831853 * z / s) * exp(-z / (2.5 * s));
+                // shock-cell breathing of the boundary; with altitude its amplitude and persistence fade (an
+                // under-expanded jet with Rj >> Re used to swing Re ↔ 2Rj every cell = serrated sawtooth fins)
+                float amp = (Re - Rj) * (1.0 - A) * (1.0 - A);
+                float Rb = Rj + amp * cos(6.2831853 * z / s) * exp(-z / (2.5 * s * (1.0 - 0.6 * A)));
                 float grow = 0.045 * min(z, 20.0) + 0.06 * max(z - 20.0, 0.0) + 0.15 * Re * smoothstep(0.5 * s, 3.0 * s, z);
-                float R = mix(Rb + grow, Re + z * spreadTan, vac);
+                // thin air / vacuum: smooth balloon, leaving the lip at the boundary turn angle, levelling off wide
+                float Rbig = clamp(1.5 * Rj, 2.0 * Re, 45.0);
+                float Rbal = Re + (Rbig - Re) * (1.0 - exp(-z * max(spreadTan, 0.15) / max(Rbig - Re, 0.1))) + 0.05 * z;
+                float R = mix(Rb + grow, Rbal, Aeff);
                 float nearG = smoothstep(zImp - 2.6 * Rj, zImp, z) * gf;          // flattens into the plate shock
                 R *= 1.0 + 1.8 * nearG * nearG;
                 R = max(R, 0.05);
@@ -208,14 +216,19 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                     float2 nb = noiseBase(noiseTex, tp + float3(w * 0.25, 0.0, w * 0.25));
                     float streak = clamp((nb.r - 0.38) * 2.2, 0.0, 1.0);
                     // ragged edge: tight at the lip, fraying downstream
-                    float x = r / R + (streak - 0.5) * (0.08 + 0.45 * smoothstep(0.5 * s, 6.0 * s, z)) + w * 0.15 * farT;
+                    float rag = 1.0 - 0.75 * Aeff;                                   // soft edge in thin air
+                    float x = r / R + ((streak - 0.5) * (0.08 + 0.45 * smoothstep(0.5 * s, 6.0 * s, z)) + w * 0.15 * farT) * rag;
                     if (x < 1.2) {
-                        float body = smoothstep(0.95, 0.25, x);
+                        float bodySL = smoothstep(0.95, 0.25, x);
+                        float bodySoft = exp(-2.4 * x * x) * smoothstep(1.2, 0.85, x);  // gaussian glow, no hard rim
+                        float body = mix(bodySL, bodySoft, Aeff);
                         float sh = (x - 0.74) / 0.20;
-                        float shell = exp(-sh * sh);                                   // brighter shear layer
+                        float shell = exp(-sh * sh) * (1.0 - 0.8 * Aeff);              // brighter shear layer
                         float fade = exp(-z / (0.55 * L)) * (1.0 - smoothstep(0.75 * L, L, z));
                         float lipIn = smoothstep(-0.05, 0.6 * s, z);
-                        float dens = (0.45 * body + 0.9 * shell) * (0.08 + 2.2 * streak * streak) * fade * lipIn;
+                        float streakD = mix(0.08 + 2.2 * streak * streak, 0.55 + 0.5 * streak, Aeff);   // low contrast
+                        float dens = (0.45 * body + 0.9 * shell) * streakD * fade * lipIn;
+                        dens *= mix(1.0, 0.5, A);                                       // thins with altitude
                         // colour: violet-blue at the lip → magenta → pink → whitish pink downstream; violet fringe
                         float zc = z / s;
                         float3 col = mix(float3(0.45, 0.35, 1.0), float3(1.0, 0.18, 0.70), smoothstep(0.2, 1.5, zc));
@@ -227,21 +240,22 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                         col = mix(col, float3(1.0, 0.45, 0.15), rich);
                         col = mix(col, float3(0.35, 1.0, 0.45), copper * (0.55 + 0.45 * streak));
                         col = mix(col, float3(1.0, 0.58, 0.50), nearG * 0.5);           // warm stagnation near the pad
+                        col = mix(col, float3(1.0, 0.74, 0.86), 0.35 * A);              // thin air: paler, softer
                         // energy spreads as the jet widens (emission per metre ∝ 1/R)
                         float spread = clamp(2.0 * Rj / R, 0.25, 1.0);
                         e += col * dens * 11.0 * bright * spread * air;
-                        sigma += dens * 0.05 * air;                                     // emissive gas: barely absorbs
+                        sigma += dens * 0.05 * air * (1.0 - 0.8 * A);                   // emissive gas: barely absorbs
 
                         // thin blue-violet lip shear layer with rippling flow lines over the first ~1.5 D
                         float az = atan2(qp.x, qp.y);
                         float ripple = 0.5 + 0.5 * sin(az * 16.0 + z * 5.0 + 6.0 * w);
                         float ls = (r / R - 0.93) / 0.09;
-                        float lip = exp(-ls * ls) * exp(-z / (2.2 * Re)) * (0.35 + 0.65 * ripple * ripple * ripple) * air;
+                        float lip = exp(-ls * ls) * exp(-z / (2.2 * Re)) * (0.35 + 0.65 * ripple * ripple * ripple) * air * (1.0 - A);
                         e += mix(float3(0.35, 0.45, 1.0), float3(1.0, 0.5, 0.2), rich) * lip * 8.0 * bright;
 
-                        // vacuum: wide, faint, smooth
+                        // vacuum: wide, faint, smooth, almost clear pale blue (RVac)
                         float vplume = body * vac * exp(-z / (0.35 * L));
-                        e += float3(0.55, 0.5, 0.95) * vplume * 1.2 * bright;
+                        e += float3(0.40, 0.55, 1.0) * vplume * 0.55 * bright;
 
                         // compressed, brightened stagnation zone right above the hit point
                         e += float3(1.0, 0.72, 0.86) * nearG * body * 5.0 * bright;
@@ -346,23 +360,23 @@ inline float sceneDistanceFull(depth2d<float> depth, float4 fragPos, constant Fr
 
 /// Emission of the shock core at (z below the exit plane, r from the axis). Shared shape with the CPU preview
 /// (work/preview/core_preview.py).
-inline float3 shockCoreEmission(float z, float r, float s, float Rj, float dstr, float rich, float copper, float time) {
+inline float3 shockCoreEmission(float z, float r, float s, float Rj, float dstr, float rich, float copper, float time, float soft) {
     float zc = z / s;
     float k = floor(zc);
     float uu = zc - k;
-    float decay = pow(0.74, k);
+    float decay = pow(mix(0.74, 0.5, soft), k);          // thin air: the train dies out after ~2 cells
     // Mach diamond in each cell: long taper from an apex upstream, widest at the Mach disk, short close downstream
     const float a0 = 0.10, up = 0.64, a1 = 0.93;
     float prof = uu < up ? (uu - a0) / (up - a0) : (a1 - uu) / (a1 - up);
     prof = clamp(prof, 0.0, 1.0);
     float wD = Rj * (k < 0.5 ? 0.40 : 0.34) * (1.0 + 0.06 * k);
     float rD = wD * pow(prof, 0.8);
-    float edge = 0.018 + 0.12 * rD;                     // crisp rim, a few cm
+    float edge = 0.018 + 0.12 * rD + 0.5 * soft * rD;   // crisp rim at sea level, soft in thin air
     float dia = smoothstep(rD + 0.5 * edge, rD - edge, r) * step(1e-3, prof) * (0.30 + 0.70 * prof);
     // the Mach disk itself: a thin bright lens at the widest point
-    float dd = (uu - up) / 0.045;
+    float dd = (uu - up) / (0.045 * (1.0 + 2.0 * soft));
     float disk = exp(-dd * dd) * smoothstep(wD * 1.05, wD * 0.6, r);
-    dia = (dia + 0.8 * disk) * decay;
+    dia = (dia + 0.8 * disk) * decay * (1.0 - 0.5 * soft);   // capped contrast
     // saturated blue/cyan supersonic core, breathing with the shock cells, fading over ~4 cells
     float rc = Rj * (0.60 + 0.20 * cos(6.2831853 * (uu - up)));
     float flick = 0.92 + 0.08 * sin(time * 47.0 + z * 3.1);
@@ -416,7 +430,8 @@ fragment float4 plumeCoreFragment(PlumeVOut in [[stage_in]],
     float Rj = u.shape.x;
     float dstr = u.shape.z;
     float bright = u.look.y;
-    float gain = u.bell.w;                               // core gain (1 − vacuumness before the altitude look)
+    float gain = u.bell.w;
+    float soft = max(clamp(u.bell.z, 0.0, 1.0), u.look.x);                               // core gain (1 − vacuumness before the altitude look)
     float copper = clamp(u.look.w, 0.0, 1.0);
     float rich = u.ground3.w;
     float time = u.anim.x;
@@ -429,7 +444,7 @@ fragment float4 plumeCoreFragment(PlumeVOut in [[stage_in]],
         float3 q = rd * t - ex;
         float z = dot(q, axis);
         float r = length(q - axis * z);
-        acc += shockCoreEmission(z, r, s, Rj, dstr, rich, copper, time);
+        acc += shockCoreEmission(z, r, s, Rj, dstr, rich, copper, time, soft);
     }
     // zEnd sits on a cell boundary (between diamonds) unless the pad cuts the train short
     return float4(acc * dt * bright * gain, 0.0);
