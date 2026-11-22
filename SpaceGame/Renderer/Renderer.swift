@@ -1033,6 +1033,16 @@ final class Renderer: NSObject, MTKViewDelegate {
         // ---------- composite (→ LDR → FXAA, or straight to the drawable when FXAA is off) ----------
         var cpar = CompositeParams(p: Vec4(exposure, 0.9, Float(fs.time.truncatingRemainder(dividingBy: 1000)), 1.0),
                                    q: Vec4(Float(max(bloomDown.count, 1)) * 0.5, 0.35, q.fxaa ? 1 : 0, 0.75))
+        // sun flare: project the sun DIRECTION (w = 0, a point at infinity); off when behind the camera or well off-screen
+        let sunClip = fu.viewProj * Vec4(fu.sunDir.x, fu.sunDir.y, fu.sunDir.z, 0)
+        if outdoor, sunClip.w > 1e-4 {
+            let ndc = SIMD2<Float>(sunClip.x, sunClip.y) / sunClip.w
+            if abs(ndc.x) < 1.1, abs(ndc.y) < 1.1 {
+                // flare strength in HDR radiance units: the composite multiplies by exposure, so a dark-adapted
+                // (high exposure) view flares more, a bright daytime one less
+                cpar.r = Vec4(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, 1.6, aspect)
+            }
+        }
         let useFXAA = q.fxaa || isSimulator
         if useFXAA {
             let cp = MTLRenderPassDescriptor()

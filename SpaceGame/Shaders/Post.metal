@@ -269,7 +269,46 @@ kernel void bloomUpsample(texture2d<float> low [[texture(0)]],
 struct CompositeParams {
     float4 p;   // x exposure, y bloom strength, z time, w haze strength
     float4 q;   // x bloom levels, y vignette, z fxaa on, w saturation keep for saturated emission (0 = plain ACES)
+    float4 r;   // sun flare: xy sun uv (y down), z flare gain (0 = off), w aspect (w / h)
 };
+
+// Flare-lite: visibility from the HDR buffer itself (a ring of taps on the solar disk, so geometry, the planet limb
+// and atmospheric dimming all occlude / tint it for free), then a soft glare, six faint streaks and two ghosts
+// mirrored through the screen centre. Returned in exposed units (already multiplied by exposure).
+inline float3 sunFlare(texture2d<float> hdr, sampler s, float2 uv, constant CompositeParams& c) {
+    float gain = c.r.z;
+    if (gain <= 0.0) return float3(0.0);
+    float2 su = c.r.xy;
+    float2 px = 1.0 / float2(hdr.get_width(), hdr.get_height());
+    float3 acc = float3(0.0);
+    float vis = 0.0;
+    for (int i = 0; i < 8; i++) {
+        float a = float(i) * 0.785398;
+        float2 o = (i == 0) ? float2(0.0) : float2(cos(a), sin(a)) * px * 2.5;
+        float3 h = hdr.sample(s, su + o, level(0.0)).rgb;
+        float l = luminance(h);
+        float w = smoothstep(60.0, 300.0, l);                     // only the disk itself is this bright
+        vis += w;
+        acc += h * w / max(l, 1e-3);                              // chroma of the (possibly reddened) disk
+    }
+    if (vis < 1e-3) return float3(0.0);
+    float3 tint = acc / vis;
+    vis /= 8.0;
+    float2 asp = float2(c.r.w, 1.0);
+    float2 dv = (uv - su) * asp;
+    float r = length(dv);
+    float glare = 0.004 / (r * r + 0.0004) * 0.02 + 0.25 * exp(-r / 0.06);
+    float ang = atan2(dv.y, dv.x);
+    float streak = pow(abs(cos(ang * 3.0)), 60.0) * exp(-r / 0.18) * 0.35;
+    float3 col = tint * (glare + streak);
+    // ghosts: along the line from the sun through the screen centre
+    float2 axis = (float2(0.5) - su);
+    float2 g1 = su + axis * 1.45, g2 = su + axis * 2.2;
+    float d1 = length((uv - g1) * asp), d2 = length((uv - g2) * asp);
+    col += float3(0.55, 0.75, 1.0) * tint * (1.0 - smoothstep(0.025, 0.04, d1)) * 0.06;
+    col += float3(1.0, 0.70, 0.45) * tint * (1.0 - smoothstep(0.06, 0.09, d2)) * 0.035;
+    return col * vis * gain * c.p.x;
+}
 
 inline float3 acesFitted(float3 v) {
     const float3x3 inM = float3x3(float3(0.59719, 0.07600, 0.02840), float3(0.35458, 0.90834, 0.13383), float3(0.04823, 0.01566, 0.83777));
@@ -320,6 +359,7 @@ fragment float4 compositeFragment(FSQOut in [[stage_in]],
     }
     float3 col = hdr.sample(s, uv).rgb * c.p.x;
     col += bloom.sample(s, uv).rgb * (c.p.y / max(c.q.x, 1.0));
+    col += min(sunFlare(hdr, s, in.uv, c), float3(8.0));
     float2 vc = in.uv - 0.5;
     col *= 1.0 - c.q.y * dot(vc, vc) * 1.4;
     col = tonemapSaturated(col * 0.9, c.q.w);

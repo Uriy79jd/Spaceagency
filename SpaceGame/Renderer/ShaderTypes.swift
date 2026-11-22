@@ -59,6 +59,7 @@ struct SSAOParams {
 struct CompositeParams {
     var p = Vec4.zero
     var q = Vec4.zero
+    var r = Vec4.zero   // sun flare: xy sun uv (y down), z flare gain (0 = off-screen / behind), w aspect (w / h)
 }
 
 /// Mirrors TemporalParams in Shaders/Post.metal.
