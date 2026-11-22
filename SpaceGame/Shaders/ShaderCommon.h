@@ -200,18 +200,11 @@ inline float earthHit(float3 d, constant FrameUniforms& f) {
     return cc / (-b + sqrt(disc));           // near root, cancellation-free
 }
 
-/// Rough procedural continents: ~70 % ocean, land around the pad (South-Texas coast, Gulf to the east).
-inline float earthLand(float3 n) {
-    float c = fbm3(n * 2.6 + float3(11.3, 4.7, 2.9), 5);
-    float detail = fbm3(n * 11.0 + 3.1, 3);
-    float v = c + 0.18 * (detail - 0.5);
-    // keep the launch site on a coastline: land to the west of the pad (−X), Gulf water to the east (+X)
-    float3 padN = float3(0.0, 1.0, 0.0);
-    float near = exp(-pow(acos(clamp(dot(n, padN), -1.0, 1.0)) / 0.10, 2.0));
-    float wob = fbm3(n * 60.0 + 7.7, 4) - 0.5;                   // ragged coastline, ~10–60 km wiggles
-    v += near * clamp((-n.x + 0.03 * wob) * 14.0, -0.35, 0.35);
-    return smoothstep(0.555, 0.575, v);
-}
+inline float psLandMask(float3 n);   // defined below (PlanetSurface mirror)
+
+/// Continents for the far planet impostor (sky pass): the same land mask as PlanetSurface / the terrain mesh, so the
+/// ray-traced Earth seen from altitude matches the terrain patches (coast 10 km E of the pad, Gulf to the east).
+inline float earthLand(float3 n) { return psLandMask(n); }
 
 /// Sky / planet radiance seen along the unit ray d (camera-relative world directions).
 inline float3 earthSkyRadiance(float3 d, constant FrameUniforms& f) {
