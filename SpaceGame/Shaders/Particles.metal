@@ -53,7 +53,12 @@ kernel void particleUpdate(device GPUParticle* parts [[buffer(0)]],
     int kind = int(q.params.x + 0.5);
     float life = q.posLife.w;
     bool ballistic = (kind == 3 || kind == 4 || kind == 5 || kind == 6);
-    if (ballistic) {
+    if (kind == 7) {
+        // RCS cold gas: braked by the air it is fired into (drag ∝ √ρ, params.x = 7 + 0.45 × air fraction, air at
+        // rest in this Earth-fixed frame); in vacuum (air 0) it keeps flying with the vehicle. No buoyancy.
+        float air = clamp((q.params.x - 7.0) / 0.45, 0.0, 1.0);
+        vel *= 1.0 - min(1.0, 22.0 * air * dt);
+    } else if (ballistic) {
         vel *= 1.0 - min(1.0, 0.25 * dt);
         vel.y -= 9.81 * dt;
     } else {
@@ -135,6 +140,13 @@ vertex ParticleVOut particleVertex(uint vid [[vertex_id]], uint iid [[instance_i
     } else if (kind == 2) {
         float a = 0.11 * fadeIn * (1.0 - t) * min(1.0, (1.0 - t) * 3.0);
         color = float4(0.82, 0.80, 0.78, a);
+    } else if (kind == 7) {
+        // RCS N2 puff: dense white in air, dissipating; in vacuum a faint, quickly fading wide cone
+        float air = clamp((pp.params.x - 7.0) / 0.45, 0.0, 1.0);
+        float dense = min(air * 8.0, 1.0);
+        float fin = min(1.0, age / 0.02);
+        float a = mix(0.20, 0.55, dense) * fin * pow(1.0 - t, mix(2.2, 1.3, dense));
+        color = float4(0.95, 0.97, 1.0, a);
     } else if (kind == 6) {
         // sea spray: white droplets, thinning as they fall back
         color = float4(0.93, 0.96, 1.0, 0.55 * fadeIn * (1.0 - t));

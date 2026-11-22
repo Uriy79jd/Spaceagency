@@ -1122,32 +1122,45 @@ final class GameEngine {
         return F9Assembly.rcsPort(pod: n / 4, port: n % 4, y: y)
     }
 
-    /// TSR cold-gas RCS: sharp, short N2 puffs from each firing flush port (F9Assembly.rcsPort), riding the vehicle's
-    /// velocity (pad frame). Puff length scales with the duty; in thin air they flash out wider and fade faster.
+    /// TSR cold-gas RCS: white N₂ puffs from each firing flush port (F9Assembly.rcsPort, the same points the sim
+    /// pushes at), leaving along the port's canted exhaust direction. Particle kind .coldGas (Particles.metal): in
+    /// air the gas is braked by the air (drag ∝ √ρ, encoded in the kind's fraction) and dissipates as a small white
+    /// puff left behind; in vacuum it keeps the vehicle's velocity and flashes out as a faint, wide, quick cone.
+    /// The sim's continuous duty is shown as pulse-width modulation (0.25 s period, per-port phase) so small
+    /// corrections read as distinct puffs.
     private func emitTSRRCS(dt: Double, _ f: F9Flight) {
         let fdt = Float(dt)
         let poses = f.segmentPoses()
-        for t in f.thrusters where t.enabled && t.duty > 0.02 {
+        for (idx, t) in f.thrusters.enumerated() where t.enabled && t.duty > 0.02 {
             guard let pose = poses[t.segment.name], let b = f.body(of: t.segment), let port = tsrRCSPort(t, f) else { continue }
-            let pw = tsrWorld(pose.position + simd_act(pose.orientation, t.segment.toBody(port.position) - t.segment.offset)).float
-            let dw = simd_normalize(simd_act(pose.orientation, t.segment.vecToBody(port.exhaust))).float
-            let vAir = b.velocity - simd_cross(DVec3(0, 0, F9Frames.earthRate), b.comWorld)
-            let vw = F9Frames.padVector(vAir, time: f.time).float
-            let thin = Float(clampd(b.altitude / 40_000, 0, 1))
-            let duty = Float(min(t.duty, 1))
-            let spread: Float = 0.08 + 0.25 * thin
-            let lifeScale: Float = 1 - 0.4 * thin
-            let sizeBase: Float = 0.6 + 0.9 * thin
-            let start: Vec3 = pw + dw * 0.05
-            particles.emit(.vapor, rate: 220 * duty, dt: fdt) { r in
+            let phase: Double = (f.time / 0.25 + Double(idx) * 0.618).truncatingRemainder(dividingBy: 1)
+            let on = t.duty >= 0.9 || phase < t.duty
+            if !on { continue }
+            let local: DVec3 = t.segment.toBody(port.position) - t.segment.offset
+            let pw: Vec3 = tsrWorld(pose.position + simd_act(pose.orientation, local)).float
+            let dw: Vec3 = simd_normalize(simd_act(pose.orientation, t.segment.vecToBody(port.exhaust))).float
+            let vAir: DVec3 = b.velocity - simd_cross(DVec3(0, 0, F9Frames.earthRate), b.comWorld)
+            let vw: Vec3 = F9Frames.padVector(vAir, time: f.time).float
+            let rho: Double = Atmosphere.sample(altitude: b.altitude).density
+            let air = Float(clampd((rho / 1.225).squareRoot(), 0, 1))
+            let vac: Float = 1 - min(air * 8, 1)                        // ~1 above ~45 km
+            let spread: Float = 0.10 + 0.40 * vac
+            let lifeScale: Float = 1 - 0.6 * vac
+            let sizeEnd: Float = 2.0 + 2.4 * vac
+            let speedBase: Float = 45 + 55 * vac
+            let start: Vec3 = pw + dw * 0.08
+            let kindCode: Float = 7 + 0.45 * air                        // Particles.metal reads the air fraction back
+            particles.emit(.coldGas, rate: 360, dt: fdt) { r in
                 let jitter: Vec3 = Vec3(r.signed(), r.signed(), r.signed()) * spread
-                let speed: Float = 55 + r.unit() * 35
+                let speed: Float = speedBase * (0.7 + 0.6 * r.unit())
                 let dir: Vec3 = simd_normalize(dw + jitter)
                 let vel: Vec3 = dir * speed + vw
-                let life: Float = (0.12 + r.unit() * 0.16) * lifeScale
-                let size1: Float = sizeBase + 0.3 * r.unit()
-                return Particle(pos: start, vel: vel, age: 0, life: life, size0: 0.04, size1: size1,
-                                kind: .vapor, rot: r.unit() * 6.28, seed: r.unit())
+                let life: Float = (0.35 + r.unit() * 0.4) * lifeScale
+                let size1: Float = sizeEnd * (0.7 + 0.6 * r.unit())
+                var p = Particle(pos: start, vel: vel, age: 0, life: life, size0: 0.12, size1: size1,
+                                 kind: .coldGas, rot: r.unit() * 6.28, seed: r.unit())
+                p.kindCode = kindCode
+                return p
             }
         }
     }

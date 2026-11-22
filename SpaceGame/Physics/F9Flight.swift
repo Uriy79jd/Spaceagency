@@ -171,6 +171,12 @@ enum F9Tuning {
     static let rcsDeadband = 0.02
     static let rcsIters = 16
     static let rcsForceWeight = 6.0
+    // spent booster after staging: RCS flip to engines-first and entry attitude hold (F9Flight.boosterAttitude)
+    static let boosterFlipDelay = 3.0          // s after separation before the flip (upper stage clears)
+    static let boosterWMax = 0.025             // rad/s flip rate cap (~1.4°/s: 2 kN cold gas on a ~6e7 kg·m² booster)
+    static let boosterRCSQMax = 3000.0         // Pa: above this the air holds it engine-first, RCS stands down
+    static let boosterRCSSelect = 0.6          // fire ports giving ≥ 60 % of the best torque per newton
+    static let boosterRCSMinDuty = 0.08
     static let fmhLimit = 1135.0
 
     static func interp(_ table: [(Double, Double)], _ x: Double) -> Double {
@@ -453,6 +459,9 @@ final class F9Flight {
     private(set) var minClearance: Double = 1e9
     private var engineOutHandled = Set<String>()
     private var cmdDir: DVec3? = nil
+    private var boosterCmd: DVec3? = nil
+    /// Spent booster attitude mode after staging: "none" → "flip" (RCS turning engines-first) → "entry" (holding it).
+    private(set) var boosterMode = "none"
     private var ignited = false
     private var secoChecked = true
     private(set) var shortfall: Double = 0
@@ -728,6 +737,7 @@ final class F9Flight {
         }
         for t in thrusters { t.duty = 0 }
         autopilot(dt)
+        boosterAttitude()
         for e in engines where e.throttleLimit < 1 {
             let lim: Double = max(e.throttleLimit, e.sim.def.minThrottle)
             e.sim.throttleCmd = min(e.sim.throttleCmd, lim)
@@ -1570,6 +1580,108 @@ final class F9Flight {
             out.append(det(a) / d)
         }
         return (out[0], out[1], out[2])
+    }
+
+    /// Angular acceleration (body x, y, z) the RCS of body b gives in either direction: 0.35 × the one-sided torque
+    /// capacity, so a request on the pitch/yaw diagonal fits without saturating every port.
+    private func rcsAngularAuthority(_ b: F9Body) -> DVec3 {
+        let com = b.com
+        var pos = DVec3.zero, neg = DVec3.zero
+        for t in thrusters where t.enabled && t.segment.n2 > 0.1 && b.contains(t.segment) {
+            let f: DVec3 = t.segment.vecToBody(-t.spec.exhaust)
+            let arm: DVec3 = t.segment.toBody(t.spec.position) - com
+            let tq: DVec3 = simd_cross(arm, f) * t.spec.force
+            pos += simd_max(tq, DVec3.zero)
+            neg += simd_max(-tq, DVec3.zero)
+        }
+        let cap: DVec3 = simd_min(pos, neg) * 0.35
+        let inertia: DVec3 = simd_max(b.inertia, DVec3(repeating: 1))
+        return cap / inertia
+    }
+
+    /// Spent booster after staging: cold-gas RCS attitude control (it has no aero surfaces). Coasts free for
+    /// boosterFlipDelay s (clear of the upper stage), then flips engines-first into the airflow (body +Y against the
+    /// air-relative velocity) and holds that for entry, the turn rate capped by boosterWMax and by what the RCS can
+    /// stop in the remaining angle. Stands down above boosterRCSQMax (engine-first is aerodynamically stable) or when
+    /// its N₂ is gone. Mirror: tools/tsr_harness/tsr_model.py booster_attitude.
+    private func boosterAttitude() {
+        guard let b = bodyB, let tSep = sep, !b.landed, !b.held else { return }
+        if segB.n2 <= 0.1 || b.dynamicPressure > F9Tuning.boosterRCSQMax { return }
+        if time - tSep < F9Tuning.boosterFlipDelay { return }
+        let vair = airVelocity(b)
+        let yw: DVec3 = simd_act(b.orientation, DVec3(0, 1, 0))
+        if boosterCmd == nil { boosterCmd = yw }
+        var d: DVec3 = boosterCmd ?? yw
+        if simd_length(vair) >= 50 {
+            d = -simd_normalize(vair)
+            if boosterMode == "none" {
+                boosterMode = "flip"
+                event("boosterFlip", "Booster flip (RCS): engines first into the airflow")
+            }
+        }
+        let e: DVec3 = simd_cross(yw, d)
+        let sn = simd_length(e)
+        let c = simd_dot(yw, d)
+        let ang = atan2(sn, c)
+        var ew = DVec3.zero
+        if sn >= 1e-6 {
+            ew = e * (ang / sn)
+        } else if c < 0 {
+            ew = simd_act(b.orientation, DVec3(1, 0, 0)) * Double.pi
+        }
+        let eb: DVec3 = simd_act(b.orientation.inverse, ew)
+        if boosterMode == "flip" && ang < 10 * Double.pi / 180 {
+            boosterMode = "entry"
+            event("boosterEntryAttitude", "Booster engines-first, holding for entry")
+        }
+        let aA = rcsAngularAuthority(b)
+        func rateCmd(_ ei: Double, _ ai: Double) -> Double {
+            let brake: Double = (2 * 0.6 * ai * abs(ei)).squareRoot()
+            let mag: Double = min(F9Tuning.boosterWMax, min(brake, 0.8 * abs(ei)))
+            return ei < 0 ? -mag : mag
+        }
+        var wx = rateCmd(eb.x, aA.x)
+        var wz = rateCmd(eb.z, aA.z)
+        let wl = (wx * wx + wz * wz).squareRoot()
+        if wl > F9Tuning.boosterWMax {
+            let k: Double = F9Tuning.boosterWMax / wl
+            wx *= k; wz *= k
+        }
+        // ask only for what the thrusters can give (a saturated request fires every port and wastes the N₂)
+        let ax: Double = clampd((wx - b.omega.x) / 0.8, -aA.x, aA.x)
+        let ay: Double = clampd(-b.omega.y / 1.5, -aA.y, aA.y)
+        let az: Double = clampd((wz - b.omega.z) / 0.8, -aA.z, aA.z)
+        let tau: DVec3 = b.inertia * DVec3(ax, ay, az) - b.aeroTorque
+        allocateRCSDirect(b, tau)
+    }
+
+    /// Fuel-lean RCS allocation (spent booster): fire the ports whose torque points along the wanted torque (≥
+    /// boosterRCSSelect of the best one), all at the one duty that gives |tau|; the small net side force and the
+    /// cross-axis leakage are corrected next step. Mirror: tsr_model.py allocate_rcs_direct.
+    private func allocateRCSDirect(_ b: F9Body, _ tau: DVec3) {
+        let ths = thrusters.filter { b.contains($0.segment) }
+        for t in ths { t.duty = 0 }
+        let act = ths.filter { $0.enabled && $0.segment.n2 > 0.1 }
+        let tn = simd_length(tau)
+        if act.isEmpty || tn < 1 { return }
+        let that: DVec3 = tau / tn
+        let com = b.com
+        var proj: [Double] = []
+        for t in act {
+            let f: DVec3 = t.segment.vecToBody(-t.spec.exhaust)
+            let arm: DVec3 = t.segment.toBody(t.spec.position) - com
+            proj.append(simd_dot(simd_cross(arm, f), that) * t.spec.force)
+        }
+        let best = proj.max() ?? 0
+        if best <= 0 { return }
+        var sum = 0.0
+        for p in proj where p >= F9Tuning.boosterRCSSelect * best { sum += p }
+        let u: Double = min(1, tn / sum)
+        if u < F9Tuning.boosterRCSMinDuty { return }
+        for (j, t) in act.enumerated() where proj[j] >= F9Tuning.boosterRCSSelect * best {
+            t.duty = u
+            t.warm = 0
+        }
     }
 
     /// Cold-gas RCS: projected-gradient NNLS over the enabled thrusters of this body for the wanted torque, with a

@@ -3,6 +3,7 @@ import simd
 
 enum ParticleKind: Int {
     case vapor = 0, dust = 1, cloud = 2, spark = 3, debris = 4, greenSpark = 5, spray = 6     // spray: white water droplets (ballistic)
+    case coldGas = 7                           // RCS N₂ puff: params.x = 7 + 0.45 × air fraction (drag), Particles.metal
 }
 
 /// A particle as the CPU describes it at spawn time. The GPU owns it from then on.
@@ -16,6 +17,8 @@ struct Particle {
     var kind: ParticleKind
     var rot: Float
     var seed: Float
+    /// GPU kind code (params.x). Defaults to the kind; .coldGas adds its air fraction (7 + 0.45 × air).
+    var kindCode: Float? = nil
 }
 
 /// GPU-side particle slot. Must match `GPUParticle` in ShaderCommon.h (3 x float4).
@@ -65,7 +68,7 @@ final class ParticleSystem {
     private func push(_ p: Particle) {
         guard spawnCount < ParticleSystem.maxSpawnsPerFrame, capacity > 0 else { return }
         let g = GPUParticle(posLife: Vec4(p.pos, p.life), velAge: Vec4(p.vel, p.age),
-                            params: Vec4(Float(p.kind.rawValue), p.size0, p.size1, p.seed))
+                            params: Vec4(p.kindCode ?? Float(p.kind.rawValue), p.size0, p.size1, p.seed))
         spawns[spawnCount] = ParticleSpawn(p: g, slot: SIMD4<UInt32>(UInt32(head % capacity), 0, 0, 0))
         head = (head + 1) % capacity
         spawnCount += 1

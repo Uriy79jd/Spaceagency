@@ -83,7 +83,7 @@ enum F9Assembly {
 
     /// Flush RCS ports as drawn (F9Mesh.rcsPanel) and where the cold-gas puffs leave the skin: per pod a recessed
     /// panel with four nozzle ports (+t, −t tangential at ±rcsPortTangent, +y, −y axial at ±rcsPortAxial). The sim's
-    /// thrust points keep the quad-pod attach geometry (lever arm ~0.3 m larger; harness mirror unchanged).
+    /// thrust points are these ports too (addRCS), mirrored in tools/tsr_harness/tsr_model.py rcs_port().
     static var boosterRCSY: Double { boosterTankTop + 4.5 }      // pod centre, booster segment frame
     static var upperRCSY: Double { upperTankTop + 0.9 }          // pod centre, upper segment frame
     static let rcsPortTangent = 0.30
@@ -130,11 +130,11 @@ enum F9Assembly {
                        a.attach("rcs-t", thr, childNode: "mount", to: h, node: "t-x"),
                        a.attach("rcs+y", thr, childNode: "mount", to: h, node: "t+y"),
                        a.attach("rcs-y", thr, childNode: "mount", to: h, node: "t-y")]
-            let refs = a.thrusters(kind: .rcsThruster)
-            for (j, inst) in ids.enumerated() {
-                if let r = refs.first(where: { $0.instance == inst }) {
-                    out.append(Thruster(id: "\(prefix).rcs.\(k * 4 + j)", position: r.position, exhaust: r.exhaust, force: force))
-                }
+            // thrust acts at the FLUSH port as drawn (rcsPort: skin position + canted exhaust); the pod / thruster
+            // parts above only carry the valve + plumbing mass
+            for j in 0..<ids.count {
+                let port = rcsPort(pod: k, port: j, y: y)
+                out.append(Thruster(id: "\(prefix).rcs.\(k * 4 + j)", position: port.position, exhaust: port.exhaust, force: force))
             }
         }
         return out

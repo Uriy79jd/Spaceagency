@@ -366,8 +366,26 @@ def rcs_layout(items, y, angles, force, prefix):
                  ("t+y", add(c, (0, hgt / 2 + 0.07, 0)), (0, 1.0, 0)), ("t-y", add(c, (0, -(hgt / 2 + 0.07), 0)), (0, -1.0, 0))]
         for j, (nid, pos, d) in enumerate(nodes):
             items.append((7.5, add(pos, mul(d, L * 0.35)), t_rcs_thruster()[2]))
-            thr.append(dict(id="%s.rcs.%d" % (prefix, k * 4 + j), pos=add(pos, mul(d, L)), exhaust=d, force=force))
+            ppos, pex = rcs_port(a, j, y)
+            thr.append(dict(id="%s.rcs.%d" % (prefix, k * 4 + j), pos=ppos, exhaust=pex, force=force))
     return thr
+
+RCS_PORT_TANGENT = 0.30
+RCS_PORT_AXIAL = 0.36
+
+def rcs_port(a, j, y, r=R):
+    """Mirror of F9Assembly.rcsPort: flush port j (0 +t, 1 -t, 2 +y, 3 -y) of the pod at angle a (skin position, exhaust)."""
+    rad = (math.cos(a), 0.0, math.sin(a)); tan = (math.sin(a), 0.0, -math.cos(a))
+    if j in (0, 1):
+        s = 1.0 if j == 0 else -1.0
+        th = s * RCS_PORT_TANGENT / r
+        dir_out = add(mul(rad, math.cos(th)), mul(tan, math.sin(th)))
+        dir_tan = mul(norm(cross((0.0, 1.0, 0.0), dir_out)), s)
+        pos = add(mul(dir_out, r), (0.0, y, 0.0))
+        return pos, norm(add(dir_tan, mul(dir_out, 0.25)))
+    s = 1.0 if j == 2 else -1.0
+    pos = add(mul(rad, r), (0.0, y + s * RCS_PORT_AXIAL, 0.0))
+    return pos, norm(add((0.0, s, 0.0), mul(rad, 0.25)))
 
 def build_booster():
     items = []
@@ -629,6 +647,7 @@ class Sim:
         self.sepClearance = None; self.minClearance = 1e9
         self.engineOutHandled = set()
         self.cmd = dict(dir=None)
+        self.boosterCmd = None; self.boosterMode = "none"
         self.sched = []
         self.heat = dict(peakFlux=0.0, load=0.0, skinT=290.0, peakSkinT=290.0, exposedQ=None, flags=[])
         self.n2Used = 0.0
@@ -710,6 +729,7 @@ class Sim:
                 fn(self); self.sched.remove((tt, fn))
         for k in self.rcs_order: self.rcs[k]["duty"] = 0.0
         self.autopilot(dt)
+        self.booster_attitude()
         # engines
         for k, e in self.engines.items():
             b = self.body_of(e["seg"])
@@ -1427,10 +1447,93 @@ class Sim:
                 e["diff"] += (want - e["diff"]) * min(1.0, Sim.DT / 1.0)
         return rem
 
-    def allocate_rcs(self, b, tau, ullage):
-        ths = [k for k in self.rcs_order if self.rcs[k]["seg"] in b.segments]
+    def rcs_alpha(self, b):
+        """Angular acceleration (body x, y, z) the RCS of body b can give in either direction (0.35 x the one-sided
+        torque capacity: a request on the pitch/yaw diagonal still fits without saturating every port). Mirror of F9Flight.rcsAngularAuthority."""
+        m, com, I = b.mp
+        pos = [0.0, 0.0, 0.0]; neg = [0.0, 0.0, 0.0]
         for k in self.rcs_order:
-            if k not in ths: self.rcs[k]["duty"] = 0.0
+            th = self.rcs[k]; seg = th["seg"]
+            if seg not in b.segments or not th["enabled"] or seg.n2 <= 0.1: continue
+            sp = th["spec"]
+            f = seg.vec_to_body(mul(sp["exhaust"], -1.0))
+            tq = mul(cross(sub(seg.to_body(sp["pos"]), com), f), sp["force"])
+            for i in range(3):
+                pos[i] += max(tq[i], 0.0); neg[i] += max(-tq[i], 0.0)
+        return tuple(0.35 * min(pos[i], neg[i]) / max(I[i], 1.0) for i in range(3))
+
+    def booster_attitude(self):
+        """Spent booster after staging: cold-gas RCS attitude control (no aero surfaces). Holds the separation
+        attitude for BOOSTER_FLIP_DELAY s (clears the upper stage), then flips engines-first into the airflow
+        (body +Y against the air-relative velocity) and holds that for entry, rate-limited by the RCS authority.
+        Hands over to the aerodynamics (engine-first is the stable attitude) above BOOSTER_RCS_QMAX."""
+        b = self.bodyB
+        if b is None or self.sep is None or b.landed or b.held: return
+        if self.segB.n2 <= 0.1 or b.q_dyn > BOOSTER_RCS_QMAX: return
+        m, com, I = b.mp
+        comW = b.com_world()
+        vair = sub(b.vel, cross((0.0, 0.0, WE), comW))
+        yw = qact(b.q, (0.0, 1.0, 0.0))
+        if self.boosterCmd is None: self.boosterCmd = yw
+        if self.t - self.sep < BOOSTER_FLIP_DELAY:
+            return                                   # coast clear of the upper stage first (no RCS)
+        if length(vair) < 50.0:
+            d = self.boosterCmd
+        else:
+            d = mul(norm(vair), -1.0)
+            if self.boosterMode == "none":
+                self.boosterMode = "flip"; self.event("boosterFlip", "Booster flip (RCS): engines first into the airflow")
+        e = cross(yw, d); sn = length(e); c = dot(yw, d)
+        if sn < 1e-6:
+            ew = ZERO if c > 0 else mul(qact(b.q, (1.0, 0.0, 0.0)), math.pi)
+        else:
+            ew = mul(e, math.atan2(sn, c) / sn)
+        eb = qact(qconj(b.q), ew)
+        ang = math.atan2(sn, c)
+        if self.boosterMode == "flip" and ang < 10.0 * math.pi / 180:
+            self.boosterMode = "entry"; self.event("boosterEntryAttitude", "Booster engines-first, holding for entry")
+        aA = self.rcs_alpha(b)
+        wc = [0.0, 0.0, 0.0]
+        for i in (0, 2):
+            ei = eb[i]
+            mag = min(BOOSTER_WMAX, math.sqrt(2.0 * 0.6 * aA[i] * abs(ei)), 0.8 * abs(ei))
+            wc[i] = math.copysign(mag, ei)
+        wl = math.hypot(wc[0], wc[2])
+        if wl > BOOSTER_WMAX: wc = [wc[0] * BOOSTER_WMAX / wl, 0.0, wc[2] * BOOSTER_WMAX / wl]
+        # ask only for what the thrusters can give (a saturated request fires every port and wastes the N2)
+        alpha = (clampd((wc[0] - b.w[0]) / 0.8, -aA[0], aA[0]), clampd((0.0 - b.w[1]) / 1.5, -aA[1], aA[1]),
+                 clampd((wc[2] - b.w[2]) / 0.8, -aA[2], aA[2]))
+        tau = sub(hmul(I, alpha), b.aeroTorque)
+        self.allocate_rcs_direct(b, tau)
+
+    def allocate_rcs_direct(self, b, tau):
+        """Fuel-lean RCS allocation (spent booster): fire the ports whose torque points along the wanted torque
+        (>= BOOSTER_RCS_SELECT of the best one), all at one duty that gives |tau|; the small net side force and
+        cross-axis leakage are left to the next step. Mirror of F9Flight.allocateRCSDirect."""
+        m, com, I = b.mp
+        act = [k for k in self.rcs_order if self.rcs[k]["seg"] in b.segments]
+        for k in act: self.rcs[k]["duty"] = 0.0
+        act = [k for k in act if self.rcs[k]["enabled"] and self.rcs[k]["seg"].n2 > 0.1]
+        tn = length(tau)
+        if not act or tn < 1.0: return
+        that = mul(tau, 1.0 / tn)
+        proj = {}
+        for k in act:
+            th = self.rcs[k]; seg = th["seg"]; sp = th["spec"]
+            f = seg.vec_to_body(mul(sp["exhaust"], -1.0))
+            proj[k] = dot(cross(sub(seg.to_body(sp["pos"]), com), f), that) * sp["force"]
+        best = max(proj.values())
+        if best <= 0.0: return
+        sel = [k for k in act if proj[k] >= BOOSTER_RCS_SELECT * best]
+        u = min(1.0, tn / sum(proj[k] for k in sel))
+        if u < BOOSTER_RCS_MIN_DUTY: return
+        for k in sel:
+            self.rcs[k]["duty"] = u
+            self.rcs_warm[k] = 0.0
+
+    def allocate_rcs(self, b, tau, ullage, fw=None):
+        if fw is None: fw = RCS_FORCE_WEIGHT
+        ths = [k for k in self.rcs_order if self.rcs[k]["seg"] in b.segments]
         act = [k for k in ths if self.rcs[k]["enabled"] and self.rcs[k]["seg"].n2 > 0.1]
         for k in ths:
             if k not in act: self.rcs[k]["duty"] = 0.0
@@ -1448,7 +1551,7 @@ class Sim:
         if tn > RCS_DEADBAND * auth / len(cols):
             # projected-gradient NNLS:  min |sum u_j F_j t_j - tau|^2 + w^2 |sum u_j F_j f_j|^2,  0 <= u_j <= 1
             # (the force term keeps the firing pattern balanced: rotation without a net push)
-            w2 = RCS_FORCE_WEIGHT * RCS_FORCE_WEIGHT
+            w2 = fw * fw
             Lc = sum(c[2] * c[2] * (dot(c[1], c[1]) + w2 * dot(c[3], c[3])) for c in cols)
             step = 1.0 / max(Lc, 1e-9)
             uu = [self.rcs_warm.get(c[0], 0.0) for c in cols]
@@ -1597,6 +1700,11 @@ CIRC_TOL = 5_000.0
 RCS_DEADBAND = 0.02
 RCS_ITERS = 16
 RCS_FORCE_WEIGHT = 6.0      # m: weight of the net-force residual against torque
+BOOSTER_FLIP_DELAY = 3.0    # s after separation before the booster flips (upper stage clears)
+BOOSTER_WMAX = 0.025        # rad/s flip rate cap (~1.4 deg/s: the 2 kN cold-gas budget turns a 63e6 kg m^2 booster slowly)
+BOOSTER_RCS_SELECT = 0.6   # fire only ports giving >= 60 % of the best torque per newton along the wanted torque
+BOOSTER_RCS_MIN_DUTY = 0.08
+BOOSTER_RCS_QMAX = 3000.0   # Pa: above this the air holds the booster engine-first, RCS stands down
 
 # ----------------------------------------------------------------------------------------------------------------------
 CASES = {
