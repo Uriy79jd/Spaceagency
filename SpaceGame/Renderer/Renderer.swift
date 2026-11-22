@@ -896,8 +896,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             // orbit line (TSR): the active vehicle's Kepler orbit around the round Earth, additive, depth-tested
             if !fs.orbitLine.isEmpty, let lp = orbitLinePipeline(samples: msaa) {
-                let n = min(fs.orbitLine.count, 512)
-                let len = MemoryLayout<Vec4>.stride * 512
+                let n = min(fs.orbitLine.count, 1024)
+                let len = MemoryLayout<Vec4>.stride * 1024
                 if orbitLineBuffers.isEmpty {
                     for _ in 0..<3 { if let b = device.makeBuffer(length: len, options: .storageModeShared) { orbitLineBuffers.append(b) } }
                 }
@@ -912,7 +912,12 @@ final class Renderer: NSObject, MTKViewDelegate {
                     enc.setVertexBuffer(ob, offset: 0, index: 0)
                     enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                     enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-                    enc.drawPrimitives(type: .lineStrip, vertexStart: 0, vertexCount: n)
+                    // one strip per vehicle (TSR map: focused vehicle + the others)
+                    let ranges: [Range<Int>] = fs.orbitLineRanges.isEmpty ? [0..<n] : fs.orbitLineRanges
+                    for r in ranges where r.lowerBound < n {
+                        let cnt = min(r.upperBound, n) - r.lowerBound
+                        if cnt >= 2 { enc.drawPrimitives(type: .lineStrip, vertexStart: r.lowerBound, vertexCount: cnt) }
+                    }
                 }
             }
             if let sky = skyPipeline(samples: msaa) {

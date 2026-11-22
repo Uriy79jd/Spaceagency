@@ -83,7 +83,8 @@ struct FrameState {
     var earthCentre: DVec3? = nil
     var cameraAltitude: Double = 0
     var siteFade: Float = 1
-    var orbitLine: [Vec4] = []                    // camera-relative points, w = 0…1 along the revolution
+    var orbitLine: [Vec4] = []                    // camera-relative points, w = colour index + 0.999 × fraction along
+    var orbitLineRanges: [Range<Int>] = []        // one line strip per vehicle (empty = one strip over all points)
     // tapped TSR part: capped cylinder a→b (camera-relative), selA.w radius, selB.w pulse 0…1 (0 = nothing selected)
     var selA = Vec4.zero
     var selB = Vec4.zero
@@ -117,6 +118,9 @@ final class GameEngine {
     private(set) var tsrMode = false
     private(set) var tsr: F9Flight?
     var tsrWarp: Double = 1
+    /// Body the camera follows / the player controls (F9Body name); nil = the autopilot's active vehicle.
+    private(set) var tsrFocus: String? = nil
+    private var camAnimDt: Double = 1.0 / 60.0
     let tsrModel = F9Mesh.build(TSRRender.config)
     var mountPoint: DVec3 { DVec3(0, Double(outdoor ? TestSiteMesh.mountHeight : HangarMesh.mountHeight), 0) }
 
@@ -291,6 +295,9 @@ final class GameEngine {
         f.waveOrigin = F9PadSite.center
         tsr = f
         sim = f.engines[0].sim
+        tsrFocus = nil
+        ui.tsrMarkers = []
+        ui.tsrMarkerPicked = nil
         tsrWarp = 1
         ui.tsrWarp = 1
         ui.tsrSelected = nil
@@ -534,21 +541,122 @@ final class GameEngine {
         return out
     }
 
-    /// Camera-relative points of the active vehicle's osculating orbit (after liftoff, once it is clear of the pad).
-    private func tsrOrbitLine(_ f: F9Flight, cam: DVec3) -> [Vec4] {
-        guard f.tPlus != nil else { return [] }
-        let b = f.activeBody
-        guard b.altitude > 2_000 else { return [] }
-        let pts = F9Frames.orbitPoints(b.comWorld, b.velocity, count: 256)
-        if pts.isEmpty { return [] }
+    // MARK: TSR vehicles, focus, map
+
+    static let tsrVehicleNames: [String] = ["stack", "booster", "upper", "payload"]
+
+    /// The body the camera follows: the focused one (Take Control), else the autopilot's active vehicle.
+    func tsrFocusBody(_ f: F9Flight) -> F9Body {
+        if let n = tsrFocus, let b = f.bodies.first(where: { $0.name == n }) { return b }
+        return f.activeBody
+    }
+
+    /// World (render) position of the focused body's CoM.
+    private func tsrFocusWorld(_ f: F9Flight) -> DVec3 {
+        tsrWorld(F9Frames.padPosition(tsrFocusBody(f).comWorld, time: f.time))
+    }
+
+    /// Bodies shown as vehicles on the map (booster, upper stage / stack, payload; not the fairing halves).
+    private func tsrVehicles(_ f: F9Flight) -> [F9Body] {
+        f.bodies.filter { GameEngine.tsrVehicleNames.contains($0.name) }
+    }
+
+    /// Take Control: camera + focus go to that vehicle; every other body keeps flying (S2 on its autopilot, the
+    /// booster ballistic) because the sim integrates all bodies every step regardless of focus.
+    func tsrTakeControl(_ name: String) {
+        guard let f = tsr, f.bodies.contains(where: { $0.name == name }) else { return }
+        tsrFocus = name == f.activeBody.name ? nil : name
+        ui.tsrSelected = nil
+        ui.tsrMarkerPicked = nil
+        camera.screenOffset = .zero
+    }
+
+    /// MAP button: ease out to the whole-Earth view, or back in to the vehicle.
+    func tsrToggleMap() {
+        camera.distanceGoal = camera.mapBlend > 0.5 ? 170 : 1.4e7
+    }
+
+    /// Camera-relative trajectory of every vehicle in flight: the osculating Kepler orbit from the vehicle forward,
+    /// cut where it meets the surface (ballistic booster arc to impact), one strip per vehicle. Point w encodes
+    /// colour index + 0.999 × fraction along (0 = focused vehicle, 1 = others).
+    private func tsrOrbitLines(_ f: F9Flight, cam: DVec3) -> (points: [Vec4], ranges: [Range<Int>]) {
+        guard f.tPlus != nil else { return ([], []) }
+        let focus = tsrFocusBody(f)
         var out: [Vec4] = []
-        out.reserveCapacity(pts.count)
-        let n = Double(max(pts.count - 1, 1))
-        for (i, p) in pts.enumerated() {
-            let w = tsrWorld(F9Frames.padPosition(p, time: f.time))
-            out.append(Vec4((w - cam).float, Float(Double(i) / n)))
+        var ranges: [Range<Int>] = []
+        let R: Double = F9Frames.earthRadius
+        for b in tsrVehicles(f) where !b.landed && b.altitude > 2_000 && ranges.count < 4 {
+            let pts = F9Frames.orbitPoints(b.comWorld, b.velocity, count: 256)
+            if pts.count < 2 { continue }
+            let colour: Float = b === focus ? 0 : 1
+            let start = out.count
+            let n = Double(max(pts.count - 1, 1))
+            for (i, p) in pts.enumerated() {
+                if i > 0 && simd_length(p) < R { break }
+                let w = tsrWorld(F9Frames.padPosition(p, time: f.time))
+                let along: Float = Float(Double(i) / n) * 0.999
+                out.append(Vec4((w - cam).float, colour + along))
+            }
+            if out.count - start >= 2 { ranges.append(start..<out.count) } else { out.removeLast(out.count - start) }
         }
-        return out
+        return (out, ranges)
+    }
+
+    /// Screen point (view points, top-left origin) of a camera-relative position; nil behind the camera.
+    private func tsrProject(_ rel: DVec3, view: float4x4) -> CGPoint? {
+        let aspect = Float(viewSize.width / max(viewSize.height, 1))
+        let vp: float4x4 = camera.projection(aspect: aspect) * view
+        let clip: Vec4 = vp * Vec4(rel.float, 1)
+        guard clip.w > 1e-4 else { return nil }
+        let nx = Double(clip.x / clip.w), ny = Double(clip.y / clip.w)
+        let sx: Double = (nx * 0.5 + 0.5) * Double(viewSize.width)
+        let sy: Double = (0.5 - ny * 0.5) * Double(viewSize.height)
+        return CGPoint(x: sx, y: sy)
+    }
+
+    /// Vehicle markers: shown once there is more than one vehicle or the view is zooming out to the map.
+    private func tsrUpdateMarkers(_ f: F9Flight, cam: DVec3, view: float4x4) {
+        let vehicles = tsrVehicles(f)
+        guard vehicles.count > 1 || camera.mapBlend > 0.02 else {
+            if !ui.tsrMarkers.isEmpty { ui.tsrMarkers = [] }
+            return
+        }
+        let focus = tsrFocusBody(f)
+        let ec = GameEngine.earthCentreWorld
+        let R: Double = F9Frames.earthRadius
+        var list: [TSRMarker] = []
+        for b in vehicles {
+            // close in, the focused vehicle fills the view: no marker over it (it would eat part taps)
+            if b === focus && camera.mapBlend < 0.3 { continue }
+            let w = tsrWorld(F9Frames.padPosition(b.comWorld, time: f.time))
+            // hidden behind the planet: the eye → vehicle segment enters the sphere first
+            let d: DVec3 = w - cam
+            let L: Double = simd_length(d)
+            if L > 1 {
+                let dir: DVec3 = d / L
+                let oc: DVec3 = cam - ec
+                let bq: Double = simd_dot(oc, dir)
+                let cq: Double = simd_dot(oc, oc) - R * R
+                let disc: Double = bq * bq - cq
+                if disc > 0 {
+                    let t: Double = -bq - disc.squareRoot()
+                    if t > 0 && t < L - 50 { continue }
+                }
+            }
+            guard let p = tsrProject(d, view: view) else { continue }
+            let label: String
+            switch b.name {
+            case "stack": label = "TSR"
+            case "booster": label = "BOOSTER"
+            case "upper": label = "S2"
+            default: label = "BANANA"
+            }
+            let detail = b.landed ? "DOWN" : String(format: "%.0f KM", max(b.altitude, 0) / 1000)
+            let mx: Double = (Double(p.x) * 2).rounded() / 2
+            let my: Double = (Double(p.y) * 2).rounded() / 2
+            list.append(TSRMarker(id: b.name, label: label, detail: detail, x: mx, y: my, focused: b === focus))
+        }
+        if list != ui.tsrMarkers { ui.tsrMarkers = list }
     }
 
     private func pushTSR(_ f: F9Flight) {
@@ -672,7 +780,9 @@ final class GameEngine {
             camera.planet = (GameEngine.earthCentreWorld, F9Frames.earthRadius)
             camera.yaw = 0.62; camera.pitch = 0.12; camera.distance = 170
             camera.screenOffset = SIMD2(0, 0)
-            camera.follow(tsrWorld(f.activeCoMPad))
+            camera.distanceGoal = nil
+            camera.mapBlend = 0
+            camera.follow(tsrFocusWorld(f))
             return
         }
         if tv1Mode, let f = flight {
@@ -790,6 +900,7 @@ final class GameEngine {
         if lastFrame == 0 { lastFrame = now }
         let realDt = min(now - lastFrame, 0.1)
         lastFrame = now
+        camAnimDt = realDt
         accumulator += realDt
         var steps = 0
         while accumulator >= simDt && steps < 12 {
@@ -1246,11 +1357,14 @@ final class GameEngine {
             f.cameraAltitude = camAlt
             // the flat Texas site (30 km ground plane, pads, stand) fades out onto the sphere between 6 and 22 km
             f.siteFade = Float(1 - smoothstepd(6_000, 22_000, camAlt))
-            f.orbitLine = tsrOrbitLine(fl, cam: cam)
-            let ab = fl.activeBody
+            let lines = tsrOrbitLines(fl, cam: cam)
+            f.orbitLine = lines.points
+            f.orbitLineRanges = lines.ranges
+            tsrUpdateMarkers(fl, cam: cam, view: f.view)
+            let ab = tsrFocusBody(fl)
             f.altitude = ab.altitude
             f.vacuum = ab.altitude > 120_000
-            let com = tsrWorld(fl.activeCoMPad)
+            let com = tsrFocusWorld(fl)
             f.shadowCenter = com.float
             f.shadowCenterWorld = com
             f.shadowExtent = 70
@@ -1331,14 +1445,28 @@ final class GameEngine {
         if tsrMode, let fl = tsr {
             camera.override = nil
             camera.overrideFov = nil
-            let target = tsrWorld(fl.activeCoMPad)
+            camera.animate(dt: camAnimDt)
+            let vehicle = tsrFocusWorld(fl)
             // orbit frame follows the local vertical under the vehicle, so pitch / yaw stay level with the horizon
             let ec = GameEngine.earthCentreWorld
             camera.planet = (ec, F9Frames.earthRadius)
-            let rel = target - ec
+            let rel = vehicle - ec
             let rl = simd_length(rel)
             if rl > 1 { camera.frame = GameEngine.upFrame(rel / rl) }
+            // seamless map: zooming out past ~100 km slides the pivot to the Earth's centre by ~2,000 km
+            let w: Double = smoothstepd(1.0e5, 2.0e6, camera.distance)
+            camera.mapBlend = w
+            camera.mapRadius = F9Frames.earthRadius
+            let inMap = w > 0.5
+            camera.pitchMin = inMap ? -2.7 : -0.35
+            camera.pitchMax = inMap ? 0.3 : 1.45
+            if camera.pitch < camera.pitchMin || camera.pitch > camera.pitchMax {
+                let c: Double = clampd(camera.pitch, camera.pitchMin, camera.pitchMax)
+                camera.pitch += (c - camera.pitch) * 0.15
+            }
+            let target: DVec3 = vehicle + (ec - vehicle) * w
             camera.follow(target)
+            if abs(ui.tsrMapBlend - w) > 0.02 || (w == 0) != (ui.tsrMapBlend == 0) { ui.tsrMapBlend = w }
             camera.near = 0.5
             return
         }

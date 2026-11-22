@@ -213,8 +213,11 @@ struct TSRPartBubble: View {
             if let sel = ui.tsrSelected, let anchor = ui.tsrSelectedAnchor,
                let p = ui.tsr.parts.first(where: { $0.id == sel }) {
                 let w: CGFloat = 170
-                let x = min(max(anchor.x + w / 2 + 18, w / 2 + 8), geo.size.width - w / 2 - 8)
-                let y = min(max(anchor.y, 70), geo.size.height - 90)
+                let xWant: CGFloat = anchor.x + w / 2 + 18
+                let xMax: CGFloat = geo.size.width - w / 2 - 8
+                let x: CGFloat = min(max(xWant, w / 2 + 8), xMax)
+                let yMax: CGFloat = geo.size.height - 90
+                let y: CGFloat = min(max(anchor.y, 70), yMax)
                 ZStack {
                     // leader line from the part to the bubble
                     Path { path in
@@ -254,6 +257,73 @@ struct TSRPartBubble: View {
                     .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.62)))
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(red: 0.35, green: 0.65, blue: 1.0).opacity(0.7), lineWidth: 1))
                     .position(x: x, y: y)
+                }
+            }
+        }
+    }
+}
+
+
+/// Map layer: the MAP / VEHICLE button and a tappable marker per vehicle (booster, S2, banana). Tapping a marker
+/// offers TAKE CONTROL, which moves the camera and focus to that vehicle while the others keep flying.
+struct TSRMapOverlay: View {
+    @ObservedObject var ui: GameUIModel
+    let engine: GameEngine
+    private let accent = Color(red: 0.35, green: 0.80, blue: 1.0)
+    private let other = Color(red: 1.0, green: 0.62, blue: 0.22)
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                ForEach(ui.tsrMarkers) { m in
+                    let px: CGFloat = min(max(CGFloat(m.x), 30), geo.size.width - 30)
+                    let py: CGFloat = min(max(CGFloat(m.y), 30), geo.size.height - 30)
+                    marker(m).position(x: px, y: py)
+                }
+                Button { engine.tsrToggleMap() } label: {
+                    Text(ui.tsrMapBlend > 0.5 ? "VEHICLE" : "MAP")
+                        .font(.system(size: 9, weight: .bold)).tracking(1.0).foregroundColor(.white)
+                        .padding(.horizontal, 12).frame(height: 28)
+                        .background(Capsule().fill(Color.black.opacity(0.5)))
+                        .overlay(Capsule().stroke(accent.opacity(0.6), lineWidth: 1))
+                        .frame(minWidth: UIMetrics.minTap, minHeight: UIMetrics.minTap)
+                        .contentShape(Rectangle())
+                }
+                .position(x: 52, y: 70)
+            }
+        }
+    }
+
+    @ViewBuilder private func marker(_ m: TSRMarker) -> some View {
+        let col = m.focused ? accent : other
+        VStack(spacing: 3) {
+            Button {
+                ui.tsrMarkerPicked = ui.tsrMarkerPicked == m.id ? nil : m.id
+            } label: {
+                VStack(spacing: 2) {
+                    ZStack {
+                        Circle().stroke(col, lineWidth: 1.5).frame(width: 14, height: 14)
+                        Circle().fill(col).frame(width: 5, height: 5)
+                    }
+                    Text(m.label).font(.system(size: 8, weight: .bold)).tracking(0.8).foregroundColor(col)
+                    Text(m.detail).font(.system(size: 7, weight: .medium)).monospacedDigit().foregroundColor(.white.opacity(0.7))
+                }
+                .frame(minWidth: UIMetrics.minTap, minHeight: UIMetrics.minTap)
+                .contentShape(Rectangle())
+            }
+            if ui.tsrMarkerPicked == m.id {
+                if m.focused {
+                    Text("IN CONTROL").font(.system(size: 8, weight: .bold)).foregroundColor(.white.opacity(0.7))
+                        .padding(.horizontal, 8).frame(height: 24)
+                        .background(Capsule().fill(Color.black.opacity(0.55)))
+                } else {
+                    Button { engine.tsrTakeControl(m.id) } label: {
+                        Text("TAKE CONTROL").font(.system(size: 8.5, weight: .bold)).tracking(0.6).foregroundColor(.black)
+                            .padding(.horizontal, 10).frame(height: 26)
+                            .background(Capsule().fill(Color.white))
+                            .frame(minHeight: UIMetrics.minTap)
+                            .contentShape(Rectangle())
+                    }
                 }
             }
         }

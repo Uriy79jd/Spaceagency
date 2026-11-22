@@ -82,6 +82,16 @@ struct TV1Telemetry: Equatable {
 }
 
 /// TSR (The Stainless Rocket) launch-to-orbit state for the HUD / panels (pushed at ~10 Hz).
+/// A vehicle marker on the map / far view (screen point in view points).
+struct TSRMarker: Equatable, Identifiable {
+    var id: String                  // F9Body name: "stack", "booster", "upper", "payload"
+    var label: String
+    var detail: String
+    var x: Double
+    var y: Double
+    var focused: Bool
+}
+
 struct TSRUIState: Equatable {
     var phase = "READY"
     var clock = "T- 00:00:05"
@@ -161,7 +171,10 @@ final class GameUIModel: ObservableObject {
     // TSR launch pad
     @Published var tsr = TSRUIState()
     @Published var tsrSelected: String? = nil
-    @Published var showMainMenu = false               // title screen (fresh launch; MENU button returns to it)
+    @Published var showMainMenu = false
+    @Published var tsrMapBlend: Double = 0              // 0 flight camera … 1 whole-Earth map
+    @Published var tsrMarkers: [TSRMarker] = []
+    @Published var tsrMarkerPicked: String? = nil       // marker tapped (shows TAKE CONTROL)               // title screen (fresh launch; MENU button returns to it)
     @Published var tsrSelectedAnchor: CGPoint? = nil  // screen point (view points) of the tapped part, for its bubble
     @Published var tsrWarp: Double = 1
     @Published var cameraMode = 0                 // 0 = MAIN, then the vehicle's mounts

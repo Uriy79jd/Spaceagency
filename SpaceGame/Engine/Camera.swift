@@ -23,14 +23,43 @@ final class OrbitCamera {
     /// orbit / pitch controls stay level with the horizon anywhere around a round Earth. Identity on the flat sites.
     var frame = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)
 
+    /// Map view blend 0…1 (TSR): the rig moves the pivot from the vehicle toward the Earth's centre as the player
+    /// zooms out, and the eye then sits `distance` beyond the planet's radius from that pivot, so one continuous
+    /// pinch goes from the vehicle to a whole-Earth view that drags around the planet (no hard switch).
+    var mapBlend: Double = 0
+    var mapRadius: Double = 0
+    /// Eased distance target (MAP button); any pinch cancels it.
+    var distanceGoal: Double? = nil
+    var pitchMin: Double = -0.35
+    var pitchMax: Double = 1.45
+
+    /// Pitch actually used: in the map the view lifts toward "above the vehicle" (≈ +1.2 rad at full blend) so the
+    /// zoom-out keeps the vehicle under the camera instead of swinging it to the limb.
+    var effectivePitch: Double { clampd(pitch + mapBlend * 1.2, -1.5, 1.5) }
+
+    /// Distance from the pivot to the eye (orbit distance + the map blend's planet radius).
+    var pivotDistance: Double { distance + mapBlend * mapRadius }
+
+    /// Ease `distance` toward `distanceGoal` in log space (≈ 1.2 s for any range).
+    func animate(dt: Double) {
+        guard let g = distanceGoal else { return }
+        let ld: Double = log(max(distance, 1e-3))
+        let lg: Double = log(max(g, 1e-3))
+        let k: Double = 1 - exp(-dt * 3.5)
+        let next: Double = ld + (lg - ld) * k
+        distance = clampd(exp(next), 2.5, maxDistance)
+        if abs(lg - next) < 0.01 { distance = clampd(g, 2.5, maxDistance); distanceGoal = nil }
+    }
+
     /// Local vertical (world) the camera treats as up.
     var upVector: DVec3 { simd_act(frame, DVec3(0, 1, 0)) }
 
     var eye: DVec3 {
         if let o = override { return o.eye }
-        let cp = cos(pitch)
-        let local = DVec3(cp * sin(yaw), sin(pitch), cp * cos(yaw))
-        var e = target + simd_act(frame, local) * distance
+        let pe = effectivePitch
+        let cp = cos(pe)
+        let local = DVec3(cp * sin(yaw), sin(pe), cp * cos(yaw))
+        var e = target + simd_act(frame, local) * pivotDistance
         if let pl = planet {
             let rel = e - pl.centre
             let r = simd_length(rel)
@@ -47,7 +76,7 @@ final class OrbitCamera {
 
     func orbit(dx: Double, dy: Double) {
         yaw -= dx * 0.008
-        pitch = clampd(pitch + dy * 0.006, -0.35, 1.45)
+        pitch = clampd(pitch + dy * 0.006, pitchMin, pitchMax)
         applyPivot()            // the view shift rotates with the camera; the pivot stays on the object
     }
 
@@ -64,8 +93,9 @@ final class OrbitCamera {
 
     /// Camera right / up for the current yaw and pitch (independent of the target, so no feedback loop).
     private var basis: (right: DVec3, up: DVec3) {
-        let cp = cos(pitch)
-        let back = simd_act(frame, DVec3(cp * sin(yaw), sin(pitch), cp * cos(yaw)))       // pivot → eye
+        let pe = effectivePitch
+        let cp = cos(pe)
+        let back = simd_act(frame, DVec3(cp * sin(yaw), sin(pe), cp * cos(yaw)))       // pivot → eye
         let fwd = -back
         let right = simd_normalize(simd_cross(fwd, upVector))
         return (right, simd_cross(right, fwd))
@@ -109,6 +139,7 @@ final class OrbitCamera {
 
     func zoom(scale: Double) {
         // far out (orbit views) one pinch covers more ground: exaggerate the gesture above 5 km
+        distanceGoal = nil
         let s = max(scale, 0.01)
         let k: Double = distance > 5_000 ? 2.0 : 1.0
         distance = clampd(distance / pow(s, k), 2.5, maxDistance)

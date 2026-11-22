@@ -24,6 +24,8 @@ struct ContentView: View {
 
             if !ui.uiHidden && ui.site == "tsr" {
                 // same coordinate space as the Metal view (full screen), so the bubble sits on the projected part
+                TSRMapOverlay(ui: ui, engine: controller.engine)
+                    .ignoresSafeArea()
                 TSRPartBubble(ui: ui, engine: controller.engine)
                     .ignoresSafeArea()
             }
