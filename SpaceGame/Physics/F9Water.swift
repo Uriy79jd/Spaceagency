@@ -98,9 +98,16 @@ enum F9Water {
             let va = a * simd_dot(vRel, a)
             let vn = vRel - va
             let an = 2 * r * ds * f, aa = endA * f          // cross-flow area; this slice's share of the end area
-            var fd = vn * (-(0.5 * rho * cdNormal * an * simd_length(vn) + linear * an))
-            fd += va * (-(0.5 * rho * cdAxial * aa * simd_length(va) + linear * aa))
-            fd += vRel * (-(addedDamping * rho * vSub))
+            let vnLen: Double = simd_length(vn)
+            let vaLen: Double = simd_length(va)
+            let qn: Double = 0.5 * rho * cdNormal * an * vnLen
+            let kn: Double = -(qn + linear * an)
+            let qa: Double = 0.5 * rho * cdAxial * aa * vaLen
+            let ka: Double = -(qa + linear * aa)
+            let kd: Double = -(addedDamping * rho * vSub)
+            var fd: SIMD3<Double> = vn * kn
+            fd += va * ka
+            fd += vRel * kd
             // explicit-step limit: never more than the impulse that stops this slice's share of the body
             let lim = mShare * simd_length(vRel) / F9Flight.dt
             let fdl = simd_length(fd)
