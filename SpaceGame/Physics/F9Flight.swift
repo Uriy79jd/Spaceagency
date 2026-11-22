@@ -241,7 +241,12 @@ final class F9Body {
     var com = DVec3.zero
     var inertia = DVec3(1, 1, 1)
     var held = false
-    var landed = false
+    var landed = false                         // has come down (ground or water); sticky
+    var touching = false                       // a hull point is on the ground this step
+    var resting = false                        // asleep on an Earth-fixed pose (co-rotates with the Earth)
+    var restPosition = DVec3.zero              // pad frame (Earth-fixed), body origin
+    var restOrientation = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)   // body → pad frame
+    var stillTime = 0.0
     var aeroTorque = DVec3.zero
     var dynamicPressure: Double = 0
     var mach: Double = 0
@@ -652,7 +657,11 @@ final class F9Flight {
             _ = aero(b, comW: comW, com: com)
             return
         }
-        if b.landed { return }
+        let thrusting = engines.contains { b.contains($0.segment) && $0.sim.thrust > 0 }
+        if b.resting {
+            if !thrusting { F9Ground.carry(b, time: time); return }
+            b.resting = false; b.stillTime = 0
+        }
         var F = r * (-F9Frames.mu * m / (rr * rr * rr))
         var Tb = DVec3.zero
         var fng = DVec3.zero
@@ -676,6 +685,14 @@ final class F9Flight {
         let (fa, ta) = aero(b, comW: comW, com: com)
         fng += fa
         Tb += ta
+        let gc = F9Ground.contact(b, time: time)
+        if gc.touching {
+            if !b.landed { event("impact", b.name + String(format: " touched down at %.1f m/s", gc.impactSpeed)) }
+            b.landed = true
+            Tb += gc.torque
+            fng += simd_act(b.orientation.inverse, gc.force)
+        }
+        b.touching = gc.touching
         b.nonGravAccelBody = fng / m
         F += simd_act(b.orientation, fng)
         b.velocity += F * (dt / m)
@@ -686,9 +703,13 @@ final class F9Flight {
         let wq = simd_quatd(ix: b.omega.x, iy: b.omega.y, iz: b.omega.z, r: 0)
         b.orientation = simd_normalize(b.orientation + (b.orientation * wq) * (0.5 * dt))
         b.position = comNew - simd_act(b.orientation, com)
-        if simd_length(b.comWorld) - F9Frames.earthRadius < 0 {
-            b.landed = true
-            event("impact", "\(b.name) hit the ground/sea")
+        // sleep once still on the ground (relative to the rotating Earth): then carried round on an Earth-fixed pose
+        let (vRel, wRel) = F9Ground.relativeMotion(b)
+        if b.touching && !thrusting && vRel < F9Ground.sleepSpeed && wRel < F9Ground.sleepRate {
+            b.stillTime += dt
+            if b.stillTime >= F9Ground.sleepTime { F9Ground.sleep(b, time: time) }
+        } else {
+            b.stillTime = 0
         }
     }
 

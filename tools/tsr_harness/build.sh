@@ -10,6 +10,6 @@ enum RaptorMesh { static let height: Float = 3.10; static let pivotY: Float = -0
 SHIM
 swiftc -O -module-name TSRHarness "$R/tools/tsr_harness/main.swift" /tmp/tsr_harness/shim.swift \
   $G/Physics/RaptorSim.swift $G/Physics/NozzleFlow.swift $G/Physics/Atmosphere.swift $G/Physics/Gimbal.swift \
-  $G/Physics/ImpingementSystem.swift $G/Physics/F9Flight.swift $G/Engine/MathUtil.swift \
+  $G/Physics/ImpingementSystem.swift $G/Physics/F9Flight.swift $G/Physics/F9Ground.swift $G/Physics/PlanetSurface.swift $G/Engine/MathUtil.swift \
   $G/Parts/PartDefinition.swift $G/Parts/PartLibrary.swift $G/Parts/TV1Assembly.swift $G/Parts/F9Assembly.swift \
   -o /tmp/tsr_harness/tsr

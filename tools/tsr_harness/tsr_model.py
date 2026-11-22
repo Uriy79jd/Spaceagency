@@ -508,6 +508,7 @@ class Body:
         self.pos = ZERO; self.vel = ZERO; self.q = QID; self.w = ZERO     # origin pos (ECI), CoM vel, body->ECI, body rates
         self.mp = None
         self.held = False; self.landed = False
+        self.touching = False; self.resting = False; self.rest_pos = ZERO; self.rest_q = QID; self.still = 0.0
         self.aeroTorque = ZERO; self.q_dyn = 0.0; self.mach = 0.0; self.alpha = 0.0; self.vrelBody = ZERO
         self.nonGravAccelBody = ZERO
         self.alt = 0.0
@@ -738,7 +739,12 @@ class Sim:
             b.alt = length(b.com_world()) - RE
             self.aero(b, comW, m, com)       # telemetry only
             return
-        if b.landed: return
+        import tsr_ground as tg
+        thrusting = any(e["seg"] in b.segments and e["sim"].thrust > 0 for e in self.engines.values())
+        if b.resting:
+            if not thrusting:
+                tg.carry(b, self.t); return
+            b.resting = False; b.still = 0.0
         F = mul(r, -MU * m / rr ** 3)
         Tb = ZERO
         Fng_b = ZERO
@@ -766,6 +772,13 @@ class Sim:
         fa, ta = self.aero(b, comW, m, com)
         Fng_b = add(Fng_b, fa)
         Tb = add(Tb, ta)
+        gF, gT, touching, vimp = tg.contact(b, self.t)
+        if touching:
+            if not b.landed: self.event("impact", "%s touched down at %.1f m/s" % (b.name, vimp))
+            b.landed = True
+            Tb = add(Tb, gT)
+            Fng_b = add(Fng_b, qact(qconj(b.q), gF))
+        b.touching = touching
         b.nonGravAccelBody = mul(Fng_b, 1 / m)
         F = add(F, qact(b.q, Fng_b))
         # integrate (semi-implicit Euler about the CoM)
@@ -778,9 +791,12 @@ class Sim:
         dq = qmul(b.q, wq)
         b.q = qnorm((b.q[0] + dq[0] * 0.5 * dt, b.q[1] + dq[1] * 0.5 * dt, b.q[2] + dq[2] * 0.5 * dt, b.q[3] + dq[3] * 0.5 * dt))
         b.pos = sub(comNew, qact(b.q, com))
-        if length(b.com_world()) - RE < 0.0:
-            b.landed = True
-            self.event("impact", "%s hit the ground/sea" % b.name)
+        vrel, wrel = tg.relative_motion(b)
+        if b.touching and not thrusting and vrel < tg.SLEEP_SPEED and wrel < tg.SLEEP_RATE:
+            b.still += dt
+            if b.still >= tg.SLEEP_TIME: tg.sleep(b, self.t)
+        else:
+            b.still = 0.0
 
     def aero(self, b, comW, m, com):
         p, T, rho, a = atmosphere(b.alt)
