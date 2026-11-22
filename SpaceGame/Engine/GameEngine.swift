@@ -351,9 +351,9 @@ final class GameEngine {
             sphere(w, e.slot.ring || e.segment === f.segB ? 0.8 : 1.4, e.id)
         }
         for t in f.thrusters {
-            guard let pose = poses[t.segment.name] else { continue }
-            let w = tsrWorld(pose.position + simd_act(pose.orientation, t.segment.toBody(t.spec.position) - t.segment.offset))
-            sphere(w, 0.45, t.id)
+            guard let pose = poses[t.segment.name], let port = tsrRCSPort(t, f) else { continue }
+            let w = tsrWorld(pose.position + simd_act(pose.orientation, t.segment.toBody(port.position) - t.segment.offset))
+            sphere(w, 0.3, t.id)          // flush port: small target, but still tappable (nearest hit wins)
         }
         if f.fairing == "attached", let pose = poses["fairing.plusX"] {
             var y = 0.5
@@ -715,6 +715,7 @@ final class GameEngine {
             sim = rep.sim
             f.advance(dt * tsrWarp)
             for sp in f.takeSplashes() { emitSplash(sp) }
+            emitTSRRCS(dt: dt, f)
             return
         }
         if tv1Mode, let f = flight, let e = engineEntity {
@@ -873,6 +874,35 @@ final class GameEngine {
             }
         }
 
+    }
+
+    /// Flush port of a TSR RCS thruster (segment frame): id "<seg>.rcs.N", pod N/4, port N%4.
+    func tsrRCSPort(_ t: F9Thruster, _ f: F9Flight) -> (position: DVec3, exhaust: DVec3)? {
+        guard let n = t.id.split(separator: ".").last.flatMap({ Int($0) }) else { return nil }
+        let y = t.segment === f.segB ? F9Assembly.boosterRCSY : F9Assembly.upperRCSY
+        return F9Assembly.rcsPort(pod: n / 4, port: n % 4, y: y)
+    }
+
+    /// TSR cold-gas RCS: sharp, short N2 puffs from each firing flush port (F9Assembly.rcsPort), riding the vehicle's
+    /// velocity (pad frame). Puff length scales with the duty; in thin air they flash out wider and fade faster.
+    private func emitTSRRCS(dt: Double, _ f: F9Flight) {
+        let fdt = Float(dt)
+        let poses = f.segmentPoses()
+        for t in f.thrusters where t.enabled && t.duty > 0.02 {
+            guard let pose = poses[t.segment.name], let b = f.body(of: t.segment), let port = tsrRCSPort(t, f) else { continue }
+            let pw = tsrWorld(pose.position + simd_act(pose.orientation, t.segment.toBody(port.position) - t.segment.offset)).float
+            let dw = simd_normalize(simd_act(pose.orientation, t.segment.vecToBody(port.exhaust))).float
+            let vAir = b.velocity - simd_cross(DVec3(0, 0, F9Frames.earthRate), b.comWorld)
+            let vw = F9Frames.padVector(vAir, time: f.time).float
+            let thin = Float(clampd(b.altitude / 40_000, 0, 1))
+            let duty = Float(min(t.duty, 1))
+            particles.emit(.vapor, rate: 220 * duty, dt: fdt) { r in
+                let jitter = Vec3(r.signed(), r.signed(), r.signed()) * (0.08 + 0.25 * thin)
+                return Particle(pos: pw + dw * 0.05, vel: simd_normalize(dw + jitter) * (55 + r.unit() * 35) + vw, age: 0,
+                                life: (0.12 + r.unit() * 0.16) * (1 - 0.4 * thin), size0: 0.04, size1: 0.6 + 0.9 * thin + 0.3 * r.unit(),
+                                kind: .vapor, rot: r.unit() * 6.28, seed: r.unit())
+            }
+        }
     }
 
     /// A body hitting the sea (F9Flight splash): white droplet spray thrown up and out, plus a low mist ring rolling

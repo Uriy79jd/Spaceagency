@@ -92,6 +92,8 @@ enum F9Mesh {
     static let stainlessDark = Material(baseColor: Vec3(0.58, 0.57, 0.55), metallic: 1.0, roughness: 0.33, kind: .brushed)
     static let weld = Material(baseColor: Vec3(0.62, 0.58, 0.52), metallic: 1.0, roughness: 0.38, kind: .brushed)
     static let heatShield = Material(baseColor: Vec3(0.06, 0.06, 0.065), metallic: 0.1, roughness: 0.7, kind: .paint)
+    static let rcsPanelSteel = Material(baseColor: Vec3(0.52, 0.51, 0.49), metallic: 1.0, roughness: 0.38, kind: .brushed)
+    static let portBlack = Material(baseColor: Vec3(0.025, 0.025, 0.028), metallic: 0.2, roughness: 0.65, kind: .paint)
     static let bananaYellow = Material(baseColor: Vec3(0.93, 0.76, 0.12), metallic: 0.0, roughness: 0.55)
     static let bananaBrown = Material(baseColor: Vec3(0.28, 0.18, 0.07), metallic: 0.0, roughness: 0.7)
 
@@ -180,7 +182,7 @@ enum F9Mesh {
 
     static func interstage(_ c: F9Config) -> [MeshPart] {
         let r = c.radius, h = c.interstageHeight
-        var skin = MeshData(), welds = MeshData(), rcs = MeshData(), nozzles = MeshData()
+        var skin = MeshData(), welds = MeshData(), rcs = MeshData(), panels = MeshData(), ports = MeshData(), rims = MeshData()
         // outer shell (top → bottom) and inner wall (bottom → top, faces inward)
         skin.append(MeshBuilder.lathe([SIMD2(r - 0.05, h), SIMD2(r, h - 0.03), SIMD2(r, 0)], segments: 96))
         skin.append(MeshBuilder.lathe([SIMD2(r - 0.05, 0.1), SIMD2(r - 0.05, h)], segments: 96))
@@ -189,16 +191,15 @@ enum F9Mesh {
         // raceway continues to the top lip
         rcs.append(MeshBuilder.box(size: Vec3(c.racewayWidth, h - 0.4, c.racewayDepth)),
                    transform: float4x4(translation: Vec3(0, (h - 0.4) / 2, r + c.racewayDepth / 2)))
-        // four cold-gas RCS pods, each with three thrusters (two tangential, one radial)
-        for i in 0..<4 {
-            let a = Float(i) * .pi / 2 + .pi / 4
-            rcsPod(&rcs, &nozzles, angle: a, y: c.boosterRCSHeight, radius: r, size: Vec3(0.7, 1.0, 0.36))
-        }
+        // four flush cold-gas RCS panels recessed into the skin (Ren 03:04: no protruding pods), four ports each
+        for k in 0..<4 { rcsPanel(&panels, &ports, &rims, pod: k, y: c.boosterRCSHeight, radius: r) }
         return [
             MeshPart(name: "interstageSkin", data: skin, material: stainless),
             MeshPart(name: "interstageWelds", data: welds, material: weld),
             MeshPart(name: "boosterRCS", data: rcs, material: stainlessDark),
-            MeshPart(name: "boosterRCSNozzles", data: nozzles, material: .darkSteel),
+            MeshPart(name: "boosterRCSPanels", data: panels, material: rcsPanelSteel),
+            MeshPart(name: "boosterRCSPorts", data: ports, material: portBlack),
+            MeshPart(name: "boosterRCSRims", data: rims, material: .darkSteel),
         ]
     }
 
@@ -206,7 +207,8 @@ enum F9Mesh {
 
     static func secondStage(_ c: F9Config) -> [MeshPart] {
         let r = c.radius, h = c.s2Height
-        var skin = MeshData(), welds = MeshData(), fittings = MeshData(), nozzles = MeshData(), dark = MeshData()
+        var skin = MeshData(), welds = MeshData(), fittings = MeshData(), dark = MeshData()
+        var panels = MeshData(), ports = MeshData(), rims = MeshData()
         // flat forward bulkhead + barrel + open aft skirt
         skin.append(MeshBuilder.lathe([SIMD2(0, h), SIMD2(r - 0.04, h), SIMD2(r, h - 0.04), SIMD2(r, 0)], segments: 96))
         skin.append(MeshBuilder.lathe([SIMD2(r - 0.04, 0), SIMD2(r - 0.04, 1.9)], segments: 96))           // skirt inner wall
@@ -223,15 +225,14 @@ enum F9Mesh {
         // raceway on +Z
         fittings.append(MeshBuilder.box(size: Vec3(c.racewayWidth, h - 1.0, c.racewayDepth)),
                         transform: float4x4(translation: Vec3(0, 0.5 + (h - 1.0) / 2, r + c.racewayDepth / 2)))
-        for i in 0..<4 {
-            let a = Float(i) * .pi / 2 + .pi / 4
-            rcsPod(&fittings, &nozzles, angle: a, y: c.s2RCSY, radius: r, size: Vec3(0.55, 0.8, 0.3))
-        }
+        for k in 0..<4 { rcsPanel(&panels, &ports, &rims, pod: k, y: c.s2RCSY, radius: r) }
         return [
             MeshPart(name: "s2Skin", data: skin, material: stainless),
             MeshPart(name: "s2Welds", data: welds, material: weld),
             MeshPart(name: "s2Fittings", data: fittings, material: stainlessDark),
-            MeshPart(name: "s2RCSNozzles", data: nozzles, material: .darkSteel),
+            MeshPart(name: "s2RCSPanels", data: panels, material: rcsPanelSteel),
+            MeshPart(name: "s2RCSPorts", data: ports, material: portBlack),
+            MeshPart(name: "s2RCSRims", data: rims, material: .darkSteel),
             MeshPart(name: "s2AftDome", data: dark, material: stainlessDark),
         ]
     }
@@ -419,6 +420,42 @@ enum F9Mesh {
             m.append(MeshBuilder.beam(from: p0, to: p1, width: c.weldBead * 1.6))
             y += c.weldPitch
             k += 1
+        }
+    }
+
+    /// Flush RCS panel for sim pod `k` (F9Assembly.rcsPodAngle) at height y: a slightly darker inset plate in the skin
+    /// outlined by a dark recess groove, with four nozzle ports (dark bore + thin steel lip + a scarf groove showing which
+    /// way the gas leaves). Port centres come from F9Assembly.rcsPort, so the puffs leave exactly from them.
+    /// Lathe convention: mesh angle am = π/2 − sim angle (x = r·sin am, z = r·cos am  ==  (cos a, 0, sin a)).
+    static func rcsPanel(_ panel: inout MeshData, _ dark: inout MeshData, _ rims: inout MeshData, pod k: Int, y: Float, radius r: Float) {
+        let am = Float.pi / 2 - Float(F9Assembly.rcsPodAngle(k))
+        let hw = Float(F9Assembly.rcsPanelHalfWidth), hh = Float(F9Assembly.rcsPanelHalfHeight)
+        let dth = hw / r, g: Float = 0.016               // groove half-width (m)
+        panel.append(latheArc([SIMD2(r + 0.003, y + hh), SIMD2(r + 0.003, y - hh)], from: am - dth, to: am + dth, segments: 8))
+        // recess groove: top / bottom bands and the two side bands, a hair proud of the plate
+        let rg = r + 0.005
+        dark.append(latheArc([SIMD2(rg, y + hh + g), SIMD2(rg, y + hh - g)], from: am - dth - g / r, to: am + dth + g / r, segments: 8))
+        dark.append(latheArc([SIMD2(rg, y - hh + g), SIMD2(rg, y - hh - g)], from: am - dth - g / r, to: am + dth + g / r, segments: 8))
+        for s in [Float(-1), 1] {
+            dark.append(latheArc([SIMD2(rg, y + hh), SIMD2(rg, y - hh)], from: am + s * dth - g / r, to: am + s * dth + g / r, segments: 1))
+        }
+        func yTo(_ d: Vec3) -> float4x4 {
+            let up = Vec3(0, 1, 0)
+            let ax = simd_cross(up, d), sn = simd_length(ax)
+            if sn > 1e-5 { return float4x4(rotationAxis: ax / sn, angle: atan2f(sn, simd_dot(up, d))) }
+            return simd_dot(up, d) < 0 ? float4x4(rotationAxis: Vec3(1, 0, 0), angle: .pi) : matrix_identity_float4x4
+        }
+        for j in 0..<4 {
+            let port = F9Assembly.rcsPort(pod: k, port: j, y: Double(y), radius: Double(r))
+            let p = port.position.float, ex = port.exhaust.float
+            let out = simd_normalize(Vec3(p.x, 0, p.z))
+            let face = yTo(out)
+            dark.append(MeshBuilder.cylinder(radius: 0.052, height: 0.012, segments: 14), transform: float4x4(translation: p + out * 0.004) * face)
+            rims.append(MeshBuilder.torus(major: 0.06, minor: 0.009, majorSegments: 16, minorSegments: 5),
+                        transform: float4x4(translation: p + out * 0.006) * face)
+            // scarf groove: the skin is cut away downstream of the port along the exhaust direction
+            let along = simd_normalize(ex - out * simd_dot(ex, out))
+            dark.append(MeshBuilder.beam(from: p + out * 0.005, to: p + along * 0.11 + out * 0.005, width: 0.034))
         }
     }
 

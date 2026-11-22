@@ -81,6 +81,36 @@ enum F9Assembly {
                            inertia: DVec3(mp.inertia.xx, mp.inertia.yy, mp.inertia.zz), length: length)
     }
 
+    /// Flush RCS ports as drawn (F9Mesh.rcsPanel) and where the cold-gas puffs leave the skin: per pod a recessed
+    /// panel with four nozzle ports (+t, −t tangential at ±rcsPortTangent, +y, −y axial at ±rcsPortAxial). The sim's
+    /// thrust points keep the quad-pod attach geometry (lever arm ~0.3 m larger; harness mirror unchanged).
+    static var boosterRCSY: Double { boosterTankTop + 4.5 }      // pod centre, booster segment frame
+    static var upperRCSY: Double { upperTankTop + 0.9 }          // pod centre, upper segment frame
+    static let rcsPortTangent = 0.30
+    static let rcsPortAxial = 0.36
+    static let rcsPanelHalfWidth = 0.42
+    static let rcsPanelHalfHeight = 0.50
+    /// Pod angle k (sim convention: radial = (cos a, 0, sin a), tangent +x = (sin a, 0, −cos a)).
+    static func rcsPodAngle(_ k: Int) -> Double { Double.pi / 4 + Double(k) * Double.pi / 2 }
+    /// Port j (0 +t, 1 −t, 2 +y, 3 −y) of pod k on a hull of radius r at height y (segment frame): position on the
+    /// skin and the exhaust direction (tangential ports scarfed along the skin, axial ports along ±Y, both with a
+    /// little outward cant so the gas clears the hull).
+    static func rcsPort(pod k: Int, port j: Int, y: Double, radius r: Double = radius) -> (position: DVec3, exhaust: DVec3) {
+        let a = rcsPodAngle(k)
+        let rad = DVec3(cos(a), 0, sin(a)), tan = DVec3(sin(a), 0, -cos(a))
+        switch j {
+        case 0, 1:
+            let s: Double = j == 0 ? 1 : -1
+            let th = s * rcsPortTangent / r
+            let dirOut = rad * cos(th) + tan * sin(th)                            // radial at the port
+            let dirTan = simd_normalize(simd_cross(DVec3(0, 1, 0), dirOut)) * s   // along the skin, away from the panel centre
+            return (dirOut * r + DVec3(0, y, 0), simd_normalize(dirTan + dirOut * 0.25))
+        default:
+            let s: Double = j == 2 ? 1 : -1
+            return (rad * r + DVec3(0, y + s * rcsPortAxial, 0), simd_normalize(DVec3(0, s, 0) + rad * 0.25))
+        }
+    }
+
     /// Four RCS quad pods at 45° + k·90° on the hull at height y; each pod carries t+x, t−x (tangential) and t+y, t−y
     /// (axial) cold-gas thrusters. Returns the thrusters in the pod order (pod k → ids k·4 … k·4+3).
     private static func addRCS(_ a: VehicleAssembly, y: Double, force: Double, prefix: String) -> [Thruster] {
@@ -129,7 +159,7 @@ enum F9Assembly {
         a.add("forwardDome", L.dome(radius: liquidRadius, height: 1.2), PartTransform(translation: DVec3(0, boosterTankTop, 0)))
         a.add("interstage", L.interstage(radius: radius, height: interstageHeight, wall: 0.005), PartTransform(translation: DVec3(0, boosterTankTop, 0)))
         a.add("avionics", L.equipment(mass: 4_000, radius: 2.5), PartTransform(translation: DVec3(0, boosterTankTop + 1.0, 0)))
-        let rcs = addRCS(a, y: boosterTankTop + 4.5, force: boosterRCSForce, prefix: "booster")
+        let rcs = addRCS(a, y: boosterRCSY, force: boosterRCSForce, prefix: "booster")
         var s = finish(a, name: "booster", length: boosterTop)
         s.engines = engines
         s.rcs = rcs
@@ -159,7 +189,7 @@ enum F9Assembly {
               PartTransform(translation: DVec3(0, upperTankTop, 0)))
         a.add("avionics", L.equipment(mass: 2_500, radius: 2.4), PartTransform(translation: DVec3(0, upperTankTop + 0.6, 0)))
         a.add("payloadAdapter", L.payloadAdapter(mass: 400, radius: 1.0, height: adapterHeight), PartTransform(translation: DVec3(0, upperTop, 0)))
-        let rcs = addRCS(a, y: upperTankTop + 0.9, force: upperRCSForce, prefix: "upper")
+        let rcs = addRCS(a, y: upperRCSY, force: upperRCSForce, prefix: "upper")
         var s = finish(a, name: "upper", length: upperTop + adapterHeight)
         s.engines = engines
         s.rcs = rcs
