@@ -26,6 +26,7 @@ struct FrameUniforms {
     float4 earth;            // xyz Earth centre, camera-relative (m), w radius (0 = no planet: flat-site sky)
     float4 earthUp;          // xyz local vertical at the camera, w camera altitude above the sphere (m)
     float4 earthMisc;        // x site fade (1 = flat site fully drawn, 0 = hidden), y star visibility, z 1 = vehicle far from the flat site (no ground clip), w unused
+    float4 sunDir;           // xyz unit vector toward the sun (world = camera-relative directions), w angular radius (rad). Set from Renderer.sunDirection; lightDir.xyz equals it
 };
 // Depth buffer convention: REVERSED-Z with an infinite far plane (1 = near, 0 = infinitely far / nothing drawn).
 
@@ -151,8 +152,7 @@ inline float glowIntensity(float tK) {
 }
 
 // Sky radiance seen from the given altitude (km). Sun fixed high in the sky.
-inline float3 skyRadiance(float3 d, float altKm, float vacuum, float time) {
-    float3 sunDir = normalize(float3(0.45, 0.62, 0.65));   // must match the key light in Renderer.swift
+inline float3 skyRadiance(float3 d, float altKm, float vacuum, float time, float3 sunDir) {
     float a = vacuum > 0.5 ? 200.0 : altKm;
     float thin = clamp(a / 60.0, 0.0, 1.0);
     float up = clamp(d.y, -1.0, 1.0);
@@ -216,7 +216,7 @@ inline float earthLand(float3 n) {
 
 /// Sky / planet radiance seen along the unit ray d (camera-relative world directions).
 inline float3 earthSkyRadiance(float3 d, constant FrameUniforms& f) {
-    float3 sunDir = normalize(float3(0.45, 0.62, 0.65));        // matches the key light in Renderer.swift
+    float3 sunDir = f.sunDir.xyz;                               // = f.lightDir.xyz (Renderer.sunDirection)
     float3 up = f.earthUp.xyz;
     float h = max(f.earthUp.w, 0.0);
     float R = f.earth.w;

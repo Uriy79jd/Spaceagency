@@ -175,7 +175,7 @@ inline float3 treeLight(float3 albedo, float3 N, float3 V, float3 pos, float ao,
 inline float3 treeFog(float3 col, float3 worldPos, constant FrameUniforms& f) {
     float dist = length(worldPos);
     float fogO = 1.0 - exp(-dist * 0.0015);
-    float3 hz = skyRadiance(normalize(float3(worldPos.x, 0.0, worldPos.z) + float3(0.0, 0.03, 0.0)), f.sky.x, f.sky.y, f.sky.z);
+    float3 hz = skyRadiance(normalize(float3(worldPos.x, 0.0, worldPos.z) + float3(0.0, 0.03, 0.0)), f.sky.x, f.sky.y, f.sky.z, f.sunDir.xyz);
     return mix(col, hz, fogO * 0.7);
 }
 

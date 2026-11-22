@@ -16,8 +16,8 @@ inline float3 cubeDir(uint face, float2 uv) {
 
 // Radiance around the engine: open-roof hangar (sky through the roof gaps, overhead light panels,
 // corrugated walls, concrete floor, bright open doorway at +Z).
-inline float3 hangarEnv(float3 d, float4 sky) {
-    float3 skyC = skyRadiance(d, sky.x, sky.y, sky.z);
+inline float3 hangarEnv(float3 d, float4 sky, float3 sunDir) {
+    float3 skyC = skyRadiance(d, sky.x, sky.y, sky.z, sunDir);
     float3 c;
     if (d.y > 0.25) {
         // roof: trusses block part of the sky; light panels
@@ -40,8 +40,10 @@ inline float3 hangarEnv(float3 d, float4 sky) {
 }
 
 kernel void envGenerate(texturecube<float, access::write> dst [[texture(0)]],
-                        constant float4& sky [[buffer(0)]],
+                        constant float4* envP [[buffer(0)]],    // [0] sky (alt km, vacuum, time, mode), [1] sun dir (xyz)
                         uint3 gid [[thread_position_in_grid]]) {
+    float4 sky = envP[0];
+    float3 sunDir = envP[1].xyz;
     uint size = dst.get_width();
     if (gid.x >= size || gid.y >= size) return;
     float2 uv = (float2(gid.xy) + 0.5) / float(size) * 2.0 - 1.0;
@@ -49,12 +51,11 @@ kernel void envGenerate(texturecube<float, access::write> dst [[texture(0)]],
     float3 c;
     if (sky.w > 1.5) {
         // outdoors: sky above, sunlit ploughed field below
-        float3 sunDir = normalize(float3(0.45, 0.62, 0.65));
-        if (d.y > -0.02) c = skyRadiance(d, sky.x, sky.y, sky.z);
+        if (d.y > -0.02) c = skyRadiance(d, sky.x, sky.y, sky.z, sunDir);
         else c = float3(0.30, 0.215, 0.15) * (3.5 * max(sunDir.y, 0.0) / 3.14159 + 0.35) * smoothstep(-1.0, -0.02, d.y) + float3(0.05);
         c = min(c, float3(60.0));
     } else {
-        c = hangarEnv(d, sky);
+        c = hangarEnv(d, sky, sunDir);
     }
     dst.write(float4(c, 1.0), gid.xy, gid.z);
 }

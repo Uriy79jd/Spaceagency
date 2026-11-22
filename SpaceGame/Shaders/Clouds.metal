@@ -88,8 +88,8 @@ fragment float4 cloudFragment(FSQOut in [[stage_in]],
     float3 sunL = f.lightColor.rgb * f.lightDir.w * 0.55;
     float cosT = dot(rd, Ld);
     float ph = min(0.72 * hgPhase(cosT, 0.6) + 0.28 * hgPhase(cosT, -0.25), 3.0);
-    float3 skyUp = skyRadiance(float3(0.0, 1.0, 0.0), f.sky.x, f.sky.y, f.sky.z);
-    float3 skyHz = skyRadiance(normalize(float3(rd.x, 0.02, rd.z)), f.sky.x, f.sky.y, f.sky.z);
+    float3 skyUp = skyRadiance(float3(0.0, 1.0, 0.0), f.sky.x, f.sky.y, f.sky.z, f.sunDir.xyz);
+    float3 skyHz = skyRadiance(normalize(float3(rd.x, 0.02, rd.z)), f.sky.x, f.sky.y, f.sky.z, f.sunDir.xyz);
     float jit = marchJitter(in.position.xy, f.scene.y);
     float2 drift = c.q.yz;
 

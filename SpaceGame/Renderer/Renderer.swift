@@ -8,6 +8,11 @@ import QuartzCore
 /// the HDR image → auto-exposure → bloom → composite (heat haze, ACES) → [FXAA] → drawable.
 /// Frame pacing: capped at 60 fps (30 when idle), quality drops on GPU time or thermal state.
 final class Renderer: NSObject, MTKViewDelegate {
+    /// The single sun direction (world, pad frame: x E, y up, z S), unit vector toward the sun. Fed to FrameUniforms.sunDir
+    /// and lightDir and to the environment generator; nothing else may hard-code it.
+    static let sunDirection = simd_normalize(Vec3(0.45, 0.62, 0.65))
+    /// Apparent solar radius: 0.53 deg diameter.
+    static let sunAngularRadius: Float = 0.53 * 0.5 * .pi / 180
     let device: MTLDevice
     let queue: MTLCommandQueue
     let engine: GameEngine
@@ -504,11 +509,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         lastEnvAltitude = altKm
         lastEnvVacuum = vacuum
         lastEnvOutdoor = outdoor
-        var sky = Vec4(Float(altKm), vacuum ? 1 : 0, Float(time), outdoor ? 2 : 1)
+        var envP: [Vec4] = [Vec4(Float(altKm), vacuum ? 1 : 0, Float(time), outdoor ? 2 : 1), Vec4(Renderer.sunDirection, 0)]
         if let enc = cb.makeComputeCommandEncoder() {
             enc.setComputePipelineState(gen)
             enc.setTexture(base, index: 0)
-            enc.setBytes(&sky, length: MemoryLayout<Vec4>.stride, index: 0)
+            enc.setBytes(&envP, length: MemoryLayout<Vec4>.stride * 2, index: 0)
             enc.dispatchThreads(MTLSize(width: envSize, height: envSize, depth: 6), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
             enc.endEncoding()
         }
@@ -582,7 +587,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.viewProj = proj * viewM
         fu.invViewProj = fu.viewProj.inverse
         fu.cameraWorld = Vec4(fs.cameraWorld.float, 1)
-        let lightDir = simd_normalize(Vec3(0.45, 0.62, 0.65))   // matches the sun in skyRadiance()
+        let lightDir = Renderer.sunDirection                     // the one sun: key light, sky, env, flare
+        fu.sunDir = Vec4(lightDir, Renderer.sunAngularRadius)
         let altKm = Float(fs.altitude / 1000)
         let sunDim: Float = fs.vacuum ? 1.15 : 1.0
         fu.lightDir = Vec4(lightDir, (outdoor ? 4.6 : 3.0) * sunDim)

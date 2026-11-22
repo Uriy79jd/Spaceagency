@@ -141,7 +141,7 @@ fragment float4 grassFragment(GrassOut in [[stage_in]],
     // aerial perspective as on the PBR ground
     float dist = length(in.worldPos);
     float fogO = 1.0 - exp(-dist * 0.0015);
-    float3 hz = skyRadiance(normalize(float3(in.worldPos.x, 0.0, in.worldPos.z) + float3(0.0, 0.03, 0.0)), f.sky.x, f.sky.y, f.sky.z);
+    float3 hz = skyRadiance(normalize(float3(in.worldPos.x, 0.0, in.worldPos.z) + float3(0.0, 0.03, 0.0)), f.sky.x, f.sky.y, f.sky.z, f.sunDir.xyz);
     col = mix(col, hz, fogO * 0.7);
     return float4(col, 1.0);
 }

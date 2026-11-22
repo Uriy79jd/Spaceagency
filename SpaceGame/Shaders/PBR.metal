@@ -489,7 +489,7 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
     if (f.scene.x > 0.5) {
         // outdoor aerial perspective: hazy toward the horizon colour of the sky
         float fogO = 1.0 - exp(-dist * 0.0015);
-        float3 hz = skyRadiance(normalize(float3(in.worldPos.x, 0.0, in.worldPos.z) + float3(0.0, 0.03, 0.0)), f.sky.x, f.sky.y, f.sky.z);
+        float3 hz = skyRadiance(normalize(float3(in.worldPos.x, 0.0, in.worldPos.z) + float3(0.0, 0.03, 0.0)), f.sky.x, f.sky.y, f.sky.z, f.sunDir.xyz);
         color = mix(color, hz, fogO * 0.7);
     } else {
         float fog = 1.0 - exp(-dist * 0.004);
@@ -521,5 +521,5 @@ fragment float4 skyFragment(SkyVOut in [[stage_in]], constant FrameUniforms& f [
     float4 w = f.invViewProj * float4(in.ndc, 1.0, 1.0);
     float3 d = normalize(w.xyz / w.w);
     if (f.earth.w > 0.0) return float4(earthSkyRadiance(d, f), 1.0);     // round Earth + limb + stars (TSR)
-    return float4(skyRadiance(d, f.sky.x, f.sky.y, f.sky.z), 1.0);
+    return float4(skyRadiance(d, f.sky.x, f.sky.y, f.sky.z, f.sunDir.xyz), 1.0);
 }
