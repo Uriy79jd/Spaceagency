@@ -62,7 +62,36 @@ enum PlanetSurface {
     /// Distance from the Earth centre to the terrain (m); over the ocean this is the seafloor (sea level = radius).
     static func surfaceRadius(_ n: DVec3) -> Double { radius + height(n) }
     /// Terrain or sea level, whichever is higher (what a falling body hits first, ignoring waves).
+    /// NOT the solid contact: water is a separate physical system (buoyancy/drag), the seafloor below it is real ground.
     static func solidOrWaterRadius(_ n: DVec3) -> Double { radius + max(height(n), 0) }
+
+    // MARK: - Solid ground contact (land AND seafloor; the ocean is never a void)
+
+    /// Radius of the solid ground along n: dry land, or the seafloor under water. Same query the terrain mesh is built
+    /// from (Renderer/PlanetTerrain.swift), so what the sim touches is what is drawn.
+    static func groundRadius(_ n: DVec3) -> Double { surfaceRadius(n) }
+
+    /// Signed height of point p (Earth-centred, pad frame, m) above the solid ground (negative = below / penetrating).
+    static func groundClearance(_ p: DVec3) -> Double {
+        let r = simd_length(p)
+        return r > 0 ? r - groundRadius(p / r) : -radius
+    }
+
+    /// Solid-ground normal at direction n (finite differences of height over `spacing` metres along the surface).
+    static func groundNormal(_ n: DVec3, spacing: Double = 2.0) -> DVec3 {
+        let up = simd_normalize(n)
+        var t = simd_cross(up, abs(up.y) < 0.9 ? DVec3(0, 1, 0) : DVec3(1, 0, 0))
+        t = simd_normalize(t)
+        let b = simd_cross(up, t)
+        let e = spacing / radius
+        let r0 = groundRadius(up)
+        let pt = simd_normalize(up + t * e) * groundRadius(simd_normalize(up + t * e))
+        let pb = simd_normalize(up + b * e) * groundRadius(simd_normalize(up + b * e))
+        let p0 = up * r0
+        var nrm = simd_normalize(simd_cross(pt - p0, pb - p0))
+        if simd_dot(nrm, up) < 0 { nrm = -nrm }
+        return nrm
+    }
 
     /// 0..1 weight of the pad plane (1 inside 6 km, 0 beyond 14 km).
     static func padWeight(_ n: SIMD3<Float>) -> Float { 1.0 - smooth(pad6Sq, padInv, padDist2(n)) }
