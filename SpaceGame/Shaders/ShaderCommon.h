@@ -168,7 +168,6 @@ inline float3 skyRadiance(float3 d, float altKm, float vacuum, float time, float
     }
     float sd = max(dot(d, sunDir), 0.0);
     c += float3(1.0, 0.93, 0.85) * pow(sd, 8.0) * 0.6 * (1.0 - thin * 0.8);
-    c += float3(1.0, 0.97, 0.92) * smoothstep(0.9995, 0.99975, sd) * 400.0;
     // stars once the sky is dark
     if (thin > 0.4 && up > -0.05) {
         float3 sp = d * 420.0;
@@ -237,7 +236,7 @@ inline float3 earthSkyRadiance(float3 d, constant FrameUniforms& f) {
     sky *= exp(-max(altKm - 60.0, 0.0) / 25.0);                   // above the air: black space (the limb is added below)
     float sd = max(dot(d, sunDir), 0.0);
     sky += float3(1.0, 0.93, 0.85) * pow(sd, 8.0) * 0.6 * (1.0 - thin * 0.8);
-    sky += float3(1.0, 0.97, 0.92) * smoothstep(0.9995, 0.99975, sd) * 400.0;
+    // (the solar disk itself is added by the sky pass only: sunDiskRadiance, below)
     // stars once the sky is black (above ~80 km)
     if (f.earthMisc.y > 0.01) {
         float3 sp = d * 420.0;
@@ -283,6 +282,44 @@ inline float3 earthSkyRadiance(float3 d, constant FrameUniforms& f) {
     float haze = 1.0 - exp(-column / 70000.0);
     float3 hazeC = mix(horizon * 2.2, atmBlue * 0.55, thin) * (0.25 + 0.75 * smoothstep(-0.15, 0.3, dot(n, sunDir)));
     return mix(col, hazeC, clamp(haze, 0.0, 1.0));
+}
+
+// ---------- the sun (sky pass only; skyRadiance / earthSkyRadiance carry just the broad glow) ----------
+/// Atmospheric transmittance toward the sun. muS = cos(sun zenith) at the camera, h camera altitude (m), R planet radius.
+/// Exponential air (H = 8 km) with Rayleigh + Gulf-coast haze zenith optical depth; Kasten–Young air mass above the
+/// horizon, Chapman grazing column through the tangent height when the sun sits below the camera's horizontal (orbit).
+inline float3 sunTransmittance(float muS, float h, float R) {
+    const float H = 8000.0;
+    const float3 tauZ = float3(0.09, 0.13, 0.24);           // sea-level zenith optical depth (R, G, B), Rayleigh + light haze
+    float col;                                              // sea-level-equivalent column, in units of H
+    if (muS >= 0.0) {
+        float elev = asin(clamp(muS, 0.0, 1.0)) * 57.29578;
+        col = exp(-h / H) / (muS + 0.50572 * pow(elev + 6.07995, -1.6364));
+    } else {
+        float hm = (R + h) * sqrt(max(1.0 - muS * muS, 0.0)) - R;   // tangent height of the sun ray
+        float side = sqrt(M_PI_F * R / (2.0 * H));                     // one-sided grazing column / (n0 H)
+        col = side * max(2.0 * exp(-max(hm, -2.0 * H) / H) - exp(-h / H), 0.0);
+    }
+    return exp(-tauZ * min(col, 400.0));
+}
+
+/// Solar disk (0.53 deg, limb darkening u = 0.6, HDR) plus a tight aureole, reddened by transmittance. Radiance to
+/// ADD along the unit ray d; the caller hides it where the ray hits the planet / ground.
+inline float3 sunDiskRadiance(float3 d, float3 sunDir, float angR, float3 trans, float air) {
+    float ang = 2.0 * asin(min(length(d - sunDir) * 0.5, 1.0));     // precise at small angles (acos is not)
+    float r = ang / max(angR, 1e-5);
+    float3 sunC = float3(1.0, 0.97, 0.93);
+    float3 c = float3(0.0);
+    if (r < 1.0) {
+        float mu = sqrt(max(1.0 - r * r, 0.0));
+        float limb = 1.0 - 0.6 * (1.0 - mu);                          // linear limb darkening
+        float edge = 1.0 - smoothstep(0.90, 1.0, r);                  // ~1 px soft edge at phone resolutions
+        c += sunC * limb * edge * 1500.0;
+    }
+    // aureole (forward scattering): only in air, grows a little with haze along the path
+    float glow = 6.0 * exp(-ang / 0.010) + 1.2 * exp(-ang / 0.045);
+    c += sunC * glow * air;
+    return c * trans;
 }
 
 // ---------- site collision geometry (world metres) ----------

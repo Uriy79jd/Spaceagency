@@ -520,6 +520,19 @@ vertex SkyVOut skyVertex(uint vid [[vertex_id]]) {
 fragment float4 skyFragment(SkyVOut in [[stage_in]], constant FrameUniforms& f [[buffer(1)]]) {
     float4 w = f.invViewProj * float4(in.ndc, 1.0, 1.0);
     float3 d = normalize(w.xyz / w.w);
-    if (f.earth.w > 0.0) return float4(earthSkyRadiance(d, f), 1.0);     // round Earth + limb + stars (TSR)
-    return float4(skyRadiance(d, f.sky.x, f.sky.y, f.sky.z, f.sunDir.xyz), 1.0);
+    float3 s = f.sunDir.xyz;
+    if (f.earth.w > 0.0) {
+        float3 c = earthSkyRadiance(d, f);                                // round Earth + limb + stars (TSR)
+        if (earthHit(d, f) < 0.0) {                                       // sun hidden behind the planet
+            float h = max(f.earthUp.w, 0.0);
+            float3 tr = sunTransmittance(dot(s, f.earthUp.xyz), h, f.earth.w);
+            c += sunDiskRadiance(d, s, f.sunDir.w, tr, exp(-h / 8000.0));
+        }
+        return float4(c, 1.0);
+    }
+    float3 c = skyRadiance(d, f.sky.x, f.sky.y, f.sky.z, s);
+    float hm = (f.sky.y > 0.5 ? 200.0 : f.sky.x) * 1000.0;
+    float3 tr = sunTransmittance(s.y, hm, 6371000.0);
+    c += sunDiskRadiance(d, s, f.sunDir.w, tr, exp(-hm / 8000.0)) * smoothstep(-0.004, 0.0, d.y);   // flat ground hides it
+    return float4(c, 1.0);
 }
