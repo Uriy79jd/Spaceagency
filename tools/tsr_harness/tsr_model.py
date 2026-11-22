@@ -773,15 +773,17 @@ class Sim:
         fa, ta = self.aero(b, comW, m, com)
         Fng_b = add(Fng_b, fa)
         Tb = add(Tb, ta)
-        gF, gT, touching, vimp = tg.contact(b, self.t)
+        import tsr_water as tw
+        wF, wT, wet, entry, buoy = tw.forces(b, self.t, self.t, getattr(self, "wave_origin", ZERO))
+        # everything but the contact, as an ECI acceleration: friction / rolling resistance stop against it (static hold)
+        acc = mul(add(add(F, qact(b.q, Fng_b)), wF), 1.0 / m)
+        gF, gT, touching, vimp = tg.contact(b, self.t, acc)
         if touching:
             if not b.landed: self.event("impact", "%s touched down at %.1f m/s" % (b.name, vimp))
             b.landed = True
             Tb = add(Tb, gT)
             Fng_b = add(Fng_b, qact(qconj(b.q), gF))
         b.touching = touching
-        import tsr_water as tw
-        wF, wT, wet, entry, buoy = tw.forces(b, self.t, self.t, getattr(self, "wave_origin", ZERO))
         if wet > 0:
             if b.wet == 0 and b.dry_time > 0.5 and entry is not None:
                 vrel = sub(b.vel, cross(tg.EW, comW))

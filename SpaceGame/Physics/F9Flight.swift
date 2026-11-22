@@ -247,6 +247,7 @@ final class F9Body {
     var restPosition = DVec3.zero              // pad frame (Earth-fixed), body origin
     var restOrientation = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)   // body → pad frame
     var stillTime = 0.0
+    var contactApproach = 0.0                  // m/s, largest approach speed of the current ground-contact episode
     var wetFraction = 0.0                      // share of the hull volume under water
     var dryTime = 1e9                          // s since last wet (splash only on a real entry)
     var sinkReported = false
@@ -696,7 +697,10 @@ final class F9Flight {
         let (fa, ta) = aero(b, comW: comW, com: com)
         fng += fa
         Tb += ta
-        let gc = F9Ground.contact(b, time: time)
+        let wr = F9Water.forces(b, time: time, waveTime: waveClock, padOrigin: waveOrigin)
+        // everything but the contact, as an ECI acceleration: friction / rolling resistance hold against it
+        let extAccel = (F + simd_act(b.orientation, fng) + wr.force) / m
+        let gc = F9Ground.contact(b, time: time, extAccel: extAccel)
         if gc.touching {
             if !b.landed { event("impact", b.name + String(format: " touched down at %.1f m/s", gc.impactSpeed)) }
             b.landed = true
@@ -704,7 +708,6 @@ final class F9Flight {
             fng += simd_act(b.orientation.inverse, gc.force)
         }
         b.touching = gc.touching
-        let wr = F9Water.forces(b, time: time, waveTime: waveClock, padOrigin: waveOrigin)
         if wr.wetFraction > 0 {
             if b.wetFraction == 0 && b.dryTime > 0.5, let pe = wr.entryPoint {
                 let vRel = b.velocity - simd_cross(F9Ground.earthW, comW)

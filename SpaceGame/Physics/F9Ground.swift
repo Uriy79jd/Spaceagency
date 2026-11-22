@@ -22,6 +22,13 @@ enum F9Ground {
     static let sleepRate = 0.01               // rad/s, relative to the ground
     static let sleepTime = 1.0                // s still before sleeping
     static let maxSpin = 30.0                 // rad/s relative to the Earth: guard for the explicit gyro term
+    /// Above this approach speed (m/s) a point's approach is removed at the velocity level in one step: the
+    /// explicit 50 Hz penalty spring alone let a 139 m/s banana bury itself metres deep and rebound at ~0.4.
+    static let hardHit = 2.0
+    /// The most the penalty spring may push a point out by itself (m/s): penetration recovery, not a launch.
+    static let pushOut = 1.0
+    /// Rolling resistance (sand / sediment): round bodies stop on slopes below ~3.4° and can sleep.
+    static let rollingResistance = 0.06
 
     static var earthW: DVec3 { DVec3(0, 0, F9Frames.earthRate) }
 
@@ -75,7 +82,10 @@ enum F9Ground {
     }
 
     /// Penalty + friction contact of every hull point against the solid ground (land or seafloor).
-    static func contact(_ b: F9Body, time t: Double) -> Result {
+    /// `extAccel`: ECI acceleration from every non-contact force (gravity, thrust, aero, water), so friction and
+    /// rolling resistance can hold a body still against it (static hold: no creep, so it can sleep).
+    /// The separating speed a point gets is capped at restitution × the episode's approach speed.
+    static func contact(_ b: F9Body, time t: Double, extAccel: DVec3 = .zero) -> Result {
         var res = Result()
         // highest ground is ~1.5 km: skip the terrain queries while the whole body is well above it
         if b.altitude - b.length > 2_000 { return res }
@@ -90,39 +100,69 @@ enum F9Ground {
         let wW = simd_act(b.orientation, b.omega)
         let comW = b.comWorld
         // pass 1: penetrating points
-        var hits: [(pb: DVec3, pW: DVec3, clr: Double, n: DVec3)] = []
+        var hits: [(pb: DVec3, pW: DVec3, clr: Double, n: DVec3, r: Double)] = []
         for s in b.segments {
+            let rs = radius(s)
             for pb in contactPoints(s) {
                 let pW = b.toWorld(pb)
                 let q = earthFixed(pW, time: t)
                 let clr = PlanetSurface.groundClearance(q)
                 if clr >= 0 { continue }
-                hits.append((pb, pW, clr, eciVector(PlanetSurface.groundNormal(q / simd_length(q)), time: t)))
+                hits.append((pb, pW, clr, eciVector(PlanetSurface.groundNormal(q / simd_length(q)), time: t), rs))
             }
         }
-        if hits.isEmpty { return res }
+        if hits.isEmpty { b.contactApproach = 0; return res }
         res.touching = true
+        // approach speed of this contact episode (largest since first touch): rebound is capped to e × it
+        for h in hits {
+            let vRel = b.velocity + simd_cross(wW, h.pW - comW) - simd_cross(earthW, h.pW)
+            res.impactSpeed = max(res.impactSpeed, -simd_dot(vRel, h.n))
+        }
+        b.contactApproach = max(b.contactApproach, res.impactSpeed)
         // pass 2: each point carries 1/N of its effective mass, so the body's total contact frequency stays ω0
         // however many points touch (8 coincident points on the banana would otherwise be √8 × stiffer)
         let share = 1 / Double(hits.count)
         let dt = F9Flight.dt
+        var mRoll = 0.0
+        var nSum = DVec3.zero
         for h in hits {
             let d = h.pb - com, n = h.n
             let vRel = b.velocity + simd_cross(wW, h.pW - comW) - simd_cross(earthW, h.pW)
             let vn = simd_dot(vRel, n)
-            res.impactSpeed = max(res.impactSpeed, -vn)
             let me = mEff(d, n) * share
-            let fn = max(0, me * omega0 * omega0 * (-h.clr) - 2 * zeta * me * omega0 * vn)
+            let pen = -h.clr
+            var fn = max(0, me * omega0 * omega0 * pen - 2 * zeta * me * omega0 * vn)
+            if -vn > hardHit { fn = max(fn, me * (-vn) / dt) }                       // stop a hard approach this step
+            let vSep = max(restitution * b.contactApproach, min(omega0 * pen, pushOut))
+            fn = min(fn, me * max(vSep - vn, 0) / dt)                                // never out faster than e × approach
+            mRoll += rollingResistance * fn * h.r
+            nSum += n
             var f = n * fn
-            let vt = vRel - n * vn
+            // friction: Coulomb, at most what stops the point's PREDICTED slip this step (static hold, no creep)
+            let vp = vRel + extAccel * dt
+            let vt = vp - n * simd_dot(vp, n)
             let vts = simd_length(vt)
             if vts > 1e-9 {
                 let mt = mEff(d, vt / vts) * share
-                // viscous below the slip limit, Coulomb above; never more than stops the point this step
-                f -= vt * (min(mu * fn, 2 * zeta * mt * omega0 * vts, mt * vts / dt) / vts)
+                f -= vt * (min(mu * fn, mt * vts / dt) / vts)
             }
             res.force += f
             res.torque += simd_cross(d, simd_act(qInv, f))
+        }
+        // rolling resistance: one torque against the rolling rate (relative to the Earth, about axes in the ground
+        // plane), at most what stops it this step after the other contact torques
+        let nl = simd_length(nSum)
+        if nl > 1e-9 && mRoll > 0 {
+            let nb = simd_act(qInv, nSum / nl)
+            let wRel = b.omega - simd_act(qInv, earthW)
+            let wp = wRel + res.torque / I * dt
+            let wt = wp - nb * simd_dot(wp, nb)
+            let wts = simd_length(wt)
+            if wts > 1e-12 {
+                let u = wt / wts
+                let iAx = 1 / simd_reduce_add(u * u / I)
+                res.torque -= u * min(mRoll, iAx * wts / dt)
+            }
         }
         return res
     }
