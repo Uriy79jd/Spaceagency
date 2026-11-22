@@ -11,7 +11,8 @@ import simd
 // Earth-fixed pose (F9Body.rest*) and is carried round with the Earth exactly (no drift).
 
 enum F9Ground {
-    /// Penalty spring: natural frequency of the body on ~4 carrying points (rad/s). ω·dt = 0.4 at 50 Hz.
+    /// Penalty spring per contact point: natural frequency for the point's effective mass (rad/s). ω·dt = 0.4 at
+    /// 50 Hz (≈ 0.8 with four points carrying).
     static let omega0 = 20.0
     /// Coefficient of restitution of a hard landing (≈ 0.1) → damping ratio ζ = −ln e / √(π² + ln² e) ≈ 0.59.
     static let restitution = 0.1
@@ -20,6 +21,7 @@ enum F9Ground {
     static let sleepSpeed = 0.05              // m/s, relative to the ground
     static let sleepRate = 0.01               // rad/s, relative to the ground
     static let sleepTime = 1.0                // s still before sleeping
+    static let maxSpin = 30.0                 // rad/s relative to the Earth: guard for the explicit gyro term
 
     static var earthW: DVec3 { DVec3(0, 0, F9Frames.earthRate) }
 
@@ -77,35 +79,50 @@ enum F9Ground {
         var res = Result()
         // highest ground is ~1.5 km: skip the terrain queries while the whole body is well above it
         if b.altitude - b.length > 2_000 { return res }
-        let m = b.mass, com = b.com
-        let kPt = m * omega0 * omega0 / 4
-        let cPt = 2 * zeta * m * omega0 / 4
+        let m = b.mass, com = b.com, I = b.inertia
+        let qInv = b.orientation.inverse
+        /// Effective mass of the body at body point d along world direction u (1/m + (d×u)·I⁻¹(d×u))⁻¹: the spring
+        /// and damper are sized per point from it, so a tiny-inertia body (the banana) stays stable at 50 Hz.
+        func mEff(_ d: DVec3, _ u: DVec3) -> Double {
+            let x = simd_cross(d, simd_act(qInv, u))
+            return 1 / (1 / m + simd_reduce_add(x * x / I))
+        }
         let wW = simd_act(b.orientation, b.omega)
         let comW = b.comWorld
+        // pass 1: penetrating points
+        var hits: [(pb: DVec3, pW: DVec3, clr: Double, n: DVec3)] = []
         for s in b.segments {
             for pb in contactPoints(s) {
                 let pW = b.toWorld(pb)
                 let q = earthFixed(pW, time: t)
                 let clr = PlanetSurface.groundClearance(q)
                 if clr >= 0 { continue }
-                let nE = PlanetSurface.groundNormal(q / simd_length(q))
-                let n = eciVector(nE, time: t)
-                let vPt = b.velocity + simd_cross(wW, pW - comW)
-                let vRel = vPt - simd_cross(earthW, pW)
-                let vn = simd_dot(vRel, n)
-                res.touching = true
-                res.impactSpeed = max(res.impactSpeed, -vn)
-                let fn = max(0, kPt * (-clr) - cPt * vn)
-                var f = n * fn
-                let vt = vRel - n * vn
-                let vts = simd_length(vt)
-                if vts > 1e-9 {
-                    f -= vt * (min(mu * fn, cPt * vts) / vts)
-                }
-                res.force += f
-                let fb = simd_act(b.orientation.inverse, f)
-                res.torque += simd_cross(pb - com, fb)
+                hits.append((pb, pW, clr, eciVector(PlanetSurface.groundNormal(q / simd_length(q)), time: t)))
             }
+        }
+        if hits.isEmpty { return res }
+        res.touching = true
+        // pass 2: each point carries 1/N of its effective mass, so the body's total contact frequency stays ω0
+        // however many points touch (8 coincident points on the banana would otherwise be √8 × stiffer)
+        let share = 1 / Double(hits.count)
+        let dt = F9Flight.dt
+        for h in hits {
+            let d = h.pb - com, n = h.n
+            let vRel = b.velocity + simd_cross(wW, h.pW - comW) - simd_cross(earthW, h.pW)
+            let vn = simd_dot(vRel, n)
+            res.impactSpeed = max(res.impactSpeed, -vn)
+            let me = mEff(d, n) * share
+            let fn = max(0, me * omega0 * omega0 * (-h.clr) - 2 * zeta * me * omega0 * vn)
+            var f = n * fn
+            let vt = vRel - n * vn
+            let vts = simd_length(vt)
+            if vts > 1e-9 {
+                let mt = mEff(d, vt / vts) * share
+                // viscous below the slip limit, Coulomb above; never more than stops the point this step
+                f -= vt * (min(mu * fn, 2 * zeta * mt * omega0 * vts, mt * vts / dt) / vts)
+            }
+            res.force += f
+            res.torque += simd_cross(d, simd_act(qInv, f))
         }
         return res
     }

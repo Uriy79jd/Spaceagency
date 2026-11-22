@@ -14,6 +14,7 @@ MU_F = 0.6
 SLEEP_SPEED = 0.05
 SLEEP_RATE = 0.01
 SLEEP_TIME = 1.0
+MAX_SPIN = 30.0
 EW = (0.0, 0.0, WE)
 
 
@@ -32,10 +33,19 @@ def eci_vector(v, t):
     return rotz(WE * t, e)
 
 
+_gcache = {}
+
+
 def ground_radius(dirs):
-    """dirs: (N,3) unit vectors (Earth-fixed pad frame) -> solid ground radius (m)."""
-    h, _ = ps.height(np.asarray(dirs, np.float32))
-    return ps.R + h.astype(np.float64)
+    """dirs: (N,3) unit vectors (Earth-fixed pad frame) -> solid ground radius (m). Cached on a ~0.5 m lattice
+    (pure-numpy harness speed only; the Swift sim queries PlanetSurface directly)."""
+    dirs = np.atleast_2d(np.asarray(dirs, np.float64))
+    keys = [tuple(k) for k in np.round(dirs * 1.3e7).astype(np.int64)]
+    miss = [i for i, k in enumerate(keys) if k not in _gcache]
+    if miss:
+        h, _ = ps.height(dirs[miss].astype(np.float32))
+        for i, hv in zip(miss, h): _gcache[keys[i]] = float(hv)
+    return np.array([ps.R + _gcache[k] for k in keys])
 
 
 def ground_normal(up, spacing=2.0):
@@ -71,26 +81,35 @@ def contact(b, t):
     """-> (force ECI, torque body, touching, impact speed)"""
     F = (0.0, 0.0, 0.0); T = (0.0, 0.0, 0.0); touching = False; vimp = 0.0
     if b.alt - b.length() > 2000.0: return F, T, touching, vimp
-    m, com, _ = b.mp
-    kpt = m * OMEGA0 * OMEGA0 / 4; cpt = 2 * ZETA * m * OMEGA0 / 4
+    m, com, I = b.mp
+    qi = qconj(b.q)
+    def meff(d, u):
+        x = cross(d, qact(qi, u))
+        return 1.0 / (1.0 / m + x[0] * x[0] / I[0] + x[1] * x[1] / I[1] + x[2] * x[2] / I[2])
     wW = qact(b.q, b.w); comW = b.com_world()
     pts = [pb for s in b.segments for pb in contact_points(s)]
     pW = [b.to_world(pb) for pb in pts]
     q = np.array([earth_fixed(p, t) for p in pW])
     rq = np.linalg.norm(q, axis=1)
     clr = rq - ground_radius(q / rq[:, None])
-    for i in np.nonzero(clr < 0)[0]:
+    hits = np.nonzero(clr < 0)[0]
+    if len(hits) == 0: return F, T, touching, vimp
+    touching = True; share = 1.0 / len(hits)
+    for i in hits:
         n = eci_vector(ground_normal(q[i] / rq[i]), t)
-        vpt = add(b.vel, cross(wW, sub(pW[i], comW)))
-        vrel = sub(vpt, cross(EW, pW[i]))
+        vrel = sub(add(b.vel, cross(wW, sub(pW[i], comW))), cross(EW, pW[i]))
         vn = dot(vrel, n)
-        touching = True; vimp = max(vimp, -vn)
-        fn = max(0.0, kpt * (-clr[i]) - cpt * vn)
+        vimp = max(vimp, -vn)
+        d = sub(pts[i], com)
+        me = meff(d, n) * share
+        fn = max(0.0, me * OMEGA0 * OMEGA0 * (-clr[i]) - 2 * ZETA * me * OMEGA0 * vn)
         f = mul(n, fn)
         vt = sub(vrel, mul(n, vn)); vts = length(vt)
-        if vts > 1e-9: f = sub(f, mul(vt, min(MU_F * fn, cpt * vts) / vts))
+        if vts > 1e-9:
+            mt = meff(d, mul(vt, 1 / vts)) * share
+            f = sub(f, mul(vt, min(MU_F * fn, 2 * ZETA * mt * OMEGA0 * vts, mt * vts / 0.02) / vts))
         F = add(F, f)
-        T = add(T, cross(sub(pts[i], com), qact(qconj(b.q), f)))
+        T = add(T, cross(d, qact(qi, f)))
     return F, T, touching, vimp
 
 

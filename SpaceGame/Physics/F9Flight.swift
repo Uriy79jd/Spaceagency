@@ -733,6 +733,12 @@ final class F9Flight {
         let Iw = I * b.omega
         let gyro = simd_cross(b.omega, Iw)
         b.omega += (Tb - gyro) / I * dt
+        if b.landed {
+            // tumbling debris guard: cap the spin relative to the Earth (explicit gyro term on slender bodies)
+            let wE = simd_act(b.orientation.inverse, F9Ground.earthW)
+            let wr = b.omega - wE, wl = simd_length(wr)
+            if wl > F9Ground.maxSpin { b.omega = wE + wr * (F9Ground.maxSpin / wl) }
+        }
         let wq = simd_quatd(ix: b.omega.x, iy: b.omega.y, iz: b.omega.z, r: 0)
         b.orientation = simd_normalize(b.orientation + (b.orientation * wq) * (0.5 * dt))
         b.position = comNew - simd_act(b.orientation, com)

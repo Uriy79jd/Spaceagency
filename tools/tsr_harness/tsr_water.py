@@ -15,9 +15,21 @@ def volume(seg):
     return seg.spec["dry"][0] / 450.0
 
 
+_hcache = {}
+
+
+def _height(n):
+    """PlanetSurface.height at n, cached on a ~0.5 m lattice (the harness is slow in pure numpy)."""
+    k = tuple(np.round(n * 1.3e7).astype(np.int64))
+    h = _hcache.get(k)
+    if h is None:
+        h = float(ps.height(np.array([n], np.float32))[0][0]); _hcache[k] = h
+    return h
+
+
 def surface_radius(q, pad_origin, tw):
     q = np.asarray(q, np.float64); r = np.linalg.norm(q); n = q / r
-    hg = float(ps.height(np.array([n], np.float32))[0][0])
+    hg = _height(n)
     if hg >= -0.1: return None, hg
     w = q - np.array([0.0, RE, 0.0]) + np.asarray(pad_origin)
     eta = ps.wave_height(ps.wave_phase(w[0], w[2]), ps.wave_time(tw))

@@ -806,6 +806,9 @@ class Sim:
         Iw = hmul(I, b.w)
         gyro = cross(b.w, Iw)
         b.w = add(b.w, mul(hdiv(sub(Tb, gyro), I), dt))
+        if b.landed:
+            wE = qact(qconj(b.q), tg.EW); wr = sub(b.w, wE); wl = length(wr)
+            if wl > tg.MAX_SPIN: b.w = add(wE, mul(wr, tg.MAX_SPIN / wl))
         wq = (b.w[0], b.w[1], b.w[2], 0.0)
         dq = qmul(b.q, wq)
         b.q = qnorm((b.q[0] + dq[0] * 0.5 * dt, b.q[1] + dq[1] * 0.5 * dt, b.q[2] + dq[2] * 0.5 * dt, b.q[3] + dq[3] * 0.5 * dt))
