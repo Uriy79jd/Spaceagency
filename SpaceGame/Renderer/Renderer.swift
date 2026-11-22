@@ -33,6 +33,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var aoApplyPipeline: MTLRenderPipelineState!
     private var plumePipeline: MTLRenderPipelineState!
     private var plumeCorePipeline: MTLRenderPipelineState?   // full-res shock core + Mach diamonds (additive)
+    /// The jets themselves (mode 0): same shader as plumePipeline, but MAX blending into the cleared half-res
+    /// layer. One plume (test stand) = identical to before (max(0, src) = src); a cluster (TSR, up to 10 jets)
+    /// shows each engine exactly as the stand draws it instead of summing overlapping jets into a white blob.
+    private var plumeJetPipeline: MTLRenderPipelineState?
     private var particlePipeline: MTLRenderPipelineState!
     private var compositePipeline: MTLRenderPipelineState!
     private var compositeDrawablePipeline: MTLRenderPipelineState!
@@ -375,6 +379,20 @@ final class Renderer: NSObject, MTKViewDelegate {
             let h = d.colorAttachments[1]!
             h.isBlendingEnabled = true
             h.rgbBlendOperation = .add; h.alphaBlendOperation = .add
+            h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
+            h.sourceAlphaBlendFactor = .zero; h.destinationAlphaBlendFactor = .one
+        }
+        plumeJetPipeline = makeRender("plumeVertex", "plumeFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
+            // per pixel the strongest jet wins (colour, coverage and haze alike); order-independent, so the
+            // instanced draw renders each engine exactly like the single test-stand plume
+            let c = d.colorAttachments[0]!
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .max; c.alphaBlendOperation = .max
+            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
+            c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .one
+            let h = d.colorAttachments[1]!
+            h.isBlendingEnabled = true
+            h.rgbBlendOperation = .max; h.alphaBlendOperation = .add
             h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
             h.sourceAlphaBlendFactor = .zero; h.destinationAlphaBlendFactor = .one
         }
@@ -1034,7 +1052,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setDepthStencilState(depthNone)
             enc.setFrontFacing(.counterClockwise)
             if anyPlume, let pso = plumePipeline {
-                enc.setRenderPipelineState(pso)
+                let jetPso: MTLRenderPipelineState = plumeJetPipeline ?? pso
+                enc.setRenderPipelineState(jetPso)
                 enc.setCullMode(.front)
                 enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
@@ -1042,15 +1061,17 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentTexture(noiseBaseTex, index: 1)
                 enc.setFragmentTexture(noiseDetailTex, index: 2)
                 enc.setFragmentBytes(&siteShapes, length: siteLen, index: 3)
-                // all jets in ONE instanced draw (uniform array, ≤ 10 × 208 B < 4 KB setBytes limit); a cluster's
-                // jets overlap on screen, so each gets fewer march steps (jitter + the temporal resolve hide it)
+                // every jet is the test-stand plume: same uniforms function, the stand's own step count per jet
+                // (no cluster step scaling), one instanced draw (≤ 10 × 208 B < 4 KB setBytes); max blending above
+                // makes the instanced draw identical to drawing each stand plume alone
                 let live = plumeInsts.filter { $0.plume.active > 0.01 || $0.plume.flash > 0.01 }
-                let stepK: Float = live.count > 1 ? max(0.5, 1.6 / Float(live.count).squareRoot()) : 1
-                var jets = live.map { plumeUniforms(fs, $0, mode: 0, steps: max(Int(Float(q.plumeSteps) * stepK), 10)) }
+                let jetSteps: Int = q.plumeSteps
+                var jets = live.map { plumeUniforms(fs, $0, mode: 0, steps: jetSteps) }
                 enc.setVertexBytes(&jets, length: MemoryLayout<PlumeUniforms>.stride * jets.count, index: 2)
                 enc.setFragmentBytes(&jets, length: MemoryLayout<PlumeUniforms>.stride * jets.count, index: 2)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36, instanceCount: jets.count)
                 if pl.groundFactor > 0.02 {
+                    enc.setRenderPipelineState(pso)        // ground interaction composites OVER the jets (as before)
                     var gr = [plumeUniforms(fs, groundInst, mode: 1, steps: q.groundSteps)]
                     enc.setVertexBytes(&gr, length: MemoryLayout<PlumeUniforms>.stride, index: 2)
                     enc.setFragmentBytes(&gr, length: MemoryLayout<PlumeUniforms>.stride, index: 2)
