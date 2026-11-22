@@ -896,10 +896,18 @@ final class GameEngine {
             let vw = F9Frames.padVector(vAir, time: f.time).float
             let thin = Float(clampd(b.altitude / 40_000, 0, 1))
             let duty = Float(min(t.duty, 1))
+            let spread: Float = 0.08 + 0.25 * thin
+            let lifeScale: Float = 1 - 0.4 * thin
+            let sizeBase: Float = 0.6 + 0.9 * thin
+            let start: Vec3 = pw + dw * 0.05
             particles.emit(.vapor, rate: 220 * duty, dt: fdt) { r in
-                let jitter = Vec3(r.signed(), r.signed(), r.signed()) * (0.08 + 0.25 * thin)
-                return Particle(pos: pw + dw * 0.05, vel: simd_normalize(dw + jitter) * (55 + r.unit() * 35) + vw, age: 0,
-                                life: (0.12 + r.unit() * 0.16) * (1 - 0.4 * thin), size0: 0.04, size1: 0.6 + 0.9 * thin + 0.3 * r.unit(),
+                let jitter: Vec3 = Vec3(r.signed(), r.signed(), r.signed()) * spread
+                let speed: Float = 55 + r.unit() * 35
+                let dir: Vec3 = simd_normalize(dw + jitter)
+                let vel: Vec3 = dir * speed + vw
+                let life: Float = (0.12 + r.unit() * 0.16) * lifeScale
+                let size1: Float = sizeBase + 0.3 * r.unit()
+                return Particle(pos: start, vel: vel, age: 0, life: life, size0: 0.04, size1: size1,
                                 kind: .vapor, rot: r.unit() * 6.28, seed: r.unit())
             }
         }

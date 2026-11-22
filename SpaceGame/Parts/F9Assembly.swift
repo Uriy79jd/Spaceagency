@@ -102,12 +102,18 @@ enum F9Assembly {
         case 0, 1:
             let s: Double = j == 0 ? 1 : -1
             let th = s * rcsPortTangent / r
-            let dirOut = rad * cos(th) + tan * sin(th)                            // radial at the port
-            let dirTan = simd_normalize(simd_cross(DVec3(0, 1, 0), dirOut)) * s   // along the skin, away from the panel centre
-            return (dirOut * r + DVec3(0, y, 0), simd_normalize(dirTan + dirOut * 0.25))
+            let radPart: DVec3 = rad * cos(th)
+            let tanPart: DVec3 = tan * sin(th)
+            let dirOut: DVec3 = radPart + tanPart                                 // radial at the port
+            let dirTan: DVec3 = simd_normalize(simd_cross(DVec3(0, 1, 0), dirOut)) * s   // along the skin, away from the panel centre
+            let pos: DVec3 = dirOut * r + DVec3(0, y, 0)
+            let ex: DVec3 = simd_normalize(dirTan + dirOut * 0.25)
+            return (pos, ex)
         default:
             let s: Double = j == 2 ? 1 : -1
-            return (rad * r + DVec3(0, y + s * rcsPortAxial, 0), simd_normalize(DVec3(0, s, 0) + rad * 0.25))
+            let pos: DVec3 = rad * r + DVec3(0, y + s * rcsPortAxial, 0)
+            let ex: DVec3 = simd_normalize(DVec3(0, s, 0) + rad * 0.25)
+            return (pos, ex)
         }
     }
 
