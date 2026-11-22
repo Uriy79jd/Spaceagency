@@ -508,3 +508,29 @@ inline float3 psWaveNormal(float2 p, float t) {
     }
     return normalize(nrm);
 }
+
+// ---------- BRDF (shared by PBR.metal and Terrain.metal) ----------
+inline float D_GGX(float NoH, float a) {
+    float a2 = a * a;
+    float d = NoH * NoH * (a2 - 1.0) + 1.0;
+    return a2 / (M_PI_F * d * d + 1e-7);
+}
+inline float V_SmithGGXCorrelated(float NoV, float NoL, float a) {
+    float a2 = a * a;
+    float gv = NoL * sqrt(NoV * NoV * (1.0 - a2) + a2);
+    float gl = NoV * sqrt(NoL * NoL * (1.0 - a2) + a2);
+    return 0.5 / (gv + gl + 1e-6);
+}
+inline float3 F_Schlick(float3 f0, float VoH) {
+    float f = pow(1.0 - VoH, 5.0);
+    return f0 + (1.0 - f0) * f;
+}
+// Karis' analytic approximation of the split-sum environment BRDF.
+inline float3 envBRDFApprox(float3 f0, float rough, float NoV) {
+    const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
+    const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
+    float4 r = rough * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
+    float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + ab.y;
+}

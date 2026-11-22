@@ -63,6 +63,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var hangarMeshes: [GPUMesh] = []
     private var siteMeshes: [GPUMesh] = []
     private var f9PadMeshes: [GPUMesh] = []                  // TSR launch pad (pad frame, drawn at F9PadSite.center)
+    private var terrain: PlanetTerrain?                       // whole-world terrain (TSR only), replaces the flat .field planes
+    private var terrainPipelines: [Int: MTLRenderPipelineState] = [:]
     private var f9ComponentMeshes: [([GPUMesh], Bool)] = []  // per F9Model.all component: (meshes, double-sided)
     private var lastEnvOutdoor = true
     private var engineMeshes: [(GPUMesh, Bool, Bool)] = []    // (mesh, gimballed, interior liner: drawn double-sided)
@@ -166,6 +168,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if isSimulator { quality = 0 } else { quality = 1 }   // start at Medium, climb if the GPU has headroom
         buildPipelines()
         buildScene()
+        terrain = PlanetTerrain(device: device)
         let stateLen = MemoryLayout<GPUParticle>.stride * QualityLevel.maxParticles
         if let b = device.makeBuffer(length: stateLen, options: .storageModeShared) {
             memset(b.contents(), 0, stateLen)       // life = 0: every slot starts dead
@@ -288,6 +291,13 @@ final class Renderer: NSObject, MTKViewDelegate {
             c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
         }
         orbitLinePipelines[samples] = p
+        return p
+    }
+
+    private func terrainPipeline(samples: Int) -> MTLRenderPipelineState? {
+        if let p = terrainPipelines[samples] { return p }
+        let p = makeRender("terrainVertex", "terrainFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
+        terrainPipelines[samples] = p
         return p
     }
 
@@ -717,6 +727,27 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setFragmentTexture(envSpec, index: 1)
             enc.setFragmentTexture(materialDetailTex, index: 2)
             drawScene(enc, fs: fs, shadowPass: false)
+            // whole-world terrain (TSR): cube-sphere patches, each drawn camera-relative (double offset on the CPU)
+            if outdoor, let ec = fs.earthCentre, let tr = terrain, let tpso = terrainPipeline(samples: msaa) {
+                let items = tr.update(camera: fs.cameraWorld, earthCentre: ec, viewProj: fu.viewProj, projYScale: proj.columns.1.y,
+                                      screenHeight: Float(hdr.height), quality: quality)
+                if !items.isEmpty {
+                    var tpar = terrainParams(fs: fs, earthCentre: ec)
+                    enc.setRenderPipelineState(tpso)
+                    enc.setCullMode(.none)                       // skirts face both ways; also no winding risk
+                    enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                    enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                    enc.setFragmentBytes(&tpar, length: MemoryLayout<TerrainParams>.stride, index: 3)
+                    for it in items {
+                        var d = it.draw
+                        enc.setVertexBuffer(it.buffer, offset: 0, index: 0)
+                        enc.setVertexBytes(&d, length: MemoryLayout<TerrainDraw>.stride, index: 2)
+                        enc.drawIndexedPrimitives(type: .triangle, indexCount: tr.indexCount, indexType: .uint16,
+                                                  indexBuffer: tr.indexBuffer, indexBufferOffset: 0)
+                    }
+                    enc.setCullMode(.back)
+                }
+            }
             // instanced grass around the camera (skipped high above the ground)
             let camHeight: Double = fs.earthCentre != nil ? fs.cameraAltitude : fs.cameraWorld.y
             if outdoor && camHeight < 150 && fs.siteFade > 0.99, let gp = grassPipeline(samples: msaa) {
@@ -1126,16 +1157,20 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     private func drawScene(_ enc: MTLRenderCommandEncoder, fs: FrameState, shadowPass: Bool) {
         let rel = float4x4(translation: -fs.cameraWorld.float)
-        // the flat site is skipped once it has faded out onto the round Earth (TSR far up / far downrange)
-        let siteOn = fs.siteFade > 0.001 && (!shadowPass || fs.siteFade > 0.5)
+        // TSR (round Earth): PlanetTerrain is the ground, so the flat .field planes are skipped and the pads / stands
+        // stay on it for good (no site dither). Flat-site mode keeps the old behaviour.
+        let onPlanet = fs.earthCentre != nil && terrain != nil
+        let siteOn = onPlanet || (fs.siteFade > 0.001 && (!shadowPass || fs.siteFade > 0.5))
+        let dither = fs.outdoor && !onPlanet
         if siteOn || !fs.outdoor {
             for m in (fs.outdoor ? siteMeshes : hangarMeshes) where (!shadowPass || m.castsShadow) {
-                drawMesh(enc, m, model: rel, site: fs.outdoor)
+                if onPlanet && m.material.kind == .field { continue }
+                drawMesh(enc, m, model: rel, site: dither)
             }
         }
         if fs.outdoor && siteOn {
             let padModel = float4x4(translation: (F9PadSite.center - fs.cameraWorld).float)
-            for m in f9PadMeshes where (!shadowPass || m.castsShadow) { drawMesh(enc, m, model: padModel, site: true) }
+            for m in f9PadMeshes where (!shadowPass || m.castsShadow) { drawMesh(enc, m, model: padModel, site: dither) }
         }
         for (idx, model) in fs.f9Draws where idx < f9ComponentMeshes.count {
             let (ms, twoSided) = f9ComponentMeshes[idx]
@@ -1178,6 +1213,22 @@ final class Renderer: NSObject, MTKViewDelegate {
                 drawMesh(enc, cyl, model: eye, materialOverride: .darkSteel)
             }
         }
+    }
+
+    /// Terrain cut-outs (camera-relative, double → float): the F9 flame pit and the TV-1 flame trench go below the pad
+    /// plane, so the terrain over them is discarded and the site meshes show their walls and floors.
+    private func terrainParams(fs: FrameState, earthCentre: DVec3) -> TerrainParams {
+        let cam = fs.cameraWorld
+        func box(_ lo: DVec3, _ hi: DVec3) -> (SIMD4<Float>, SIMD4<Float>) {
+            (SIMD4<Float>((lo - cam).float, 1), SIMD4<Float>((hi - cam).float, 1))
+        }
+        let oh = Double(LaunchPadConfig.standard.openingHalf) + 0.02
+        let pd = Double(LaunchPadConfig.standard.openingDepth) + 1
+        let pit = box(F9PadSite.center + DVec3(-oh, -pd, -oh), F9PadSite.center + DVec3(oh, 0.5, oh))
+        let tc = TV1Site.trenchCenter, th = TV1Site.trenchHalf
+        let tr = box(DVec3(tc.x - th.x - 0.02, tc.y - th.y - 1, tc.z - th.z - 0.02), DVec3(tc.x + th.x + 0.02, 0.5, tc.z + th.z + 0.02))
+        return TerrainParams(cut0Min: pit.0, cut0Max: pit.1, cut1Min: tr.0, cut1Max: tr.1,
+                             earth: SIMD4<Float>((earthCentre - cam).float, Float(PlanetSurface.radius)))
     }
 
     private func plumeUniforms(_ fs: FrameState, mode: Int, steps: Int, rjVis: Float, rich: Float) -> PlumeUniforms {
