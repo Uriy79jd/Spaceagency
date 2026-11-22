@@ -54,15 +54,18 @@ final class PlanetTerrain {
     struct DrawItem {
         let buffer: MTLBuffer
         var draw: TerrainDraw
+        let wet: Bool               // some vertex below the ocean threshold (PlanetSurface.oceanEps): the ocean pass draws it too
+        let centre: SIMD3<Float>    // patch centre, Earth-centred (float: only used for radial directions)
     }
 
     private final class Patch {
         let buffer: MTLBuffer
         let centre: DVec3           // Earth-centred
         let bound: Double           // bounding-sphere radius about centre (incl. skirts)
+        let wet: Bool
         var lastUsed: Int
-        init(buffer: MTLBuffer, centre: DVec3, bound: Double, lastUsed: Int) {
-            self.buffer = buffer; self.centre = centre; self.bound = bound; self.lastUsed = lastUsed
+        init(buffer: MTLBuffer, centre: DVec3, bound: Double, wet: Bool, lastUsed: Int) {
+            self.buffer = buffer; self.centre = centre; self.bound = bound; self.wet = wet; self.lastUsed = lastUsed
         }
     }
 
@@ -71,6 +74,7 @@ final class PlanetTerrain {
         let verts: [TerrainVertex]
         let centre: DVec3
         let bound: Double
+        let wet: Bool
     }
 
     let device: MTLDevice
@@ -163,7 +167,8 @@ final class PlanetTerrain {
         for n in leaves {
             guard let p = cache[n.key] else { requests.append((n, 1e9)); continue }   // a root still building
             let off = (earthCentre + p.centre - camera).float
-            items.append(DrawItem(buffer: p.buffer, draw: TerrainDraw(offset: SIMD4<Float>(off, Float(geometry(n).spacing)))))
+            items.append(DrawItem(buffer: p.buffer, draw: TerrainDraw(offset: SIMD4<Float>(off, Float(geometry(n).spacing))),
+                                  wet: p.wet, centre: p.centre.float))
         }
         dispatch(requests)
         evict(capacity: t.budget * 3 + 64)
@@ -243,7 +248,9 @@ final class PlanetTerrain {
         for i in 0..<G { verts.append(vertex(i, G - 1, drop: skirt)) }      // edge 1: j = G−1
         for j in 0..<G { verts.append(vertex(0, j, drop: skirt)) }          // edge 2: i = 0
         for j in 0..<G { verts.append(vertex(G - 1, j, drop: skirt)) }      // edge 3: i = G−1
-        return Built(node: n, verts: verts, centre: centre, bound: bound)
+        var wet = false
+        for j in 1...G where !wet { for i in 1...G where hts[j * E + i] < PlanetSurface.oceanEps { wet = true; break } }
+        return Built(node: n, verts: verts, centre: centre, bound: bound, wet: wet)
     }
 
     static func makeIndices() -> [UInt16] {
@@ -305,7 +312,7 @@ final class PlanetTerrain {
             let len = b.verts.count * MemoryLayout<TerrainVertex>.stride
             guard let buf = b.verts.withUnsafeBytes({ raw in raw.baseAddress.flatMap { device.makeBuffer(bytes: $0, length: len, options: .storageModeShared) } })
             else { continue }
-            cache[b.node.key] = Patch(buffer: buf, centre: b.centre, bound: b.bound, lastUsed: frame)
+            cache[b.node.key] = Patch(buffer: buf, centre: b.centre, bound: b.bound, wet: b.wet, lastUsed: frame)
         }
     }
 

@@ -65,6 +65,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var f9PadMeshes: [GPUMesh] = []                  // TSR launch pad (pad frame, drawn at F9PadSite.center)
     private var terrain: PlanetTerrain?                       // whole-world terrain (TSR only), replaces the flat .field planes
     private var terrainPipelines: [Int: MTLRenderPipelineState] = [:]
+    private var ocean: PlanetOcean?                           // ocean surface (TSR only): wet terrain patches at sea level + near wave grid
+    private var oceanPatchPipelines: [Int: MTLRenderPipelineState] = [:]
+    private var oceanGridPipelines: [Int: MTLRenderPipelineState] = [:]
     private var f9ComponentMeshes: [([GPUMesh], Bool)] = []  // per F9Model.all component: (meshes, double-sided)
     private var lastEnvOutdoor = true
     private var engineMeshes: [(GPUMesh, Bool, Bool)] = []    // (mesh, gimballed, interior liner: drawn double-sided)
@@ -169,6 +172,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         buildPipelines()
         buildScene()
         terrain = PlanetTerrain(device: device)
+        ocean = PlanetOcean(device: device)
         let stateLen = MemoryLayout<GPUParticle>.stride * QualityLevel.maxParticles
         if let b = device.makeBuffer(length: stateLen, options: .storageModeShared) {
             memset(b.contents(), 0, stateLen)       // life = 0: every slot starts dead
@@ -298,6 +302,24 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let p = terrainPipelines[samples] { return p }
         let p = makeRender("terrainVertex", "terrainFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
         terrainPipelines[samples] = p
+        return p
+    }
+
+    /// Ocean surface pipelines: premultiplied-alpha blend over the seafloor (src one, dst 1 − src alpha), depth .greater + write.
+    private func oceanPipeline(grid: Bool, samples: Int) -> MTLRenderPipelineState? {
+        if let p = (grid ? oceanGridPipelines : oceanPatchPipelines)[samples] { return p }
+        let p = makeRender(grid ? "oceanGridVertex" : "oceanPatchVertex", "oceanFragment", colors: [Renderer.hdrFormat],
+                           depth: Renderer.depthFormat, samples: samples) { d in
+            let c = d.colorAttachments[0]!
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .add
+            c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = .one
+            c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            c.sourceAlphaBlendFactor = .one
+            c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        }
+        if grid { oceanGridPipelines[samples] = p } else { oceanPatchPipelines[samples] = p }
         return p
     }
 
@@ -744,6 +766,32 @@ final class Renderer: NSObject, MTKViewDelegate {
                         enc.setVertexBytes(&d, length: MemoryLayout<TerrainDraw>.stride, index: 2)
                         enc.drawIndexedPrimitives(type: .triangle, indexCount: tr.indexCount, indexType: .uint16,
                                                   indexBuffer: tr.indexBuffer, indexBufferOffset: 0)
+                    }
+                    enc.setCullMode(.back)
+                }
+                // ocean surface (piece D1): after the opaque terrain / seafloor, depth-tested + written, blended.
+                // Wet patches flattened to the sea-level sphere, plus the near Gerstner grid under the camera. Writing
+                // depth also keeps the sky pass's analytic ocean (drawn last, depth ≥ test) from showing through.
+                let wet = items.filter { $0.wet }
+                if !wet.isEmpty, let oc = ocean, let ppso = oceanPipeline(grid: false, samples: msaa) {
+                    var op = PlanetOcean.params(camera: fs.cameraWorld, earthCentre: ec, time: fs.time, quality: quality)
+                    enc.setRenderPipelineState(ppso)
+                    enc.setCullMode(.none)                       // seen from below when the camera is under water
+                    enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                    enc.setVertexBytes(&op, length: MemoryLayout<OceanParams>.stride, index: 3)
+                    enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                    enc.setFragmentBytes(&op, length: MemoryLayout<OceanParams>.stride, index: 3)
+                    for it in wet {
+                        var od = OceanDraw(offset: it.draw.offset, centre: SIMD4<Float>(it.centre, 0))
+                        enc.setVertexBuffer(it.buffer, offset: 0, index: 0)
+                        enc.setVertexBytes(&od, length: MemoryLayout<OceanDraw>.stride, index: 2)
+                        enc.drawIndexedPrimitives(type: .triangle, indexCount: tr.indexCount, indexType: .uint16,
+                                                  indexBuffer: tr.indexBuffer, indexBufferOffset: 0)
+                    }
+                    if op.grid.x > 0, let g = oc.gridIndices(quality: quality), let gpso = oceanPipeline(grid: true, samples: msaa) {
+                        enc.setRenderPipelineState(gpso)
+                        enc.drawIndexedPrimitives(type: .triangle, indexCount: g.count, indexType: .uint32,
+                                                  indexBuffer: g.buffer, indexBufferOffset: 0)
                     }
                     enc.setCullMode(.back)
                 }
