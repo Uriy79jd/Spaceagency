@@ -127,7 +127,7 @@ final class PlanetTerrain {
             let c = g.centre
             if camR > R, simd_dot(c, camE) / camR < (R * R) / camR - g.bound * 1.05 - 2_000 { return (false, 0) }
             let rel = (c - camE)
-            let cf = SIMD3<Float>(rel.float)
+            let cf = rel.float
             for p in planes where simd_dot(SIMD3<Float>(p.x, p.y, p.z), cf) + p.w < -Float(g.bound) { return (false, 0) }
             let dist = max(simd_length(rel) - g.bound, 1.0)
             return (true, g.spacing * K / dist)
@@ -322,7 +322,7 @@ final class PlanetTerrain {
         let r0 = SIMD4<Float>(m.columns.0.x, m.columns.1.x, m.columns.2.x, m.columns.3.x)
         let r1 = SIMD4<Float>(m.columns.0.y, m.columns.1.y, m.columns.2.y, m.columns.3.y)
         let r3 = SIMD4<Float>(m.columns.0.w, m.columns.1.w, m.columns.2.w, m.columns.3.w)
-        return [r3 + r0, r3 - r0, r3 + r1, r3 - r1].map { p in
+        return [r3 + r0, r3 - r0, r3 + r1, r3 - r1].map { (p: SIMD4<Float>) -> SIMD4<Float> in
             let l = simd_length(SIMD3<Float>(p.x, p.y, p.z))
             return l > 0 ? p / l : p
         }
