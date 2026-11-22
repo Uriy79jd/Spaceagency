@@ -39,13 +39,10 @@ final class PlanetOcean {
     }
 
     /// Wave clock shared by the renderer and (piece E) the water sim, so the drawn surface is the simulated one.
-    static func waveTime(_ t: Double) -> Float { Float(t.truncatingRemainder(dividingBy: 86_400)) }
+    static func waveTime(_ t: Double) -> Float { PlanetSurface.waveTime(t) }
 
     /// Wave phase coordinate of a pad-frame world point (x, z wrapped into [0, 1024)).
-    static func wavePhase(_ p: DVec3) -> SIMD2<Float> {
-        func w(_ x: Double) -> Float { let m = x.truncatingRemainder(dividingBy: 1024); return Float(m < 0 ? m + 1024 : m) }
-        return SIMD2<Float>(w(p.x), w(p.z))
-    }
+    static func wavePhase(_ p: DVec3) -> SIMD2<Float> { PlanetSurface.wavePhase(p) }
 
     let device: MTLDevice
     private var gridIndex: [Int: (buffer: MTLBuffer, count: Int)] = [:]

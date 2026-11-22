@@ -52,7 +52,7 @@ kernel void particleUpdate(device GPUParticle* parts [[buffer(0)]],
     float3 vel = q.velAge.xyz;
     int kind = int(q.params.x + 0.5);
     float life = q.posLife.w;
-    bool ballistic = (kind == 3 || kind == 4 || kind == 5);
+    bool ballistic = (kind == 3 || kind == 4 || kind == 5 || kind == 6);
     if (ballistic) {
         vel *= 1.0 - min(1.0, 0.25 * dt);
         vel.y -= 9.81 * dt;
@@ -135,6 +135,9 @@ vertex ParticleVOut particleVertex(uint vid [[vertex_id]], uint iid [[instance_i
     } else if (kind == 2) {
         float a = 0.11 * fadeIn * (1.0 - t) * min(1.0, (1.0 - t) * 3.0);
         color = float4(0.82, 0.80, 0.78, a);
+    } else if (kind == 6) {
+        // sea spray: white droplets, thinning as they fall back
+        color = float4(0.93, 0.96, 1.0, 0.55 * fadeIn * (1.0 - t));
     } else if (kind == 3) {
         float heat = 1.0 - t;
         color = float4(14.0 * heat + 2.0, 6.0 * heat * heat + 0.6, 1.5 * heat * heat * heat + 0.1, 0.0);

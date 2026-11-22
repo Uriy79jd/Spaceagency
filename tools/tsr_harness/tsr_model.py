@@ -509,6 +509,7 @@ class Body:
         self.mp = None
         self.held = False; self.landed = False
         self.touching = False; self.resting = False; self.rest_pos = ZERO; self.rest_q = QID; self.still = 0.0
+        self.wet = 0.0; self.dry_time = 1e9; self.sink_reported = False
         self.aeroTorque = ZERO; self.q_dyn = 0.0; self.mach = 0.0; self.alpha = 0.0; self.vrelBody = ZERO
         self.nonGravAccelBody = ZERO
         self.alt = 0.0
@@ -779,6 +780,24 @@ class Sim:
             Tb = add(Tb, gT)
             Fng_b = add(Fng_b, qact(qconj(b.q), gF))
         b.touching = touching
+        import tsr_water as tw
+        wF, wT, wet, entry, buoy = tw.forces(b, self.t, self.t, getattr(self, "wave_origin", ZERO))
+        if wet > 0:
+            if b.wet == 0 and b.dry_time > 0.5 and entry is not None:
+                vrel = sub(b.vel, cross(tg.EW, comW))
+                if length(vrel) > 1:
+                    if not hasattr(self, "splashes"): self.splashes = []
+                    self.splashes.append(dict(t=self.t, pos=tg.earth_fixed(entry, self.t), energy=0.5 * m * dot(vrel, vrel)))
+                if not b.landed: self.event("splashdown", "%s hit the water at %.1f m/s" % (b.name, length(vrel)))
+            b.landed = True; b.dry_time = 0.0
+            Tb = add(Tb, wT)
+            Fng_b = add(Fng_b, qact(qconj(b.q), wF))
+            if wet > 0.999 and buoy < m * MU / (rr * rr) and not b.sink_reported:
+                b.sink_reported = True
+                self.event("sinking", "%s is sinking to the seafloor" % b.name)
+        else:
+            b.dry_time += dt
+        b.wet = wet
         b.nonGravAccelBody = mul(Fng_b, 1 / m)
         F = add(F, qact(b.q, Fng_b))
         # integrate (semi-implicit Euler about the CoM)
@@ -792,7 +811,8 @@ class Sim:
         b.q = qnorm((b.q[0] + dq[0] * 0.5 * dt, b.q[1] + dq[1] * 0.5 * dt, b.q[2] + dq[2] * 0.5 * dt, b.q[3] + dq[3] * 0.5 * dt))
         b.pos = sub(comNew, qact(b.q, com))
         vrel, wrel = tg.relative_motion(b)
-        if b.touching and not thrusting and vrel < tg.SLEEP_SPEED and wrel < tg.SLEEP_RATE:
+        afloat = 0 < b.wet < 0.999
+        if b.touching and not thrusting and not afloat and vrel < tg.SLEEP_SPEED and wrel < tg.SLEEP_RATE:
             b.still += dt
             if b.still >= tg.SLEEP_TIME: tg.sleep(b, self.t)
         else:

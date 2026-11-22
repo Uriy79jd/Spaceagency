@@ -2,7 +2,7 @@ import Foundation
 import simd
 
 enum ParticleKind: Int {
-    case vapor = 0, dust = 1, cloud = 2, spark = 3, debris = 4, greenSpark = 5
+    case vapor = 0, dust = 1, cloud = 2, spark = 3, debris = 4, greenSpark = 5, spray = 6     // spray: white water droplets (ballistic)
 }
 
 /// A particle as the CPU describes it at spawn time. The GPU owns it from then on.

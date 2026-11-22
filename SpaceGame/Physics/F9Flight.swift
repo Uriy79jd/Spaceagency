@@ -247,6 +247,9 @@ final class F9Body {
     var restPosition = DVec3.zero              // pad frame (Earth-fixed), body origin
     var restOrientation = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)   // body → pad frame
     var stillTime = 0.0
+    var wetFraction = 0.0                      // share of the hull volume under water
+    var dryTime = 1e9                          // s since last wet (splash only on a real entry)
+    var sinkReported = false
     var aeroTorque = DVec3.zero
     var dynamicPressure: Double = 0
     var mach: Double = 0
@@ -466,6 +469,14 @@ final class F9Flight {
     /// Test hooks: (T+ seconds, action) run inside step() once T+ passes.
     var scheduled: [(Double, (F9Flight) -> Void)] = []
     private var accumulator = 0.0
+    /// Renderer position of the pad-frame origin (GameEngine sets F9PadSite.center): the swell is phased in world
+    /// coordinates, so the sim must use the same origin to float on the waves that are drawn.
+    var waveOrigin = DVec3.zero
+    /// Wave clock: the sim time, so the drawn swell (GameEngine passes tsr.time to the ocean) is the simulated one.
+    var waveClock: Double { time }
+    /// Water entries since the last takeSplashes() (GameEngine turns them into spray).
+    private(set) var splashes: [F9Splash] = []
+    func takeSplashes() -> [F9Splash] { defer { splashes = [] }; return splashes }
 
     // PEG state
     private struct PEG {
@@ -693,6 +704,28 @@ final class F9Flight {
             fng += simd_act(b.orientation.inverse, gc.force)
         }
         b.touching = gc.touching
+        let wr = F9Water.forces(b, time: time, waveTime: waveClock, padOrigin: waveOrigin)
+        if wr.wetFraction > 0 {
+            if b.wetFraction == 0 && b.dryTime > 0.5, let pe = wr.entryPoint {
+                let vRel = b.velocity - simd_cross(F9Ground.earthW, comW)
+                let energy = 0.5 * m * simd_length_squared(vRel)
+                if simd_length(vRel) > 1 {
+                    splashes.append(F9Splash(position: F9Frames.padPosition(pe, time: time), energy: energy, time: time))
+                }
+                if !b.landed { event("splashdown", b.name + String(format: " hit the water at %.1f m/s", simd_length(vRel))) }
+            }
+            b.landed = true
+            b.dryTime = 0
+            Tb += wr.torque
+            fng += simd_act(b.orientation.inverse, wr.force)
+            if wr.wetFraction > 0.999 && wr.buoyancy < m * F9Frames.mu / (rr * rr) && !b.sinkReported {
+                b.sinkReported = true
+                event("sinking", b.name + " is sinking to the seafloor")
+            }
+        } else {
+            b.dryTime += dt
+        }
+        b.wetFraction = wr.wetFraction
         b.nonGravAccelBody = fng / m
         F += simd_act(b.orientation, fng)
         b.velocity += F * (dt / m)
@@ -705,7 +738,8 @@ final class F9Flight {
         b.position = comNew - simd_act(b.orientation, com)
         // sleep once still on the ground (relative to the rotating Earth): then carried round on an Earth-fixed pose
         let (vRel, wRel) = F9Ground.relativeMotion(b)
-        if b.touching && !thrusting && vRel < F9Ground.sleepSpeed && wRel < F9Ground.sleepRate {
+        let afloat = b.wetFraction > 0 && b.wetFraction < 0.999          // bobbing on the swell: never sleeps
+        if b.touching && !thrusting && !afloat && vRel < F9Ground.sleepSpeed && wRel < F9Ground.sleepRate {
             b.stillTime += dt
             if b.stillTime >= F9Ground.sleepTime { F9Ground.sleep(b, time: time) }
         } else {

@@ -791,7 +791,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 // depth also keeps the sky pass's analytic ocean (drawn last, depth ≥ test) from showing through.
                 let wet = items.filter { $0.wet }
                 if !wet.isEmpty, let oc = ocean, let ppso = oceanPipeline(grid: false, samples: msaa) {
-                    var op = PlanetOcean.params(camera: fs.cameraWorld, earthCentre: ec, time: fs.time, quality: quality)
+                    var op = PlanetOcean.params(camera: fs.cameraWorld, earthCentre: ec, time: fs.oceanTime, quality: quality)
                     oceanFrame = op
                     enc.setRenderPipelineState(ppso)
                     enc.setCullMode(.none)                       // seen from below when the camera is under water

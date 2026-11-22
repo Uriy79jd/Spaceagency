@@ -44,6 +44,7 @@ struct FrameState {
     var vacuum = false
     var outdoor = true
     var time: Double = 0
+    var oceanTime: Double = 0                     // wave clock (TSR: the flight sim's, so drawn swell = simulated)
     var thrustFraction: Float = 0
     var vent: Float = 0
     // TV-1
@@ -226,6 +227,7 @@ final class GameEngine {
     /// Fresh vehicle on the pad (full tanks, every part enabled), autopilot armed.
     func resetTSR() {
         let f = F9Flight()
+        f.waveOrigin = F9PadSite.center
         tsr = f
         sim = f.engines[0].sim
         tsrWarp = 1
@@ -642,6 +644,7 @@ final class GameEngine {
             }
             sim = rep.sim
             f.advance(dt * tsrWarp)
+            for sp in f.takeSplashes() { emitSplash(sp) }
             return
         }
         if tv1Mode, let f = flight, let e = engineEntity {
@@ -802,6 +805,34 @@ final class GameEngine {
 
     }
 
+    /// A body hitting the sea (F9Flight splash): white droplet spray thrown up and out, plus a low mist ring rolling
+    /// outward, both sized by the impact energy (log scale: a fairing half ≈ 1e5 J, a spent booster ≈ 1e8 J).
+    private func emitSplash(_ sp: F9Splash) {
+        let c = tsrWorld(sp.position).float
+        let up = Vec3(0, 1, 0)
+        let s = Float(clampd(log10(max(sp.energy, 1) / 1e4) / 4, 0.05, 1.5))
+        let nSpray = Int(40 + 260 * s)
+        let nMist = Int(24 + 120 * s)
+        let r0 = 1 + 6 * s
+        particles.burst(count: nSpray) { r in
+            let a = r.unit() * 2 * .pi
+            let rr = r0 * sqrtf(r.unit())
+            let spd = (3 + 18 * s) * (0.4 + r.unit())
+            let lift = (6 + 26 * s) * (0.5 + r.unit())
+            return Particle(pos: c + Vec3(cosf(a) * rr, 0.2, sinf(a) * rr), vel: Vec3(cosf(a) * spd, 0, sinf(a) * spd) + up * lift,
+                            age: 0, life: 1.2 + 1.8 * s + r.unit(), size0: 0.15 + 0.6 * s, size1: 0.4 + 2.5 * s,
+                            kind: .spray, rot: r.unit() * 6.28, seed: r.unit())
+        }
+        particles.burst(count: nMist) { r in
+            let a = r.unit() * 2 * .pi
+            let rr = r0 * (0.8 + 0.4 * r.unit())
+            let spd = (4 + 14 * s) * (0.7 + 0.6 * r.unit())
+            return Particle(pos: c + Vec3(cosf(a) * rr, 0.3 + r.unit() * (1 + 3 * s), sinf(a) * rr),
+                            vel: Vec3(cosf(a) * spd, 0.5 + r.unit() * 2, sinf(a) * spd), age: 0, life: 3 + 4 * s + 2 * r.unit(),
+                            size0: 1 + 2 * s, size1: 4 + 14 * s, kind: .vapor, rot: r.unit() * 6.28, seed: r.unit())
+        }
+    }
+
     /// TV-1 effects: steam where the plume flashes the trench water, deluge spray, tank vents (relief and
     /// post-landing depressurisation), RCS puffs.
     private func emitTV1Particles(dt: Double, flight f: TV1Flight, geo: EngineGeometry) {
@@ -897,6 +928,7 @@ final class GameEngine {
         f.lastInteraction = lastInteraction
         f.particleSim.axis = Vec4(0, -1, 0, outdoor ? 1 : 0)
         f.time = simTime
+        f.oceanTime = (tsrMode ? tsr?.waveClock : nil) ?? simTime
         f.outdoor = outdoor
         // camera shake: thrust-scaled, boosted by ground reflection, falls off with distance
         updateCameraRig()

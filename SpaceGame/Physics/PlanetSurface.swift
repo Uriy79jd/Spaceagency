@@ -157,6 +157,15 @@ enum PlanetSurface {
         return d
     }
 
+    /// Wave clock shared by the sim (F9Water) and the renderer (PlanetOcean.waveTime forwards here).
+    static func waveTime(_ t: Double) -> Float { Float(t.truncatingRemainder(dividingBy: 86_400)) }
+
+    /// Wave phase coordinate of a world (renderer) point: pad-frame x, z wrapped into [0, 1024) (the swell tile).
+    static func wavePhase(_ p: DVec3) -> SIMD2<Float> {
+        func w(_ x: Double) -> Float { let m = x.truncatingRemainder(dividingBy: 1024); return Float(m < 0 ? m + 1024 : m) }
+        return SIMD2<Float>(w(p.x), w(p.z))
+    }
+
     /// Water surface height above sea level (m) at p (rest-position approximation, < 0.3 m error at this steepness).
     static func waveHeight(_ p: SIMD2<Float>, _ t: Float) -> Float { waveDisplacement(p, t).y }
 

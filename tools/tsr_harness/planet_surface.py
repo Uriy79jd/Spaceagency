@@ -109,6 +109,34 @@ def height(n):
     return (w * (hpad - h) + h).astype(f32), s
 
 
+
+# ---- Gerstner swell (mirror of PlanetSurface.waves / waveDisplacement / waveTime / wavePhase) ----
+def _waves():
+    spec = [(-9, 2, 0.55), (-12, -5, 0.40), (-17, 6, 0.30), (-25, -9, 0.20), (-34, 14, 0.12), (-47, -20, 0.08)]
+    out = []
+    for a, b, amp in spec:
+        k = np.array([a, b], f32) * f32(2 * np.pi / 1024)
+        kl = f32(np.sqrt(np.dot(k, k)))
+        out.append((k, f32(amp), f32(0.8) / (kl * f32(amp) * f32(len(spec))), f32(np.sqrt(f32(9.81) * kl))))
+    return out
+WAVES = _waves()
+
+
+def wave_time(t): return f32(np.fmod(t, 86400.0))
+
+
+def wave_phase(x, z):
+    w = lambda v: f32(v % 1024.0)
+    return np.array([w(x), w(z)], f32)
+
+
+def wave_height(p, t):
+    y = f32(0.0)
+    for k, amp, q, om in WAVES:
+        th = f32(np.dot(k, p) - om * t)
+        y = f32(y + amp * np.sin(th))
+    return float(y)
+
 def sphere_dirs(N):
     rng = np.random.default_rng(1)
     v = rng.normal(size=(N, 3)); v /= np.linalg.norm(v, axis=1, keepdims=True)
