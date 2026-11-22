@@ -261,8 +261,11 @@ enum F9Mesh {
             inner.append(SIMD2(rvacBellRadius(t, throat: throatR, exit: re) - 0.02, bellTop - t * (H + bellTop)))
         }
         inner.append(SIMD2(0, bellTop + 0.25))
-        bell.append(MeshBuilder.lathe(outer, segments: 96, creaseDegrees: 40, detail: 2))
-        liner.append(MeshBuilder.lathe(inner, segments: 96, creaseDegrees: 40, aoFn: { _, y in 0.35 + 0.65 * clampf((-1.6 - y) / 2.4, 0, 1) }))
+        // radiatively cooled extension: hottest near the throat end, still orange-hot at the lip (uv.z → wall glow)
+        let heatFn: (Float) -> Float = { y in 0.6 + 0.4 * clampf((y + H) / max(H + bellTop, 0.1), 0, 1) }
+        bell.append(MeshBuilder.lathe(outer, segments: 96, creaseDegrees: 40, heat: heatFn, detail: 2))
+        liner.append(MeshBuilder.lathe(inner, segments: 96, creaseDegrees: 40, heat: heatFn,
+                                       aoFn: { _, y in 0.35 + 0.65 * clampf((-1.6 - y) / 2.4, 0, 1) }))
         // stiffener rings on the bell extension
         for t in [Float(0.35), 0.7] {
             let yy = bellTop - t * (H + bellTop)

@@ -1282,10 +1282,28 @@ final class Renderer: NSObject, MTKViewDelegate {
             let padModel = float4x4(translation: (F9PadSite.center - fs.cameraWorld).float)
             for m in f9PadMeshes where (!shadowPass || m.castsShadow) { drawMesh(enc, m, model: padModel, site: dither) }
         }
+        let f9c = engine.tsrModel.config
+        let nF9E = engine.tsrModel.engines.count
+        let iF9Rvac = 1 + nF9E + 2
         for (idx, model) in fs.f9Draws where idx < f9ComponentMeshes.count {
             let (ms, twoSided) = f9ComponentMeshes[idx]
             if twoSided && !shadowPass { enc.setCullMode(.none) }
-            for m in ms where (!shadowPass || m.castsShadow) { drawMesh(enc, m, model: model) }
+            // engines: per-engine nozzle wall temperature + combustion → white/orange-hot bell interior (as on the
+            // stand), fading with the wall after shutdown; extra.zw = liner exit / throat y (mesh-local) for kind 9
+            let glow = fs.f9Glow[idx] ?? SIMD2<Float>(293, 0)
+            var liner = SIMD2<Float>.zero
+            if idx >= 1 && idx <= nF9E {
+                liner = SIMD2<Float>(-RaptorMesh.height, -1.5) * f9c.engineScale
+            } else if idx == iF9Rvac {
+                liner = SIMD2<Float>(-f9c.rvacHeight, -1.55)
+            }
+            for m in ms where (!shadowPass || m.castsShadow) {
+                if liner == .zero {
+                    drawMesh(enc, m, model: model)
+                } else {
+                    drawMesh(enc, m, model: model, wallTemp: glow.x, combustion: glow.y, extraZW: liner)
+                }
+            }
             if twoSided && !shadowPass { enc.setCullMode(.back) }
         }
         if let vm = fs.vehicleModel {

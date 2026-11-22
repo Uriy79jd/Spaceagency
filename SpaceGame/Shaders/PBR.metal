@@ -272,6 +272,8 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         // strong gradient so the bell reads as a hollow cavity: warm, dimmer wall near the exit lip,
         // blinding white toward the throat; fine circumferential cooling-channel streaks
         float depthIn = clamp((lp.y + 3.1) / 1.6, 0.0, 1.0);
+        // flight engines (scaled Raptor / RVac): extra.z = liner exit y, extra.w = throat-end y (mesh-local)
+        if (d.extra.w < -0.01) depthIn = clamp((lp.y - d.extra.z) / (d.extra.w - d.extra.z), 0.0, 1.0);
         float chan = 0.88 + 0.12 * sin(atan2(lp.x, lp.z) * 180.0);
         float3 cWall = mix(float3(1.0, 0.70, 0.45), float3(1.0, 0.97, 0.94), smoothstep(0.0, 0.7, depthIn));
         m.emissive += cWall * lit * (14.0 + 300.0 * pow(depthIn, 2.4)) * mix(chan, 1.0, depthIn);
