@@ -27,6 +27,8 @@ struct FrameUniforms {
     float4 earthUp;          // xyz local vertical at the camera, w camera altitude above the sphere (m)
     float4 earthMisc;        // x site fade (1 = flat site fully drawn, 0 = hidden), y star visibility, z 1 = vehicle far from the flat site (no ground clip), w unused
     float4 sunDir;           // xyz unit vector toward the sun (world = camera-relative directions), w angular radius (rad). Set from Renderer.sunDirection; lightDir.xyz equals it
+    float4 selA;             // tapped TSR part (capped cylinder): xyz end a, camera-relative; w radius (m)
+    float4 selB;             // xyz end b, camera-relative; w blue pulse 0..1 (0 = no selection). Appended after sunDir
 };
 // Depth buffer convention: REVERSED-Z with an infinite far plane (1 = near, 0 = infinitely far / nothing drawn).
 

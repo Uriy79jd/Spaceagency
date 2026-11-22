@@ -462,6 +462,21 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
     if (d.extra.x > 0.5) {
         color = mix(color, float3(0.3, 0.6, 1.0) * 0.6, 0.35);
     }
+    // tapped TSR part: everything inside its capped cylinder pulses blue (+ a brighter fresnel rim)
+    if (f.selB.w > 0.0) {
+        float3 ba = f.selB.xyz - f.selA.xyz;
+        float L = max(length(ba), 1e-4);
+        float3 ax = ba / L;
+        float3 pa = in.worldPos - f.selA.xyz;
+        float sAx = dot(pa, ax);
+        float rad = length(pa - ax * sAx);
+        float rr = f.selA.w * 1.02;
+        float outAx = max(-sAx, sAx - L);
+        float inside = (1.0 - smoothstep(rr + 0.02, rr + 0.08, rad)) * (1.0 - smoothstep(0.0, 0.06, outAx));
+        float rimS = pow(1.0 - NoV, 2.0);
+        float3 blue = float3(0.15, 0.45, 1.0) * (0.5 + 0.9 * rimS) * max(f.sky.w, 0.3);
+        color = mix(color, color * 0.55 + blue, inside * f.selB.w * 0.6);
+    }
     // light haze in the hangar air
     float dist = length(in.worldPos);
     if (f.scene.x > 0.5) {

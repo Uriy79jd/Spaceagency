@@ -75,23 +75,7 @@ struct TSRPanel: View {
                         .disabled(t.fairing != "attached")
                         .opacity(t.fairing == "attached" ? 1 : 0.45)
                     }
-                    if let sel = ui.tsrSelected, let p = t.parts.first(where: { $0.id == sel }) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            TinyLabel(text: "Selected")
-                            Text(p.name).font(.system(size: 9.5, weight: .semibold)).foregroundColor(.white)
-                            Text(p.state.uppercased()).font(.system(size: 7.5, weight: .medium)).foregroundColor(.white.opacity(0.6))
-                            HStack(spacing: 6) {
-                                ForEach(p.actions, id: \.rawValue) { a in
-                                    tsrButton(a == .separate ? "SEPARATE" : (a == .disable ? "TURN OFF" : "TURN ON"), filled: true) {
-                                        engine.tsrPerform(a, on: p.id)
-                                    }
-                                }
-                                tsrButton("CLOSE") { ui.tsrSelected = nil }
-                            }
-                        }
-                        .padding(6)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.08)))
-                    }
+                    TinyLabel(text: "Tap any part of the rocket for its options")
                     tsrButton("RESET ON PAD") { engine.resetTSR() }
                         .disabled(!t.idle && t.phase != "PAYLOAD DEPLOYED" && t.phase != "SECO · COAST")
                         .opacity(!t.idle && t.phase != "PAYLOAD DEPLOYED" && t.phase != "SECO · COAST" ? 0.45 : 1)
@@ -201,6 +185,77 @@ struct TSRHUD: View {
             .padding(.horizontal, 22)
             .padding(.bottom, 10)
             .allowsHitTesting(false)
+        }
+    }
+}
+
+
+/// Context bubble for the tapped part, anchored at the part on screen (GameEngine.tsrSelection projects it each
+/// frame): name, live state, and the actions that fit it now. The part itself pulses blue in the 3-D view.
+struct TSRPartBubble: View {
+    @ObservedObject var ui: GameUIModel
+    let engine: GameEngine
+
+    static func label(_ a: F9PartInfo.Action) -> String {
+        switch a {
+        case .enable: return "TURN ON"
+        case .disable: return "TURN OFF"
+        case .lowerThrottle: return "LOWER THROTTLE LIMIT"
+        case .vent: return "VENT"
+        case .closeValve: return "CLOSE VALVE"
+        case .separate: return "SEPARATE"
+        case .deploy: return "DEPLOY"
+        }
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            if let sel = ui.tsrSelected, let anchor = ui.tsrSelectedAnchor,
+               let p = ui.tsr.parts.first(where: { $0.id == sel }) {
+                let w: CGFloat = 170
+                let x = min(max(anchor.x + w / 2 + 18, w / 2 + 8), geo.size.width - w / 2 - 8)
+                let y = min(max(anchor.y, 70), geo.size.height - 90)
+                ZStack {
+                    // leader line from the part to the bubble
+                    Path { path in
+                        path.move(to: anchor)
+                        path.addLine(to: CGPoint(x: x - w / 2, y: y))
+                    }
+                    .stroke(Color(red: 0.35, green: 0.65, blue: 1.0).opacity(0.8), lineWidth: 1)
+                    .allowsHitTesting(false)
+                    Circle().fill(Color(red: 0.35, green: 0.65, blue: 1.0)).frame(width: 6, height: 6).position(anchor)
+                        .allowsHitTesting(false)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 4) {
+                            Text(p.name).font(.system(size: 9.5, weight: .semibold)).foregroundColor(.white).lineLimit(2)
+                            Spacer(minLength: 2)
+                            Button { ui.tsrSelected = nil } label: {
+                                Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundColor(.white.opacity(0.7))
+                                    .frame(width: 30, height: 30).contentShape(Rectangle())
+                            }
+                        }
+                        Text(p.state.uppercased()).font(.system(size: 7.5, weight: .medium)).foregroundColor(.white.opacity(0.6)).lineLimit(1)
+                        if p.actions.isEmpty {
+                            Text("No actions available now").font(.system(size: 7.5)).foregroundColor(.white.opacity(0.45))
+                        }
+                        ForEach(p.actions, id: \.rawValue) { a in
+                            Button { engine.tsrPerform(a, on: p.id) } label: {
+                                Text(TSRPartBubble.label(a)).font(.system(size: 8.5, weight: .bold)).tracking(0.6)
+                                    .foregroundColor(.black)
+                                    .frame(maxWidth: .infinity).frame(height: 26)
+                                    .background(Capsule().fill(Color.white))
+                                    .frame(minHeight: UIMetrics.minTap)
+                                    .contentShape(Rectangle())
+                            }
+                        }
+                    }
+                    .padding(8)
+                    .frame(width: w)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.62)))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(red: 0.35, green: 0.65, blue: 1.0).opacity(0.7), lineWidth: 1))
+                    .position(x: x, y: y)
+                }
+            }
         }
     }
 }

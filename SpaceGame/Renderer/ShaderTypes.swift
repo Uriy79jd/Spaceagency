@@ -24,7 +24,9 @@ struct FrameUniforms {
     var earth = Vec4.zero        // xyz Earth centre camera-relative, w radius (0 = none)
     var earthUp = Vec4.zero      // xyz local vertical at the camera, w camera altitude (m)
     var earthMisc = Vec4.zero    // x site fade, y star visibility
-    var sunDir = Vec4.zero       // xyz unit toward the sun, w angular radius (rad); mirrors ShaderCommon.h (keep LAST, same order)
+    var sunDir = Vec4.zero       // xyz unit toward the sun, w angular radius (rad); mirrors ShaderCommon.h (same order)
+    var selA = Vec4.zero         // tapped TSR part cylinder end a (camera-relative), w radius
+    var selB = Vec4.zero         // end b, w pulse (0 = none). Mirrors ShaderCommon.h, keep LAST
 }
 
 struct DrawUniforms {

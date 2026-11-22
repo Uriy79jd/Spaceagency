@@ -84,6 +84,18 @@ struct FrameState {
     var cameraAltitude: Double = 0
     var siteFade: Float = 1
     var orbitLine: [Vec4] = []                    // camera-relative points, w = 0…1 along the revolution
+    // tapped TSR part: capped cylinder a→b (camera-relative), selA.w radius, selB.w pulse 0…1 (0 = nothing selected)
+    var selA = Vec4.zero
+    var selB = Vec4.zero
+}
+
+/// Pickable / highlightable volume of one TSR part: a capped cylinder a→b in its segment's frame, radius r.
+struct TSRPartVolume {
+    var id: String
+    var segment: F9Segment
+    var a: DVec3
+    var b: DVec3
+    var r: Double
 }
 
 /// Game/editor core: owns the world, fixed-timestep simulation, camera, input and selection.
@@ -330,40 +342,126 @@ final class GameEngine {
         if boosterBurning > 1 { f.plume.wallJetRadius *= min(Double(boosterBurning).squareRoot(), 3) }
     }
 
-    /// Tap on the vehicle: pick an engine, an RCS thruster or the fairing (nearest hit along the ray).
+    /// Every tappable physical part of the TSR as a capped cylinder in its segment frame: each engine (exit → just
+    /// above the gimbal), the booster engine skirt, the four propellant tanks, the interstage, each flush RCS port
+    /// (a small disc on the skin), the fairing while attached, the payload once it is exposed.
+    private func tsrPartVolumes(_ f: F9Flight) -> [TSRPartVolume] {
+        var v: [TSRPartVolume] = []
+        let R: Double = F9Assembly.radius
+        let cfg = tsrModel.config
+        let A = F9Assembly.self
+        for e in f.engines {
+            let isRvac = e.segment === f.segU
+            let rr: Double = isRvac ? Double(cfg.rvacExitDiameter) / 2 : Double(cfg.engineExitDiameter) / 2
+            let top = DVec3(e.slot.pivot.x, e.slot.pivot.y + 0.3, e.slot.pivot.z)
+            v.append(TSRPartVolume(id: e.id, segment: e.segment, a: e.slot.exit, b: top, r: rr * 0.92))
+        }
+        func axial(_ id: String, _ seg: F9Segment, _ y0: Double, _ y1: Double) {
+            v.append(TSRPartVolume(id: id, segment: seg, a: DVec3(0, y0, 0), b: DVec3(0, y1, 0), r: R))
+        }
+        let bLoxTop: Double = A.boosterSkirt + A.boosterLOXHeight
+        let uLoxTop: Double = A.upperSkirt + A.upperLOXHeight
+        axial("booster.skirt", f.segB, 0, A.boosterSkirt)
+        axial("booster.lox", f.segB, A.boosterSkirt, bLoxTop)
+        axial("booster.ch4", f.segB, bLoxTop, A.boosterTankTop)
+        axial("interstage", f.segB, A.boosterTankTop, A.boosterTop)
+        axial("upper.lox", f.segU, A.upperSkirt, uLoxTop)
+        axial("upper.ch4", f.segU, uLoxTop, A.upperTankTop)
+        for t in f.thrusters {
+            guard let port = tsrRCSPort(t, f) else { continue }
+            let out = simd_normalize(DVec3(port.position.x, 0, port.position.z))
+            v.append(TSRPartVolume(id: t.id, segment: t.segment, a: port.position - out * 0.15, b: port.position + out * 0.15, r: 0.2))
+        }
+        if f.fairing == "attached" { axial("fairing", f.segFp, 0, A.fairingLength * 0.9) }
+        if f.fairing == "separated" && !f.payloadSep {
+            v.append(TSRPartVolume(id: "payload", segment: f.segP, a: DVec3(0, 0, 0), b: DVec3(0, 0.25, 0), r: 0.6))
+        }
+        return v
+    }
+
+    /// World endpoints of a part volume (nil when its segment has no pose).
+    private func tsrVolumeWorld(_ pv: TSRPartVolume, _ poses: [String: F9Flight.Pose]) -> (DVec3, DVec3)? {
+        guard let pose = poses[pv.segment.name] else { return nil }
+        let s = pv.segment
+        let la: DVec3 = s.toBody(pv.a) - s.offset
+        let lb: DVec3 = s.toBody(pv.b) - s.offset
+        let wa: DVec3 = tsrWorld(pose.position + simd_act(pose.orientation, la))
+        let wb: DVec3 = tsrWorld(pose.position + simd_act(pose.orientation, lb))
+        return (wa, wb)
+    }
+
+    /// Ray vs capped cylinder a→b, radius r: nearest positive hit distance.
+    static func rayCylinder(_ o: DVec3, _ d: DVec3, _ a: DVec3, _ b: DVec3, _ r: Double) -> Double? {
+        let ba: DVec3 = b - a
+        let L: Double = simd_length(ba)
+        guard L > 1e-9 else { return nil }
+        let ax: DVec3 = ba / L
+        let oc: DVec3 = o - a
+        let dPar: Double = simd_dot(d, ax)
+        let ocPar: Double = simd_dot(oc, ax)
+        let dp: DVec3 = d - ax * dPar
+        let op: DVec3 = oc - ax * ocPar
+        var best: Double? = nil
+        let qa: Double = simd_dot(dp, dp)
+        let qb: Double = simd_dot(op, dp)
+        let qc: Double = simd_dot(op, op) - r * r
+        if qa > 1e-12 {
+            let disc: Double = qb * qb - qa * qc
+            if disc >= 0 {
+                let t: Double = (-qb - disc.squareRoot()) / qa
+                let sAx: Double = ocPar + t * dPar
+                if t > 0 && sAx >= 0 && sAx <= L { best = t }
+            }
+        }
+        if abs(dPar) > 1e-9 {
+            for s0 in [0.0, L] {
+                let t: Double = (s0 - ocPar) / dPar
+                guard t > 0 else { continue }
+                let pr: DVec3 = op + dp * t
+                if simd_dot(pr, pr) <= r * r, best == nil || t < best! { best = t }
+            }
+        }
+        return best
+    }
+
+    /// Tap on the vehicle: the nearest part volume along the ray (nil = tapped empty space → deselect).
     private func tsrPick(_ ray: Ray, _ f: F9Flight) -> String? {
         let poses = f.segmentPoses()
         var best: (Double, String)? = nil
-        func sphere(_ c: DVec3, _ r: Double, _ id: String) {
-            let oc = ray.origin - c
-            let b = simd_dot(oc, ray.direction)
-            let cc = simd_dot(oc, oc) - r * r
-            let disc = b * b - cc
-            guard disc >= 0 else { return }
-            let t = -b - disc.squareRoot()
-            guard t > 0 else { return }
-            if best == nil || t < best!.0 { best = (t, id) }
-        }
-        for e in f.engines {
-            guard let pose = poses[e.segment.name] else { continue }
-            let mid = (e.slot.pivot + e.slot.exit) * 0.5
-            let w = tsrWorld(pose.position + simd_act(pose.orientation, e.segment.toBody(mid) - e.segment.offset))
-            sphere(w, e.slot.ring || e.segment === f.segB ? 0.8 : 1.4, e.id)
-        }
-        for t in f.thrusters {
-            guard let pose = poses[t.segment.name], let port = tsrRCSPort(t, f) else { continue }
-            let w = tsrWorld(pose.position + simd_act(pose.orientation, t.segment.toBody(port.position) - t.segment.offset))
-            sphere(w, 0.3, t.id)          // flush port: small target, but still tappable (nearest hit wins)
-        }
-        if f.fairing == "attached", let pose = poses["fairing.plusX"] {
-            var y = 0.5
-            while y < F9Assembly.fairingLength - 1 {
-                let w = tsrWorld(pose.position + simd_act(pose.orientation, DVec3(0, y, 0)))
-                sphere(w, F9Assembly.radius * (y < F9Assembly.fairingCylinder ? 1.0 : 0.8), "fairing")
-                y += 1.0
-            }
+        for pv in tsrPartVolumes(f) {
+            guard let w = tsrVolumeWorld(pv, poses) else { continue }
+            if let t = GameEngine.rayCylinder(ray.origin, ray.direction, w.0, w.1, pv.r), best == nil || t < best!.0 { best = (t, pv.id) }
         }
         return best?.1
+    }
+
+    /// Selected part: blue pulse volume for the renderer and the bubble's screen anchor (points, top-left origin).
+    private func tsrSelection(_ fl: F9Flight, cam: DVec3, view: float4x4, into f: inout FrameState) {
+        guard let sel = ui.tsrSelected, let pv = tsrPartVolumes(fl).first(where: { $0.id == sel }),
+              let w = tsrVolumeWorld(pv, fl.segmentPoses()) else {
+            if ui.tsrSelectedAnchor != nil { ui.tsrSelectedAnchor = nil }
+            return
+        }
+        let pulse: Double = 0.55 + 0.45 * sin(simTime * 6.0)
+        f.selA = Vec4((w.0 - cam).float, Float(pv.r))
+        f.selB = Vec4((w.1 - cam).float, Float(pulse))
+        let mid: DVec3 = (w.0 + w.1) * 0.5 - cam
+        let aspect = Float(viewSize.width / max(viewSize.height, 1))
+        let vp: float4x4 = camera.projection(aspect: aspect) * view
+        let clip: Vec4 = vp * Vec4(mid.float, 1)
+        var anchor: CGPoint? = nil
+        if clip.w > 1e-4 {
+            let nx = Double(clip.x / clip.w), ny = Double(clip.y / clip.w)
+            let sx: Double = (nx * 0.5 + 0.5) * Double(viewSize.width)
+            let sy: Double = (0.5 - ny * 0.5) * Double(viewSize.height)
+            anchor = CGPoint(x: sx, y: sy)
+        }
+        let old = ui.tsrSelectedAnchor
+        let moved: Bool = {
+            guard let a = anchor, let o = old else { return (anchor == nil) != (old == nil) }
+            return abs(a.x - o.x) > 0.5 || abs(a.y - o.y) > 0.5
+        }()
+        if moved { ui.tsrSelectedAnchor = anchor }
     }
 
     private func tsrComponentDraws(_ f: F9Flight, cam: DVec3) -> [(Int, float4x4)] {
@@ -716,6 +814,7 @@ final class GameEngine {
             f.advance(dt * tsrWarp)
             for sp in f.takeSplashes() { emitSplash(sp) }
             emitTSRRCS(dt: dt, f)
+            emitTSRVents(dt: dt, f)
             return
         }
         if tv1Mode, let f = flight, let e = engineEntity {
@@ -913,6 +1012,35 @@ final class GameEngine {
         }
     }
 
+    /// Player-opened tank vents (F9Segment.loxVent / ch4Vent): a steady jet of cold vapour from a port near the top
+    /// of that tank (+X side of the hull), blowing out radially and trailing with the airflow.
+    private func emitTSRVents(dt: Double, _ f: F9Flight) {
+        let fdt = Float(dt)
+        let poses = f.segmentPoses()
+        let A = F9Assembly.self
+        let bLoxTop: Double = A.boosterSkirt + A.boosterLOXHeight
+        let uLoxTop: Double = A.upperSkirt + A.upperLOXHeight
+        let list: [(F9Segment, Bool, Double)] = [(f.segB, f.segB.loxVent, bLoxTop), (f.segB, f.segB.ch4Vent, A.boosterTankTop),
+                                                 (f.segU, f.segU.loxVent, uLoxTop), (f.segU, f.segU.ch4Vent, A.upperTankTop)]
+        for (seg, on, yTop) in list where on {
+            guard let pose = poses[seg.name], let b = f.body(of: seg) else { continue }
+            let local = DVec3(A.radius, yTop - 0.6, 0)
+            let pw: Vec3 = tsrWorld(pose.position + simd_act(pose.orientation, seg.toBody(local) - seg.offset)).float
+            let dw: Vec3 = simd_normalize(simd_act(pose.orientation, seg.vecToBody(DVec3(1, 0.15, 0)))).float
+            let vAir: DVec3 = b.velocity - simd_cross(DVec3(0, 0, F9Frames.earthRate), b.comWorld)
+            let vw: Vec3 = F9Frames.padVector(vAir, time: f.time).float
+            particles.emit(.vapor, rate: 120, dt: fdt) { r in
+                let jitter: Vec3 = Vec3(r.signed(), r.signed(), r.signed()) * 0.18
+                let speed: Float = 18 + r.unit() * 14
+                let vel: Vec3 = simd_normalize(dw + jitter) * speed + vw
+                let life: Float = 1.0 + r.unit() * 1.4
+                let size1: Float = 2.0 + 2.0 * r.unit()
+                return Particle(pos: pw, vel: vel, age: 0, life: life, size0: 0.25, size1: size1,
+                                kind: .vapor, rot: r.unit() * 6.28, seed: r.unit())
+            }
+        }
+    }
+
     /// A body hitting the sea (F9Flight splash): white droplet spray thrown up and out, plus a low mist ring rolling
     /// outward, both sized by the impact energy (log scale: a fairing half ≈ 1e5 J, a spent booster ≈ 1e8 J).
     private func emitSplash(_ sp: F9Splash) {
@@ -1082,6 +1210,7 @@ final class GameEngine {
         }
         if tsrMode, let fl = tsr {
             f.f9Draws = tsrComponentDraws(fl, cam: cam)
+            tsrSelection(fl, cam: cam, view: f.view, into: &f)
             let ec = GameEngine.earthCentreWorld
             f.earthCentre = ec
             let camAlt = simd_length(cam - ec) - F9Frames.earthRadius

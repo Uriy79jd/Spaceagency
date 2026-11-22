@@ -161,6 +161,7 @@ final class GameUIModel: ObservableObject {
     // TSR launch pad
     @Published var tsr = TSRUIState()
     @Published var tsrSelected: String? = nil
+    @Published var tsrSelectedAnchor: CGPoint? = nil  // screen point (view points) of the tapped part, for its bubble
     @Published var tsrWarp: Double = 1
     @Published var cameraMode = 0                 // 0 = MAIN, then the vehicle's mounts
     @Published var cameraNames: [String] = ["MAIN", "ENGINE"]

@@ -637,6 +637,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.cameraWorld = Vec4(fs.cameraWorld.float, 1)
         let lightDir = Renderer.sunDirection                     // the one sun: key light, sky, env, flare
         fu.sunDir = Vec4(lightDir, Renderer.sunAngularRadius)
+        fu.selA = fs.selA
+        fu.selB = fs.selB
         let altKm = Float(fs.altitude / 1000)
         let sunDim: Float = fs.vacuum ? 1.15 : 1.0
         fu.lightDir = Vec4(lightDir, (outdoor ? 4.6 : 3.0) * sunDim)

@@ -23,6 +23,12 @@ struct ContentView: View {
                 .ignoresSafeArea()
 
             if !ui.uiHidden && ui.site == "tsr" {
+                // same coordinate space as the Metal view (full screen), so the bubble sits on the projected part
+                TSRPartBubble(ui: ui, engine: controller.engine)
+                    .ignoresSafeArea()
+            }
+
+            if !ui.uiHidden && ui.site == "tsr" {
                 TSRHUD(ui: ui)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .ignoresSafeArea()
