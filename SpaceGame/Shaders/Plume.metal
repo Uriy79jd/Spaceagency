@@ -103,7 +103,6 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
     float Re = u.exitPos.w;
     float Rj = u.shape.x;
     float s = max(u.shape.y, 0.3);
-    float spreadTan = u.shape.w;
     float vac = u.look.x;
     float after = u.look.z;
     float L = max(u.axis.w, 1.0);
@@ -117,6 +116,13 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
     float air = 1.0 - vac;
     float A = clamp(u.bell.z, 0.0, 1.0);          // under-expansion (altitude look); 0 at sea level = unchanged
     float Aeff = max(A, vac);
+    // thin air / vacuum: the jet no longer forms a long column. It fans out sideways right after the lip (half-angle
+    // ~27° under-expanded → ~58° in vacuum) and is only visible for a short length (≈30 → 14 exit radii), its
+    // emission thinned over the growing cross-section (faint, mostly clear, pale blue). Renderer.plumeUniforms
+    // sizes the proxy box with the same three numbers.
+    float Lthin = Re * (30.0 - 16.0 * vac);
+    float tanFan = 0.5 + 0.5 * A + 0.6 * vac;
+    float Lc = mix(L, min(L, 2.75 * Lthin), Aeff);   // visible cut-off (tapered); = L at sea level
     // distance LOD: a far plume covers few pixels, so it gets fewer steps
     float camDist = length(u.exitPos.xyz);
     int steps = max(int(u.anim.z * clamp(140.0 / max(camDist, 1.0), 0.45, 1.0)), 8);
@@ -159,7 +165,7 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
             if (z0 < zThroat) continue;
             float3 qc = q - bend * (max(z0, 0.0) * max(z0, 0.0) / (2.0 * L));   // far-field lag
             float z = dot(qc, axis);
-            if (z > min(L, zImp + 0.6)) continue;
+            if (z > min(Lc, zImp + 0.6)) continue;
             float r = length(qc - axis * z);
             // never inside or through solid geometry; fades in the last ~0.6 m above any surface
             // (no ground clip once the vehicle is far above / beyond the flat site on the round Earth: earthMisc.z)
@@ -198,10 +204,9 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                 float amp = (Re - Rj) * (1.0 - A) * (1.0 - A);
                 float Rb = Rj + amp * cos(6.2831853 * z / s) * exp(-z / (2.5 * s * (1.0 - 0.6 * A)));
                 float grow = 0.045 * min(z, 20.0) + 0.06 * max(z - 20.0, 0.0) + 0.15 * Re * smoothstep(0.5 * s, 3.0 * s, z);
-                // thin air / vacuum: smooth balloon, leaving the lip at the boundary turn angle, levelling off wide
-                float Rbig = clamp(1.5 * Rj, 2.0 * Re, 45.0);
-                float Rbal = Re + (Rbig - Re) * (1.0 - exp(-z * max(spreadTan, 0.15) / max(Rbig - Re, 0.1))) + 0.05 * z;
-                float R = mix(Rb + grow, Rbal, Aeff);
+                // thin air / vacuum: a wide smooth fan straight from the lip (no long column)
+                float Rfan = Re + z * tanFan;
+                float R = mix(Rb + grow, Rfan, Aeff);
                 float nearG = smoothstep(zImp - 2.6 * Rj, zImp, z) * gf;          // flattens into the plate shock
                 R *= 1.0 + 1.8 * nearG * nearG;
                 R = max(R, 0.05);
@@ -224,8 +229,10 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                         float body = mix(bodySL, bodySoft, Aeff);
                         float sh = (x - 0.74) / 0.20;
                         float shell = exp(-sh * sh) * (1.0 - 0.8 * Aeff);              // brighter shear layer
-                        float fade = exp(-z / (0.55 * L)) * (1.0 - smoothstep(0.75 * L, L, z));
-                        float lipIn = smoothstep(-0.05, 0.6 * s, z);
+                        float fadeSL = exp(-z / (0.55 * L));
+                        float fadeThin = exp(-z / (0.55 * Lthin));
+                        float fade = mix(fadeSL, fadeThin, Aeff) * (1.0 - smoothstep(0.75 * Lc, Lc, z));
+                        float lipIn = smoothstep(-0.05, mix(0.6 * s, 0.5 * Re, Aeff), z);
                         float streakD = mix(0.08 + 2.2 * streak * streak, 0.55 + 0.5 * streak, Aeff);   // low contrast
                         float dens = (0.45 * body + 0.9 * shell) * streakD * fade * lipIn;
                         dens *= mix(1.0, 0.5, A);                                       // thins with altitude
@@ -240,9 +247,13 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                         col = mix(col, float3(1.0, 0.45, 0.15), rich);
                         col = mix(col, float3(0.35, 1.0, 0.45), copper * (0.55 + 0.45 * streak));
                         col = mix(col, float3(1.0, 0.58, 0.50), nearG * 0.5);           // warm stagnation near the pad
-                        col = mix(col, float3(1.0, 0.74, 0.86), 0.35 * A);              // thin air: paler, softer
-                        // energy spreads as the jet widens (emission per metre ∝ 1/R)
-                        float spread = clamp(2.0 * Rj / R, 0.25, 1.0);
+                        col = mix(col, float3(0.60, 0.72, 1.0), 0.7 * smoothstep(0.4, 1.0, Aeff));   // thin air: pale methalox blue
+                        // energy spreads as the jet widens: sea level (emission per metre ∝ 1/R, floored); thin air /
+                        // vacuum: emission per volume falls as (1.3 Re / R)^1.2 over the widening fan (plus the short
+                        // fade), so the fan stays a faint, mostly clear veil instead of piling up into a white blob
+                        float spreadSL = clamp(2.0 * Rj / R, 0.25, 1.0);
+                        float kArea = max(pow(clamp(1.3 * Re / R, 0.0, 1.0), 1.2), 0.002);
+                        float spread = mix(spreadSL, 0.45 * kArea, Aeff);
                         e += col * dens * 11.0 * bright * spread * air;
                         sigma += dens * 0.05 * air * (1.0 - 0.8 * A);                   // emissive gas: barely absorbs
 
@@ -253,13 +264,13 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                         float lip = exp(-ls * ls) * exp(-z / (2.2 * Re)) * (0.35 + 0.65 * ripple * ripple * ripple) * air * (1.0 - A);
                         e += mix(float3(0.35, 0.45, 1.0), float3(1.0, 0.5, 0.2), rich) * lip * 8.0 * bright;
 
-                        // vacuum: wide, faint, smooth, almost clear pale blue (RVac)
-                        float vplume = body * vac * exp(-z / (0.35 * L));
-                        e += float3(0.40, 0.55, 1.0) * vplume * 0.55 * bright;
+                        // vacuum: wide, faint, smooth, almost clear pale blue glow, strongest at the nozzle (RVac)
+                        float vplume = body * vac * fade * kArea;
+                        e += float3(0.42, 0.60, 1.0) * vplume * 0.9 * bright;
 
                         // compressed, brightened stagnation zone right above the hit point
                         e += float3(1.0, 0.72, 0.86) * nearG * body * 5.0 * bright;
-                        haze += body * fade * dt * clipK;
+                        haze += body * fade * dt * clipK * air * mix(1.0, kArea, Aeff);   // no shimmer without air
                     }
                 }
             }

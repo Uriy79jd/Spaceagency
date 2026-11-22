@@ -1437,8 +1437,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let soft = max(under, vacF)
         var sVis = clampf(Float(pl.shockSpacing) * reScale, 2 * re * 1.0, 2 * re * (1.5 + 4.5 * vacF))
         sVis *= 1 + 2.0 * under
-        // diamonds: weaker with altitude; a vacuum engine keeps two faint ones (needs no air for its own shocks)
-        let dstr = max(Float(pl.diamondStrength) * (1 - 0.6 * under), 0.35 * vacF * Float(pl.active))
+        // diamonds: weaker with altitude, none in vacuum
+        let dstr = Float(pl.diamondStrength) * (1 - 0.6 * under) * (1 - vacF)
         u.shape = Vec4(rjVis, sVis, dstr, spreadTan)
         u.look = Vec4(vacF, Float(pl.brightness), Float(pl.afterburn), inst.copper)
         u.anim = Vec4(Float(fs.time.truncatingRemainder(dividingBy: 1000)), Float(pl.flash), Float(steps), Float(mode))
@@ -1448,8 +1448,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let hn = hl > 1e-4 ? h / hl : SIMD2<Float>(1, 0)
         u.ground2 = Vec4(Float(pl.wallJetRadius), Float(pl.wallJetSpeed) * 0.16, fs.shockRingAge, hl)
         u.ground3 = Vec4(hn.x, hn.y, Float(fs.cameraWorld.y), inst.rich)
-        // core gain: full at sea level, dimmer with altitude, faint (two blue diamonds) in vacuum
-        let coreGain = (1 - vacF) * (1 - 0.7 * under) + vacF * 0.10
+        // core gain: full at sea level, dimmer with altitude, gone in vacuum (the cores draw is skipped at 0)
+        let coreGain = (1 - vacF) * (1 - 0.75 * under)
         u.bell = Vec4(inst.bellLength, inst.throatRadius, under, coreGain)
         let camY = Float(fs.cameraWorld.y)
         if mode == 2 {
@@ -1466,13 +1466,16 @@ final class Renderer: NSObject, MTKViewDelegate {
             u.boundsMin = Vec4(simd_min(a, b) - Vec3(repeating: rc), rc)
             u.boundsMax = Vec4(simd_max(a, b) + Vec3(repeating: rc), len)
         } else if mode == 0 {
-            let reach = min(L, zImp + 1)
-            var rmax = max(re, rjVis) * 4.0 + 0.2 * reach
-            rmax = max(rmax, (re + reach * spreadTan) * vacF)
-            // ballooned envelope (Plume.metal: Rbig = clamp(1.5 Rj, 2 Re, 45) + slow growth)
-            let rBig = clampf(1.5 * rjVis, 2 * re, 45) + 0.05 * reach
-            rmax = max(rmax, rBig * 1.3 * soft)
-            rmax = min(rmax, 60)
+            // thin air / vacuum (Plume.metal, same numbers): short visible length, wide fan Re + z·tanFan
+            let lThin: Float = re * (30 - 16 * vacF)
+            let tanFan: Float = 0.5 + 0.5 * under + 0.6 * vacF
+            let lCutThin: Float = min(L, 2.75 * lThin)
+            let lCut: Float = L + (lCutThin - L) * soft
+            let reach = min(lCut, zImp + 1)
+            let rmaxSL: Float = max(re, rjVis) * 4.0 + 0.2 * reach
+            let rFan: Float = 1.5 * (re + reach * tanFan)
+            var rmax: Float = max(rmaxSL, rmaxSL * (1 - soft) + rFan * soft)
+            rmax = min(rmax, 80)
             // more (jittered) steps through the bigger, softer volume: no step banding
             u.anim.z = Float(steps) * (1 + 0.6 * soft)
             let a = inst.exit - inst.axis * (inst.bellLength + 0.16)   // include the bell interior up to the throat
