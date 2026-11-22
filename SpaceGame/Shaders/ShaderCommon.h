@@ -56,6 +56,16 @@ struct PlumeUniforms {
     float4 bell;             // x bell length exit→throat (m), y throat radius, z under-expansion 0..1 (altitude look), w core gain
 };
 
+// Reentry plasma sheath + ionised wake around one vehicle body (Plasma.metal). Mirrors PlasmaUniforms in
+// Renderer/ShaderTypes.swift (5 × float4 = 80 B, same order).
+struct PlasmaUniforms {
+    float4 a;                // xyz camera-relative body base (engine end), w hull radius (m)
+    float4 b;                // xyz camera-relative body top (nose), w glow strength 0..1 (F9Body.plasma)
+    float4 flow;             // xyz unit direction the air streams past the body (= −air-relative velocity), w speed km/s
+    float4 boundsMin;        // camera-relative AABB of the proxy box, w march steps
+    float4 boundsMax;        // w time (s, wrapped)
+};
+
 // GPU particle state (one slot of the fixed-size ring buffer). Mirrors GPUParticle in Engine/Particles.swift.
 struct GPUParticle {
     float4 posLife;          // xyz world position (m), w lifetime (s); life <= 0 = dead slot

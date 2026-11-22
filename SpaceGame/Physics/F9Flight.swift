@@ -269,6 +269,10 @@ final class F9Body {
     var nonGravAccelBody = DVec3.zero
     var altitude: Double = 0
     var ambient = Atmosphere.sample(altitude: 0)
+    // reentry heating (F9Flight.updateHeating; read by the renderer for the plasma sheath / hot leading end)
+    var heatFlux: Double = 0                   // W/m², stagnation (Sutton–Graves, 1 m nose radius) on the leading end
+    var plasma: Double = 0                     // 0..1 shock-layer glow strength, smoothed (fades in/out over ~0.6 s)
+    var leadingTemp: Double = 290              // K, lumped skin/bell temperature of the leading end (radiates)
 
     init(name: String, segments: [F9Segment]) {
         self.name = name
@@ -774,6 +778,7 @@ final class F9Flight {
             placeOnPad(b, time)
             b.altitude = simd_length(b.comWorld) - F9Frames.earthRadius
             _ = aero(b, comW: comW, com: com)
+            updateHeating(b, dt)
             return
         }
         let thrusting = engines.contains { b.contains($0.segment) && $0.sim.thrust > 0 }
@@ -802,6 +807,7 @@ final class F9Flight {
             n2Used += used
         }
         let (fa, ta) = aero(b, comW: comW, com: com)
+        updateHeating(b, dt)
         fng += fa
         Tb += ta
         let wr = F9Water.forces(b, time: time, waveTime: waveClock, padOrigin: waveOrigin)
@@ -918,6 +924,35 @@ final class F9Flight {
         t += DVec3(-damp * b.omega.x, -damp * 0.02 * b.omega.y, -damp * b.omega.z)
         b.aeroTorque = t
         return (f, t)
+    }
+
+    /// Reentry heating of a body from the atmosphere model (Foundation + simd only): stagnation heat flux
+    /// q = 1.7415e-4 · √(ρ / Rn) · v³ (Sutton–Graves, Rn = 1 m) with the air-relative speed, the shock-layer
+    /// glow it drives (b.plasma: needs v ≳ 1.5–2.5 km/s and q ≳ 20–300 kW/m², strongest ~40–70 km, weaker in the
+    /// dense low air where the booster has slowed; smoothed τ 0.6 s) and the lumped temperature of the leading
+    /// end (4 mm steel / bell wall: absorbs q, radiates ε 0.85). Visual + telemetry only (no force).
+    private func updateHeating(_ b: F9Body, _ dt: Double) {
+        let rho = b.ambient.density
+        let v: Double = simd_length(b.vRelBody)
+        let v3: Double = v * v * v
+        let flux: Double = rho > 0 ? 1.7415e-4 * rho.squareRoot() * v3 : 0
+        b.heatFlux = flux
+        let lf: Double = log10(max(flux, 1))
+        let vGate: Double = smoothstepd(1500, 2500, v)
+        let fGate: Double = smoothstepd(4.3, 5.5, lf)                       // 20 kW/m² → 300 kW/m²
+        let altShape: Double = 0.35 + 0.65 * smoothstepd(15_000, 35_000, b.altitude)
+        let target: Double = vGate * fGate * altShape
+        let k: Double = 1 - exp(-dt / 0.6)
+        b.plasma += (target - b.plasma) * k
+        let sigma = 5.670374e-8
+        let t2: Double = b.leadingTemp * b.leadingTemp
+        let t4: Double = t2 * t2
+        let rad: Double = 0.85 * sigma * (t4 - 250.0 * 250.0 * 250.0 * 250.0)
+        // once slow (subsonic-ish, no more stagnation heating), the dense air cools it by convection
+        let hConv: Double = 12 * pow(max(rho * v, 0), 0.8) * (1 - vGate)
+        let conv: Double = hConv * (b.leadingTemp - b.ambient.temperature)
+        let dT: Double = (flux - rad - conv) / 15_800 * dt                   // 7900 kg/m³ · 500 J/kg/K · 4 mm
+        b.leadingTemp = min(1900, max(250, b.leadingTemp + dT))
     }
 
     // MARK: fairing (two clamshell halves hinge open about their base, then fly free)

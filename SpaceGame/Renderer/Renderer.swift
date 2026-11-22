@@ -37,6 +37,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// layer. One plume (test stand) = identical to before (max(0, src) = src); a cluster (TSR, up to 10 jets)
     /// shows each engine exactly as the stand draws it instead of summing overlapping jets into a white blob.
     private var plumeJetPipeline: MTLRenderPipelineState?
+    private var plasmaPipeline: MTLRenderPipelineState?      // reentry plasma sheath + wake (half res, premultiplied OVER)
     private var particlePipeline: MTLRenderPipelineState!
     private var compositePipeline: MTLRenderPipelineState!
     private var compositeDrawablePipeline: MTLRenderPipelineState!
@@ -393,6 +394,18 @@ final class Renderer: NSObject, MTKViewDelegate {
             let h = d.colorAttachments[1]!
             h.isBlendingEnabled = true
             h.rgbBlendOperation = .max; h.alphaBlendOperation = .add
+            h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
+            h.sourceAlphaBlendFactor = .zero; h.destinationAlphaBlendFactor = .one
+        }
+        plasmaPipeline = makeRender("plasmaVertex", "plasmaFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
+            let c = d.colorAttachments[0]!
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            let h = d.colorAttachments[1]!
+            h.isBlendingEnabled = true
+            h.rgbBlendOperation = .add; h.alphaBlendOperation = .add
             h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
             h.sourceAlphaBlendFactor = .zero; h.destinationAlphaBlendFactor = .one
         }
@@ -1078,6 +1091,20 @@ final class Renderer: NSObject, MTKViewDelegate {
                     enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36, instanceCount: 1)
                 }
             }
+            // reentry plasma around each glowing body (after the jets: composites OVER them, before particles)
+            if !fs.plasmas.isEmpty, let pso = plasmaPipeline {
+                enc.setRenderPipelineState(pso)
+                enc.setCullMode(.front)
+                enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                enc.setFragmentTexture(depth, index: 0)
+                enc.setFragmentTexture(noiseBaseTex, index: 1)
+                var pls: [PlasmaUniforms] = fs.plasmas.prefix(6).map { plasmaUniforms(fs, $0, steps: q.plasmaSteps) }
+                let plsLen: Int = MemoryLayout<PlasmaUniforms>.stride * pls.count
+                enc.setVertexBytes(&pls, length: plsLen, index: 2)
+                enc.setFragmentBytes(&pls, length: plsLen, index: 2)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36, instanceCount: pls.count)
+            }
             if let state = particleState, let pso = particlePipeline, pcap > 0 {
                 enc.setRenderPipelineState(pso)
                 enc.setCullMode(.none)
@@ -1463,6 +1490,31 @@ final class Renderer: NSObject, MTKViewDelegate {
             u.boundsMin = Vec4(c.x - rw, min(c.y - 0.5, -camY - 0.01), c.z - rw, 0)
             u.boundsMax = Vec4(c.x + rw, c.y + max(3.0, 0.40 * rw), c.z + rw, 0)
         }
+        return u
+    }
+
+    /// Proxy box + parameters of one reentry plasma (Plasma.metal: same wake length / radius formulas).
+    private func plasmaUniforms(_ fs: FrameState, _ p: PlasmaInstance, steps: Int) -> PlasmaUniforms {
+        var u = PlasmaUniforms()
+        let I: Float = min(max(p.strength, 0), 1)
+        u.a = Vec4(p.base, p.radius)
+        u.b = Vec4(p.top, I)
+        u.flow = Vec4(p.flow, p.speedKms)
+        let ax: Vec3 = p.top - p.base
+        let L: Float = max(simd_length(ax), 0.1)
+        let ua: Vec3 = ax / L
+        let cw: Float = simd_dot(ua, p.flow)
+        let sw: Float = sqrtf(max(1 - cw * cw, 0))
+        let Lw: Float = (30 + 25 * p.speedKms) * (0.5 + 0.5 * I)          // plasmaWakeLength
+        let wb: Float = 0.3 * L * sw + p.radius
+        let wakeR: Float = wb * (1 + 0.025 * Lw) * 1.6
+        let pad: Float = max(p.radius * 2.2, wakeR)
+        let tailA: Vec3 = p.base + p.flow * Lw
+        let tailB: Vec3 = p.top + p.flow * Lw
+        let lo: Vec3 = simd_min(simd_min(p.base, p.top), simd_min(tailA, tailB)) - Vec3(repeating: pad)
+        let hi: Vec3 = simd_max(simd_max(p.base, p.top), simd_max(tailA, tailB)) + Vec3(repeating: pad)
+        u.boundsMin = Vec4(lo, Float(steps))
+        u.boundsMax = Vec4(hi, Float(fs.time.truncatingRemainder(dividingBy: 1000)))
         return u
     }
 

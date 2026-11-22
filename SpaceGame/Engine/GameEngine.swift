@@ -16,6 +16,16 @@ final class Entity {
     }
 }
 
+/// One reentry plasma sheath + wake around a vehicle body (Plasma.metal). Camera-relative positions.
+struct PlasmaInstance {
+    var base = Vec3.zero                        // hull axis at the engine end
+    var top = Vec3.zero                         // hull axis at the nose
+    var radius: Float = 2.9
+    var strength: Float = 0                     // F9Body.plasma (0..1, smoothed in the sim)
+    var flow = Vec3(0, 1, 0)                    // unit direction the air streams past the body (−air velocity)
+    var speedKms: Float = 0
+}
+
 /// One drawn exhaust plume (TSR: one per burning engine). Camera-relative positions.
 struct PlumeInstance {
     var plume = PlumeState()
@@ -53,6 +63,8 @@ struct FrameState {
     var plumes: [PlumeInstance] = []
     /// Per F9 component index: (nozzle wall temperature K, combustion brightness) for the bell-liner glow.
     var f9Glow: [Int: SIMD2<Float>] = [:]
+    /// Reentry plasma around each body the sim says is glowing (F9Body.plasma > 0.01), camera-relative.
+    var plasmas: [PlasmaInstance] = []
     var impingement = Vec3.zero                   // camera-relative point on pad
     var exitRadius: Float = 0.665
     var wallTemp: Float = 293
@@ -343,7 +355,16 @@ final class GameEngine {
             // bell liner glow follows the wall temperature (cools over ~20 s) and the live combustion brightness
             let comp = isRvac ? iRvac : 1 + k
             if isRvac || k < nE {
-                f.f9Glow[comp] = SIMD2<Float>(Float(s.wallTemp), Float(s.plume.brightness + s.plume.flash))
+                // reentry: bells on the leading (windward) end glow with the sim's leading-end temperature
+                var wall: Double = s.wallTemp
+                if let b = fl.body(of: e.segment), b.plasma > 0.001 || b.leadingTemp > 400 {
+                    let vb: DVec3 = b.vRelBody
+                    let vl = simd_length(vb)
+                    let lead: Double = vl > 1 ? smoothstepd(0.3, 0.8, -vb.y / vl) : 0     // engines facing the airflow
+                    let heated: Double = 293 + (b.leadingTemp - 293) * lead
+                    wall = max(wall, heated)
+                }
+                f.f9Glow[comp] = SIMD2<Float>(Float(wall), Float(s.plume.brightness + s.plume.flash))
             }
             guard s.plume.active > 0.01 || s.plume.flash > 0.01, let pose = poses[e.segment.name] else { continue }
             if !isRvac { boosterBurning += 1 }
@@ -376,6 +397,31 @@ final class GameEngine {
         }
         // the single ground-interaction draw stands for the whole cluster: wider wall jet (≈ √N momentum)
         if boosterBurning > 1 { f.plume.wallJetRadius *= min(Double(boosterBurning).squareRoot(), 3) }
+    }
+
+    /// Reentry plasma per glowing body (sim F9Body.plasma from the stagnation heat flux): hull axis from the body
+    /// origin (engine end) to its top, the relative airflow direction and speed, all in the pad frame.
+    private func tsrPlasmas(_ fl: F9Flight, cam: DVec3, into f: inout FrameState) {
+        for b in fl.bodies where b.plasma > 0.01 && !b.landed {
+            let q = F9Frames.padOrientation(b.orientation, time: fl.time)
+            let p = F9Frames.padPosition(b.position, time: fl.time)
+            let len: Double = b.length
+            let baseW: DVec3 = tsrWorld(p)
+            let topW: DVec3 = tsrWorld(p + simd_act(q, DVec3(0, len, 0)))
+            let vb: DVec3 = b.vRelBody
+            let vl = simd_length(vb)
+            if vl < 1 { continue }
+            let flowPad: DVec3 = simd_act(q, -vb / vl)
+            let small = b.segments.first?.name == "payload"
+            var inst = PlasmaInstance()
+            inst.base = (baseW - cam).float
+            inst.top = (topW - cam).float
+            inst.radius = small ? 0.3 : Float(F9Assembly.radius)
+            inst.strength = Float(min(b.plasma, 1))
+            inst.flow = flowPad.float
+            inst.speedKms = Float(vl / 1000)
+            f.plasmas.append(inst)
+        }
     }
 
     /// Every tappable physical part of the TSR as a capped cylinder in its segment frame: each engine (exit → just
@@ -1405,6 +1451,7 @@ final class GameEngine {
                 f.vent = Float(s.vent)
             }
             tsrPlumes(fl, cam: cam, into: &f)
+            tsrPlasmas(fl, cam: cam, into: &f)
             return f
         }
         if let e = engineEntity, let s = sim {
