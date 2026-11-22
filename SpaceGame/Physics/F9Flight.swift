@@ -150,6 +150,8 @@ enum F9Tuning {
     static let gtProfile: [(Double, Double)] = [(150, 82.0), (200, 78.6), (250, 75.2), (300, 68.3), (350, 60.8), (400, 54.8),
                                                 (500, 48.7), (600, 44.4), (700, 40.8), (800, 37.7), (1000, 32.9), (1200, 28.5)]
     static let mecoReserve = 0.006
+    static let ventRate = 150.0                // kg/s dumped while a player-opened tank vent is open
+    static let throttleLimitStep = 0.1
     static let s2Reserve = 0.01
     static let bucketMin = 0.72
     static let aMaxBooster = 4.5
@@ -200,6 +202,8 @@ final class F9Segment {
     var lox: Double
     var ch4: Double
     var n2: Double
+    var loxVent = false                        // player opened the tank vent / dump valve
+    var ch4Vent = false
     init(_ spec: F9Assembly.SegmentSpec, offset: DVec3, rotation: simd_quatd = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), fresh: Bool = true) {
         self.spec = spec
         self.offset = offset
@@ -296,6 +300,7 @@ final class F9Engine {
     let segment: F9Segment
     let sim: RaptorSim
     var enabled = true
+    var throttleLimit = 1.0                    // player cap on the commanded throttle (floored at the engine's min)
     var diff = 0.0                             // differential-throttle trim
     init(slot: F9Assembly.EngineSlot, segment: F9Segment, def: PartDefinition) {
         self.slot = slot
@@ -375,11 +380,11 @@ struct F9Telemetry: Equatable {
     var orbitAchieved = false
 }
 
-/// A part the player can act on (engines, RCS thrusters, the fairing, the payload).
+/// A part the player can act on (engines, engine skirt, RCS thrusters, tanks, interstage, fairing, payload).
 struct F9PartInfo: Equatable {
-    enum Action: String { case enable, disable, separate }
+    enum Action: String { case enable, disable, lowerThrottle, vent, closeValve, separate, deploy }
     var id: String
-    var kind: String                           // "engine", "rcs", "fairing", "payload"
+    var kind: String                           // "engine", "skirt", "rcs", "tank", "interstage", "fairing", "payload"
     var name: String
     var state: String                          // "running", "off", "disabled", "attached", "separated", …
     var enabled: Bool
@@ -545,40 +550,123 @@ final class F9Flight {
         enterPhase("prelaunch")
     }
 
-    /// Every part the player can act on, with its state.
+    /// Every part the player can act on, with its state and the actions that fit it now.
     var parts: [F9PartInfo] {
         var out: [F9PartInfo] = []
+        let boosting = ["vertical", "pitchKick", "gravityTurn", "guidedAscent"].contains(phase)
         for e in engines {
             let st: String = !e.enabled ? "disabled" : (e.running ? "running" : (e.sim.phase == .safed ? "off" : e.sim.phase.rawValue))
             let isB = e.segment === segB
             let attached = body(of: e.segment).map { !$0.landed } ?? false
             let name = isB ? (e.slot.ring ? "Booster ring engine \(e.id.split(separator: ".").last ?? "")" : "Booster centre engine") : "Upper-stage RVac"
-            out.append(F9PartInfo(id: e.id, kind: "engine", name: name, state: st, enabled: e.enabled,
-                                  actions: attached ? [e.enabled ? .disable : .enable] : []))
+            var acts: [F9PartInfo.Action] = []
+            if attached {
+                acts.append(e.enabled ? .disable : .enable)
+                if e.enabled && e.throttleLimit > e.sim.def.minThrottle + 1e-6 { acts.append(.lowerThrottle) }
+                if e.enabled { acts.append(.closeValve) }
+            }
+            let lim = e.throttleLimit < 1 ? String(format: " · limit %.0f%%", max(e.throttleLimit, e.sim.def.minThrottle) * 100) : ""
+            out.append(F9PartInfo(id: e.id, kind: "engine", name: name, state: st + lim, enabled: e.enabled, actions: acts))
         }
+        let bOn = boosterEngines.filter { $0.enabled }.count
+        out.append(F9PartInfo(id: "booster.skirt", kind: "skirt", name: "Booster engine skirt (9 engines)",
+                              state: "\(boosterEngines.filter { $0.running }.count) running · \(bOn) enabled", enabled: bOn > 0,
+                              actions: (body(of: segB).map { !$0.landed } ?? false) ? [bOn > 0 ? .disable : .enable] : []))
         for t in thrusters {
-            out.append(F9PartInfo(id: t.id, kind: "rcs", name: "RCS " + t.id, state: t.enabled ? (t.duty > 0 ? "firing" : "ready") : "disabled",
-                                  enabled: t.enabled, actions: [t.enabled ? .disable : .enable]))
+            out.append(F9PartInfo(id: t.id, kind: "rcs", name: "RCS " + t.id, state: t.enabled ? (t.duty > 0 ? "firing" : "ready") : "valve closed",
+                                  enabled: t.enabled, actions: t.enabled ? [.disable, .closeValve] : [.enable]))
         }
+        for (seg, pre) in [(segB, "booster"), (segU, "upper")] {
+            for ox in [true, false] {
+                let mass = ox ? seg.lox : seg.ch4
+                let venting = ox ? seg.loxVent : seg.ch4Vent
+                let id = pre + (ox ? ".lox" : ".ch4")
+                let name = (pre == "booster" ? "Booster " : "Upper-stage ") + (ox ? "LOX tank" : "CH4 tank")
+                let st = String(format: "%.1f t%@", mass / 1000, venting ? " · VENTING" : "")
+                out.append(F9PartInfo(id: id, kind: "tank", name: name, state: st, enabled: true,
+                                      actions: venting ? [.closeValve] : (mass > 1 ? [.vent] : [])))
+            }
+        }
+        out.append(F9PartInfo(id: "interstage", kind: "interstage", name: "Interstage (stage separation)",
+                              state: bodyU == nil ? "attached" : "separated", enabled: true,
+                              actions: (bodyU == nil && boosting) ? [.separate] : []))
         out.append(F9PartInfo(id: "fairing", kind: "fairing", name: "Payload fairing", state: fairing, enabled: true,
                               actions: fairing == "attached" ? [.separate] : []))
         out.append(F9PartInfo(id: "payload", kind: "payload", name: "Banana (5 t)", state: payloadSep ? "deployed" : "attached", enabled: true,
-                              actions: (!payloadSep && fairing == "separated" && seco != nil) ? [.separate] : []))
+                              actions: canDeployPayload ? [.deploy] : []))
         return out
+    }
+
+    private var canDeployPayload: Bool {
+        guard !payloadSep, fairing == "separated", seco != nil, let ub = bodyU else { return false }
+        return ub.contains(segP)
     }
 
     /// Apply a player action to a part id. Returns false when the action is not available.
     @discardableResult
     func perform(_ action: F9PartInfo.Action, on id: String) -> Bool {
         switch action {
-        case .enable: return setEnabled(id, true)
-        case .disable: return setEnabled(id, false)
-        case .separate:
+        case .enable:
+            if id == "booster.skirt" { for e in boosterEngines { _ = setEnabled(e.id, true) }; return true }
+            return setEnabled(id, true)
+        case .disable:
+            if id == "booster.skirt" { for e in boosterEngines { _ = setEnabled(e.id, false) }; return true }
+            return setEnabled(id, false)
+        case .lowerThrottle:
+            guard let e = engine(id), e.enabled else { return false }
+            let floor = e.sim.def.minThrottle
+            let stepped: Double = ((e.throttleLimit - F9Tuning.throttleLimitStep) * 10).rounded() / 10
+            e.throttleLimit = max(floor, stepped)
+            event("replan", String(format: "%@ throttle limit %.0f%%: guidance re-plans (others throttle up, burn re-predicted)",
+                                   id, e.throttleLimit * 100))
+            return true
+        case .vent:
+            guard let tk = tank(id) else { return false }
+            if tk.lox { tk.seg.loxVent = true } else { tk.seg.ch4Vent = true }
+            event("vent", "\(id) vent opened: dumping propellant, guidance re-plans on what is left")
+            return true
+        case .closeValve:
+            if let tk = tank(id) {
+                if tk.lox { tk.seg.loxVent = false } else { tk.seg.ch4Vent = false }
+                event("vent", "\(id) vent closed")
+                return true
+            }
+            if let e = engine(id) {
+                guard e.enabled else { return false }
+                e.enabled = false
+                e.sim.requestShutdown()
+                event("partOff", "\(id) main valves closed (engine out)")
+                return true
+            }
+            return setEnabled(id, false)
+        case .separate, .deploy:
             if id == "fairing" || id.hasPrefix("fairing") { guard fairing == "attached" else { return false }; separateFairing(by: "player"); return true }
-            if id == "payload", !payloadSep, fairing == "separated", seco != nil, let ub = bodyU, ub.contains(segP) {
-                payloadSeparation(); paySepT = time; event("payloadSep", "Payload separation (player)"); return true
+            if id == "interstage" {
+                guard bodyU == nil, ["vertical", "pitchKick", "gravityTurn", "guidedAscent"].contains(phase) else { return false }
+                // early staging: MECO now, the autopilot separates after the usual 2 s coast and flies S2 from there
+                for e in boosterEngines { e.sim.requestShutdown() }
+                meco = time
+                mecoInfo = snapshot(bodies[0])
+                event("MECO", "MECO (player staging): booster engines shut down")
+                event("replan", "Early staging: S2 takes over from this state (PEG re-targets if short)")
+                enterPhase("mecoCoast")
+                return true
+            }
+            if id == "payload", canDeployPayload {
+                payloadSeparation(); paySepT = time; event("payloadSep", "Payload deployed (player)"); return true
             }
             return false
+        }
+    }
+
+    /// Tank part id ("booster.lox", "upper.ch4", …) → its segment and whether it is the LOX tank.
+    private func tank(_ id: String) -> (seg: F9Segment, lox: Bool)? {
+        switch id {
+        case "booster.lox": return (segB, true)
+        case "booster.ch4": return (segB, false)
+        case "upper.lox": return (segU, true)
+        case "upper.ch4": return (segU, false)
+        default: return nil
         }
     }
 
@@ -640,6 +728,15 @@ final class F9Flight {
         }
         for t in thrusters { t.duty = 0 }
         autopilot(dt)
+        for e in engines where e.throttleLimit < 1 {
+            let lim: Double = max(e.throttleLimit, e.sim.def.minThrottle)
+            e.sim.throttleCmd = min(e.sim.throttleCmd, lim)
+        }
+        for seg in [segB, segU] {
+            let dm: Double = F9Tuning.ventRate * dt
+            if seg.loxVent { seg.lox = max(0, seg.lox - dm); if seg.lox <= 0 { seg.loxVent = false } }
+            if seg.ch4Vent { seg.ch4 = max(0, seg.ch4 - dm); if seg.ch4 <= 0 { seg.ch4Vent = false } }
+        }
         for e in engines {
             if let b = body(of: e.segment) { e.sim.ambient = Atmosphere.sample(altitude: b.altitude) }
             e.sim.step(dt: dt)
@@ -1129,7 +1226,19 @@ final class F9Flight {
         let bucket = 1 - (1 - F9Tuning.bucketMin) * smoothstepd(0.70, 0.90, m) * (1 - smoothstepd(1.25, 1.55, m))
         if bucket < 0.99 && bucketState == 0 { bucketState = 1; event("throttleBucket", "Max-Q throttle bucket") }
         if bucketState == 1 && bucket >= 0.999 && m > 1.55 { bucketState = 2; event("throttleUp", "Throttle up after max-Q") }
-        let base = min(1.0, bucket * 9.0 / Double(run.count))
+        // water-fill the wanted cluster thrust over the engines' player throttle limits (capped ones saturate,
+        // the rest throttle up to make up the difference)
+        let want: Double = min(1.0, bucket * 9.0 / Double(run.count)) * Double(run.count)
+        let caps: [Double] = run.map { max($0.throttleLimit, $0.sim.def.minThrottle) }.sorted()
+        var rem = want
+        var k = caps.count
+        for c in caps {
+            let share: Double = rem / Double(max(k, 1))
+            if c >= share { break }
+            rem -= c
+            k -= 1
+        }
+        let base: Double = k > 0 ? min(1.0, rem / Double(k)) : 1.0
         var f100 = 0.0
         for e in run { f100 += e.fullThrustEstimate }
         let lim = F9Tuning.aMaxBooster * Atmosphere.g0 * b.mass / max(f100, 1.0)
