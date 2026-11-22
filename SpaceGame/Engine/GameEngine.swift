@@ -16,6 +16,21 @@ final class Entity {
     }
 }
 
+/// One drawn exhaust plume (TSR: one per burning engine). Camera-relative positions.
+struct PlumeInstance {
+    var plume = PlumeState()
+    var exit = Vec3.zero
+    var axis = Vec3(0, -1, 0)
+    var axisFar = Vec3(0, -1, 0)
+    var impingement = Vec3.zero
+    var exitRadiusPhysical: Float = 0.665       // sim nozzle exit radius (shock spacing / jet radius are in these units)
+    var exitRadiusVisual: Float = RaptorMesh.exitRadius   // drawn bell exit radius
+    var bellLength: Float = 1.54                // exit plane → throat, drawn (m)
+    var throatRadius: Float = 0.125
+    var rich: Float = 0                         // fuel-rich start (orange)
+    var copper: Float = 0                       // engine-rich copper attack (green)
+}
+
 /// Everything the renderer needs for one frame (camera-relative where noted).
 struct FrameState {
     var cameraWorld = DVec3.zero
@@ -33,6 +48,11 @@ struct FrameState {
     var plumeExit = Vec3.zero                     // camera-relative
     var plumeAxis = Vec3(0, -1, 0)
     var plumeAxisFar = Vec3(0, -1, 0)
+    /// Every plume to draw (TSR: each burning booster engine + the RVac). Empty = the single plume above
+    /// (test stand / TV-1); the fields above stay the representative engine (ground interaction, lights, reprojection).
+    var plumes: [PlumeInstance] = []
+    /// Per F9 component index: (nozzle wall temperature K, combustion brightness) for the bell-liner glow.
+    var f9Glow: [Int: SIMD2<Float>] = [:]
     var impingement = Vec3.zero                   // camera-relative point on pad
     var exitRadius: Float = 0.665
     var wallTemp: Float = 293
@@ -258,6 +278,56 @@ final class GameEngine {
         let b = f.boosterEngines
         if b[0].running || b[0].sim.combustion > 0.05 { return b[0] }
         return b.first { $0.running } ?? b[0]
+    }
+
+    /// One plume per burning engine (all 9 booster engines + the RVac), each from its own sim: on/off, throttle
+    /// (plume state), gimbal (exit point swung about the pivot + exhaust axis). Also the per-engine bell glow.
+    private func tsrPlumes(_ fl: F9Flight, cam: DVec3, into f: inout FrameState) {
+        let poses = fl.segmentPoses()
+        let cfg = tsrModel.config
+        let nE = tsrModel.engines.count
+        let iRvac = 1 + nE + 2                       // booster, engines…, interstage, s2, rvac (F9Model.all order)
+        let rvacIndex = fl.engines.count - 1
+        var boosterBurning = 0
+        for (k, e) in fl.engines.enumerated() {
+            let s = e.sim
+            let isRvac = k == rvacIndex
+            // bell liner glow follows the wall temperature (cools over ~20 s) and the live combustion brightness
+            let comp = isRvac ? iRvac : 1 + k
+            if isRvac || k < nE {
+                f.f9Glow[comp] = SIMD2<Float>(Float(s.wallTemp), Float(s.plume.brightness + s.plume.flash))
+            }
+            guard s.plume.active > 0.01 || s.plume.flash > 0.01, let pose = poses[e.segment.name] else { continue }
+            if !isRvac { boosterBurning += 1 }
+            let pv = e.slot.pivot
+            let exitLocal = pv + simd_act(s.gimbal.rotation, e.slot.exit - pv)
+            let exitW = tsrWorld(pose.position + simd_act(pose.orientation, e.segment.toBody(exitLocal) - e.segment.offset))
+            let axis = simd_act(pose.orientation, s.gimbal.exhaustAxis)
+            let hit = s.impingement
+            let imp = hit.hit ? hit.point : exitW + axis * 200
+            var p = PlumeInstance()
+            p.plume = s.plume
+            p.exit = (exitW - cam).float
+            p.axis = axis.float
+            p.axisFar = axis.float
+            p.impingement = (imp - cam).float
+            p.exitRadiusPhysical = Float(s.exitRadiusPhysical)
+            if isRvac {
+                p.exitRadiusVisual = cfg.rvacExitDiameter / 2
+                p.bellLength = max(cfg.rvacHeight - 1.55, 0.5)       // F9Mesh.rvac: throat at y = −1.55, exit at −H
+                p.throatRadius = 0.2
+            } else {
+                let sc = cfg.engineScale
+                p.exitRadiusVisual = cfg.engineExitDiameter / 2
+                p.bellLength = 1.54 * sc
+                p.throatRadius = 0.125 * sc
+            }
+            p.rich = Float(s.richness)
+            p.copper = Float(s.engineRich)
+            f.plumes.append(p)
+        }
+        // the single ground-interaction draw stands for the whole cluster: wider wall jet (≈ √N momentum)
+        if boosterBurning > 1 { f.plume.wallJetRadius *= min(Double(boosterBurning).squareRoot(), 3) }
     }
 
     /// Tap on the vehicle: pick an engine, an RCS thruster or the fairing (nearest hit along the ray).
@@ -1011,6 +1081,7 @@ final class GameEngine {
                 f.thrustFraction = Float(s.thrust / s.def.thrustSeaLevelN)
                 f.vent = Float(s.vent)
             }
+            tsrPlumes(fl, cam: cam, into: &f)
             return f
         }
         if let e = engineEntity, let s = sim {

@@ -15,6 +15,7 @@
 struct PlumeVOut {
     float4 position [[position]];
     float3 worldPos;
+    uint inst [[flat]];          // which plume of the instanced draw (TSR: one per burning engine)
 };
 
 constant float3 cubeVerts[8] = {
@@ -25,14 +26,18 @@ constant ushort cubeIdx[36] = {
     0,2,1, 1,2,3,  4,5,6, 5,7,6,  0,1,4, 1,5,4,  2,6,3, 3,6,7,  0,4,2, 2,4,6,  1,3,5, 3,7,5
 };
 
+// buffer(2) is an ARRAY of PlumeUniforms, one per instance (each instance = one engine's proxy box).
 vertex PlumeVOut plumeVertex(uint vid [[vertex_id]],
+                             uint iid [[instance_id]],
                              constant FrameUniforms& f [[buffer(1)]],
-                             constant PlumeUniforms& u [[buffer(2)]]) {
+                             constant PlumeUniforms* us [[buffer(2)]]) {
+    constant PlumeUniforms& u = us[iid];
     float3 c = cubeVerts[cubeIdx[vid]];
     float3 p = mix(u.boundsMin.xyz, u.boundsMax.xyz, c);
     PlumeVOut o;
     o.position = f.viewProj * float4(p, 1.0);
     o.worldPos = p;
+    o.inst = iid;
     return o;
 }
 
@@ -62,10 +67,11 @@ inline float sceneDistanceHalf(depth2d<float> depth, float4 fragPos, constant Fr
     return length(w.xyz / w.w);
 }
 
-// Interior radius of the bell as a function of distance below the throat (0 … 1.54 m to the exit plane).
-inline float bellInteriorRadius(float d) {
-    float t = clamp(d / 1.54, 0.0, 1.0);
-    return 0.125 + 0.526 * (1.0 - pow(1.0 - t, 2.2));
+// Interior radius of the bell as a function of distance below the throat (0 … Lb to the exit plane).
+// Raptor (test stand): Lb 1.54, throat 0.125, exit 0.651; per instance from PlumeUniforms.bell.
+inline float bellInteriorRadius(float d, float Lb, float rt, float re) {
+    float t = clamp(d / Lb, 0.0, 1.0);
+    return rt + (re - rt) * (1.0 - pow(1.0 - t, 2.2));
 }
 
 inline float surfaceDistance(float3 pw, bool outdoor, constant SiteShapes& site) {
@@ -74,11 +80,12 @@ inline float surfaceDistance(float3 pw, bool outdoor, constant SiteShapes& site)
 
 fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                                 constant FrameUniforms& f [[buffer(1)]],
-                                constant PlumeUniforms& u [[buffer(2)]],
+                                constant PlumeUniforms* us [[buffer(2)]],
                                 constant SiteShapes& site [[buffer(3)]],
                                 depth2d<float> depth [[texture(0)]],
                                 texture3d<float> noiseTex [[texture(1)]],
                                 texture3d<float> detailTex [[texture(2)]]) {
+    constant PlumeUniforms& u = us[in.inst];
     PlumeOut o;
     o.color = float4(0.0);
     o.distort = float4(0.0);
@@ -135,7 +142,9 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
             if (t1 <= t0) return o;
         }
         float dt = (t1 - t0) / float(steps);
-        float zThroat = -1.54;
+        float Lb = u.bell.x > 0.05 ? u.bell.x : 1.54;
+        float rThroat = u.bell.x > 0.05 ? u.bell.y : 0.125;
+        float zThroat = -Lb;
         // basis perpendicular to the nozzle axis (flow-aligned noise coordinates)
         float3 b1 = normalize(abs(axis.y) < 0.9 ? cross(axis, float3(0.0, 1.0, 0.0)) : cross(axis, float3(1.0, 0.0, 0.0)));
         float3 b2 = cross(axis, b1);
@@ -164,13 +173,13 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
             }
             if (z < 0.0) {
                 // ---- inside the bell: flame from the throat filling the nozzle, white-hot ----
-                float Rb = bellInteriorRadius(z - zThroat);
+                float Rb = bellInteriorRadius(z - zThroat, Lb, rThroat, Re * 0.979);
                 float x = r / Rb;
                 // HOLLOW bell: only a thin, mostly transparent core here so the white-hot liner (drawn as
                 // geometry, two-sided) reads through. Dense near the throat, faint mid-bell, thin again at the exit.
                 if (x < 0.6) {
                     float core = smoothstep(0.6, 0.05, x);
-                    float nearThroat = 1.0 - smoothstep(zThroat, zThroat + 0.55, z);
+                    float nearThroat = 1.0 - smoothstep(zThroat, zThroat + 0.357 * Lb, z);
                     float nearExit = smoothstep(-0.35, 0.0, z);
                     float3 cIn = mix(float3(0.80, 0.88, 1.0), float3(1.0, 0.72, 0.45), rich);   // blue-white, not cream
                     e += cIn * core * (1.5 + 30.0 * nearThroat + 8.0 * nearExit) * bright;
@@ -368,8 +377,9 @@ inline float3 shockCoreEmission(float z, float r, float s, float Rj, float dstr,
 
 fragment float4 plumeCoreFragment(PlumeVOut in [[stage_in]],
                                   constant FrameUniforms& f [[buffer(1)]],
-                                  constant PlumeUniforms& u [[buffer(2)]],
+                                  constant PlumeUniforms* us [[buffer(2)]],
                                   depth2d<float> depth [[texture(0)]]) {
+    constant PlumeUniforms& u = us[in.inst];
     float3 rd = normalize(in.worldPos);
     float t0, t1;
     if (!rayBox(float3(0.0), rd, u.boundsMin.xyz, u.boundsMax.xyz, t0, t1)) return float4(0.0);
@@ -406,7 +416,7 @@ fragment float4 plumeCoreFragment(PlumeVOut in [[stage_in]],
     float Rj = u.shape.x;
     float dstr = u.shape.z;
     float bright = u.look.y;
-    float air = 1.0 - u.look.x;
+    float gain = u.bell.w;                               // core gain (1 − vacuumness before the altitude look)
     float copper = clamp(u.look.w, 0.0, 1.0);
     float rich = u.ground3.w;
     float time = u.anim.x;
@@ -422,5 +432,5 @@ fragment float4 plumeCoreFragment(PlumeVOut in [[stage_in]],
         acc += shockCoreEmission(z, r, s, Rj, dstr, rich, copper, time);
     }
     // zEnd sits on a cell boundary (between diamonds) unless the pad cuts the train short
-    return float4(acc * dt * bright * air, 0.0);
+    return float4(acc * dt * bright * gain, 0.0);
 }

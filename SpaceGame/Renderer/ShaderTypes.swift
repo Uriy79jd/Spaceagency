@@ -48,6 +48,7 @@ struct PlumeUniforms {
     var ground3 = Vec4.zero
     var boundsMin = Vec4.zero
     var boundsMax = Vec4.zero
+    var bell = Vec4.zero      // x bell length exit→throat (m), y throat radius, z under-expansion 0..1, w core gain (ShaderCommon.h)
 }
 
 struct SSAOParams {

@@ -662,7 +662,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         // light spill from the emissive column: blue-violet core + magenta/pink sheath (no cream)
         var c0 = simd_mix(Vec3(0.62, 0.58, 1.0), Vec3(1.0, 0.55, 0.80), Vec3(repeating: Float(pl.afterburn) * 0.85))
         c0 = simd_mix(c0, Vec3(1.0, 0.45, 0.15), Vec3(repeating: rich))
-        fu.plumeLight0 = Vec4(fs.plumeExit + fs.plumeAxis * 1.5, 150 * bright + Float(pl.flash) * 1800)
+        // a cluster lights its surroundings harder (≈ √N: the engines overlap from most viewpoints)
+        let nLit = Float(max(fs.plumes.filter { $0.plume.active > 0.05 }.count, 1)).squareRoot()
+        fu.plumeLight0 = Vec4(fs.plumeExit + fs.plumeAxis * 1.5, 150 * bright * nLit + Float(pl.flash) * 1800)
         fu.plumeLight0Color = Vec4(c0, 1)
         fu.plumeLight1 = Vec4(fs.impingement + Vec3(0, 0.8, 0), 260 * bright * Float(pl.groundFactor))
         fu.plumeLight1Color = Vec4(1.0, 0.60, 0.62, 1)
@@ -685,6 +687,29 @@ final class Renderer: NSObject, MTKViewDelegate {
         let reVis = Float(RaptorMesh.exitRadius)
         let reScale = reVis / max(fs.exitRadius, 0.01)
         let rjVis = Float(max(pl.jetRadius, Double(fs.exitRadius))) * reScale
+        // every plume this frame (TSR: one per burning engine); otherwise the single test-stand / TV-1 plume
+        var plumeInsts = fs.plumes
+        if plumeInsts.isEmpty {
+            var p = PlumeInstance()
+            p.plume = pl
+            p.exit = fs.plumeExit
+            p.axis = fs.plumeAxis
+            p.axisFar = fs.plumeAxisFar
+            p.impingement = fs.impingement
+            p.exitRadiusPhysical = fs.exitRadius
+            p.exitRadiusVisual = reVis
+            p.rich = rich
+            p.copper = Float(engine.sim?.engineRich ?? 0)
+            plumeInsts = [p]
+        }
+        let anyPlume = plumeInsts.contains { $0.plume.active > 0.01 || $0.plume.flash > 0.01 }
+        let groundInst: PlumeInstance = {
+            var g = plumeInsts[0]
+            g.plume = pl; g.exit = fs.plumeExit; g.axis = fs.plumeAxis; g.axisFar = fs.plumeAxisFar
+            g.impingement = fs.impingement; g.exitRadiusPhysical = fs.exitRadius
+            if fs.plumes.isEmpty { g.exitRadiusVisual = reVis }
+            return g
+        }()
         fu.pad = Vec4(fs.padCenterWorld.x, fs.padCenterWorld.y, fs.padTemp, fs.scorch)
         fu.pad2 = Vec4(rjVis * 1.2, Float(pl.wallJetRadius), Float(pl.groundFactor), fs.shockRingAge)
         fu.misc = Vec4(1 / Float(shadowMap.width), Float(envMips), exposure, q.shadowTaps)
@@ -1001,7 +1026,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let enc = cb.makeRenderCommandEncoder(descriptor: tp) {
             enc.setDepthStencilState(depthNone)
             enc.setFrontFacing(.counterClockwise)
-            if (pl.active > 0.01 || pl.flash > 0.01), let pso = plumePipeline {
+            if anyPlume, let pso = plumePipeline {
                 enc.setRenderPipelineState(pso)
                 enc.setCullMode(.front)
                 enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
@@ -1010,15 +1035,19 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentTexture(noiseBaseTex, index: 1)
                 enc.setFragmentTexture(noiseDetailTex, index: 2)
                 enc.setFragmentBytes(&siteShapes, length: siteLen, index: 3)
-                var jet = plumeUniforms(fs, mode: 0, steps: q.plumeSteps, rjVis: rjVis, rich: rich)
-                enc.setVertexBytes(&jet, length: MemoryLayout<PlumeUniforms>.stride, index: 2)
-                enc.setFragmentBytes(&jet, length: MemoryLayout<PlumeUniforms>.stride, index: 2)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36)
+                // all jets in ONE instanced draw (uniform array, ≤ 10 × 208 B < 4 KB setBytes limit); a cluster's
+                // jets overlap on screen, so each gets fewer march steps (jitter + the temporal resolve hide it)
+                let live = plumeInsts.filter { $0.plume.active > 0.01 || $0.plume.flash > 0.01 }
+                let stepK: Float = live.count > 1 ? max(0.5, 1.6 / Float(live.count).squareRoot()) : 1
+                var jets = live.map { plumeUniforms(fs, $0, mode: 0, steps: max(Int(Float(q.plumeSteps) * stepK), 10)) }
+                enc.setVertexBytes(&jets, length: MemoryLayout<PlumeUniforms>.stride * jets.count, index: 2)
+                enc.setFragmentBytes(&jets, length: MemoryLayout<PlumeUniforms>.stride * jets.count, index: 2)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36, instanceCount: jets.count)
                 if pl.groundFactor > 0.02 {
-                    var gr = plumeUniforms(fs, mode: 1, steps: q.groundSteps, rjVis: rjVis, rich: rich)
+                    var gr = [plumeUniforms(fs, groundInst, mode: 1, steps: q.groundSteps)]
                     enc.setVertexBytes(&gr, length: MemoryLayout<PlumeUniforms>.stride, index: 2)
                     enc.setFragmentBytes(&gr, length: MemoryLayout<PlumeUniforms>.stride, index: 2)
-                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36, instanceCount: 1)
                 }
             }
             if let state = particleState, let pso = particlePipeline, pcap > 0 {
@@ -1041,7 +1070,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let L = Float(pl.length)
             let zImp = pl.groundFactor > 0.02 ? Float(pl.impingementDistance) : L
             let mid = fs.plumeExit + fs.plumeAxis * (0.35 * min(L, zImp + 1))
-            let dist = pl.active > 0.01 ? max(simd_length(mid), 2) : max(simd_length(fs.plumeExit), 5)
+            let dist = anyPlume ? max(simd_length(mid), 2) : max(simd_length(fs.plumeExit), 5)
             // the sheath flickers: keep 40 % of the new frame (the shock core is not in this layer), clipped to its neighbourhood (no smear)
             var tpar = TemporalParams(prevViewProj: pvp, camDelta: Vec4(camDelta, dist),
                                       p: Vec4(0.40, transHistoryValid ? 1 : 0, 0, 0))
@@ -1081,17 +1110,19 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             // crisp shock core + Mach-diamond train at FULL resolution (skips the half-res march, upsample and
             // temporal resolve); additive, so it can go after the translucent layer
-            if pl.active > 0.01, pl.vacuumness < 0.98, let pso = plumeCorePipeline {
-                var core = plumeUniforms(fs, mode: 2, steps: q.coreSteps, rjVis: rjVis, rich: rich)
-                if core.boundsMax.w > 0.2 {
+            if anyPlume, let pso = plumeCorePipeline {
+                var cores = plumeInsts.filter { $0.plume.active > 0.01 }
+                    .map { plumeUniforms(fs, $0, mode: 2, steps: q.coreSteps) }
+                    .filter { $0.boundsMax.w > 0.2 && $0.bell.w > 0.001 }
+                if !cores.isEmpty {
                     enc.setRenderPipelineState(pso)
                     enc.setCullMode(.front)
                     enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                     enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-                    enc.setVertexBytes(&core, length: MemoryLayout<PlumeUniforms>.stride, index: 2)
-                    enc.setFragmentBytes(&core, length: MemoryLayout<PlumeUniforms>.stride, index: 2)
+                    enc.setVertexBytes(&cores, length: MemoryLayout<PlumeUniforms>.stride * cores.count, index: 2)
+                    enc.setFragmentBytes(&cores, length: MemoryLayout<PlumeUniforms>.stride * cores.count, index: 2)
                     enc.setFragmentTexture(depth, index: 0)
-                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36, instanceCount: cores.count)
                 }
             }
             enc.endEncoding()
@@ -1307,47 +1338,49 @@ final class Renderer: NSObject, MTKViewDelegate {
                              earth: SIMD4<Float>((earthCentre - cam).float, Float(PlanetSurface.radius)))
     }
 
-    private func plumeUniforms(_ fs: FrameState, mode: Int, steps: Int, rjVis: Float, rich: Float) -> PlumeUniforms {
-        let pl = fs.plume
+    private func plumeUniforms(_ fs: FrameState, _ inst: PlumeInstance, mode: Int, steps: Int) -> PlumeUniforms {
+        let pl = inst.plume
         var u = PlumeUniforms()
-        let re = RaptorMesh.exitRadius
+        let re = inst.exitRadiusVisual
+        let reScale = re / max(inst.exitRadiusPhysical, 0.01)
+        let rjVis = Float(max(pl.jetRadius, Double(inst.exitRadiusPhysical))) * reScale
         let gf = Float(pl.groundFactor)
         let zImp = gf > 0.02 ? Float(pl.impingementDistance) : 1e4
         let L = Float(pl.length)
         let spreadTan = tanf(clampf(Float(pl.boundaryAngle), 0.05, 1.15)) * 0.85
-        u.exitPos = Vec4(fs.plumeExit, re)
-        u.axis = Vec4(fs.plumeAxis, L)
-        u.axisFar = Vec4(fs.plumeAxisFar, zImp)
-        let reScale = re / max(fs.exitRadius, 0.01)
+        u.exitPos = Vec4(inst.exit, re)
+        u.axis = Vec4(inst.axis, L)
+        u.axisFar = Vec4(inst.axisFar, zImp)
         // visual shock-cell spacing: sea-level methalox shows diamonds ~1–1.5 exit diameters apart; allow
         // them to stretch out as the jet becomes under-expanded with altitude
         let vacF = Float(pl.vacuumness)
         let sVis = clampf(Float(pl.shockSpacing) * reScale, 2 * re * 1.0, 2 * re * (1.5 + 4.5 * vacF))
         u.shape = Vec4(rjVis, sVis, Float(pl.diamondStrength), spreadTan)
-        u.look = Vec4(Float(pl.vacuumness), Float(pl.brightness), Float(pl.afterburn), Float(engine.sim?.engineRich ?? 0))
+        u.look = Vec4(vacF, Float(pl.brightness), Float(pl.afterburn), inst.copper)
         u.anim = Vec4(Float(fs.time.truncatingRemainder(dividingBy: 1000)), Float(pl.flash), Float(steps), Float(mode))
-        u.ground = Vec4(fs.impingement, gf)
-        let h = SIMD2<Float>(fs.plumeAxis.x, fs.plumeAxis.z)
+        u.ground = Vec4(inst.impingement, gf)
+        let h = SIMD2<Float>(inst.axis.x, inst.axis.z)
         let hl = simd_length(h)
         let hn = hl > 1e-4 ? h / hl : SIMD2<Float>(1, 0)
         u.ground2 = Vec4(Float(pl.wallJetRadius), Float(pl.wallJetSpeed) * 0.16, fs.shockRingAge, hl)
-        u.ground3 = Vec4(hn.x, hn.y, Float(fs.cameraWorld.y), rich)
+        u.ground3 = Vec4(hn.x, hn.y, Float(fs.cameraWorld.y), inst.rich)
+        u.bell = Vec4(inst.bellLength, inst.throatRadius, 0, 1 - vacF)
         let camY = Float(fs.cameraWorld.y)
         if mode == 2 {
             // shock core capsule: first 6 cells (ends between two diamonds), cut short by the pad
             let rc = max(re, rjVis) * 1.05
             let len = max(min(6 * sVis, zImp - 0.3), 0)
-            let a = fs.plumeExit
-            let b = fs.plumeExit + fs.plumeAxis * len
+            let a = inst.exit
+            let b = inst.exit + inst.axis * len
             u.boundsMin = Vec4(simd_min(a, b) - Vec3(repeating: rc), rc)
             u.boundsMax = Vec4(simd_max(a, b) + Vec3(repeating: rc), len)
         } else if mode == 0 {
             let reach = min(L, zImp + 1)
             var rmax = max(re, rjVis) * 4.0 + 0.2 * reach
-            rmax = max(rmax, (re + reach * spreadTan) * Float(pl.vacuumness))
+            rmax = max(rmax, (re + reach * spreadTan) * vacF)
             rmax = min(rmax, 60)
-            let a = fs.plumeExit - fs.plumeAxis * 1.7          // include the bell interior up to the throat
-            let b = fs.plumeExit + fs.plumeAxis * reach
+            let a = inst.exit - inst.axis * (inst.bellLength + 0.16)   // include the bell interior up to the throat
+            let b = inst.exit + inst.axis * reach
             var lo = simd_min(a, b) - Vec3(repeating: rmax)
             let hi = simd_max(a, b) + Vec3(repeating: rmax)
             if !(fs.earthCentre != nil && fs.altitude > 5_000) {
@@ -1357,7 +1390,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             u.boundsMax = Vec4(hi, 0)
         } else {
             let rw = max(Float(pl.wallJetRadius), 2) * 1.3
-            let c = fs.impingement
+            let c = inst.impingement
             u.boundsMin = Vec4(c.x - rw, min(c.y - 0.5, -camY - 0.01), c.z - rw, 0)
             u.boundsMax = Vec4(c.x + rw, c.y + max(3.0, 0.40 * rw), c.z + rw, 0)
         }

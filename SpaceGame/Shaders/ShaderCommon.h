@@ -51,6 +51,7 @@ struct PlumeUniforms {
     float4 ground3;          // xy horizontal axis dir (world xz), z cameraWorld.y, w fuel-rich start factor
     float4 boundsMin;        // camera-relative AABB of the proxy volume
     float4 boundsMax;
+    float4 bell;             // x bell length exit→throat (m), y throat radius, z under-expansion 0..1 (altitude look), w core gain
 };
 
 // GPU particle state (one slot of the fixed-size ring buffer). Mirrors GPUParticle in Engine/Particles.swift.
