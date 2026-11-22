@@ -364,3 +364,147 @@ inline float3 siteNormal(float3 p, constant SiteShapes& s) {
 constexpr sampler kNoiseSampler(filter::linear, address::repeat);
 inline float2 noiseBase(texture3d<float> t, float3 p) { return t.sample(kNoiseSampler, p).rg; }
 inline float noiseDetail(texture3d<float> t, float3 p) { return t.sample(kNoiseSampler, p).r; }
+
+// ---------- whole-world surface: mirror of Physics/PlanetSurface.swift (keep in step, same constants & order) ----------
+// n = unit direction from the Earth centre in the pad frame (pad = (0,1,0)). Lattice hash is bit-identical with the
+// Swift; the float path uses only + - * fma floor min max abs + precise::divide (matches unless fast-math
+// reassociates: ulp-level). Waves use sin/cos (not bit-exact). Not called anywhere yet.
+
+inline float psHash(int ix, int iy, int iz, uint seed) {
+    uint h = uint(ix) * 0x8da6b343u + uint(iy) * 0xd8163841u + uint(iz) * 0xcb1ab31fu + seed;
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return float(h >> 8) * 5.9604645e-08;
+}
+
+inline float psLerp(float a, float b, float t) { return fma(t, b - a, a); }
+
+inline float psSmooth(float lo, float inv, float x) {
+    float t = min(max((x - lo) * inv, 0.0), 1.0);
+    return t * t * fma(-2.0, t, 3.0);
+}
+
+inline float psNoise(float3 p, uint seed) {
+    float3 fl = floor(p);
+    float3 f = p - fl;
+    int ix = int(fl.x), iy = int(fl.y), iz = int(fl.z);
+    float ux = f.x * f.x * fma(-2.0, f.x, 3.0);
+    float uy = f.y * f.y * fma(-2.0, f.y, 3.0);
+    float uz = f.z * f.z * fma(-2.0, f.z, 3.0);
+    float x00 = psLerp(psHash(ix, iy, iz, seed), psHash(ix + 1, iy, iz, seed), ux);
+    float x10 = psLerp(psHash(ix, iy + 1, iz, seed), psHash(ix + 1, iy + 1, iz, seed), ux);
+    float x01 = psLerp(psHash(ix, iy, iz + 1, seed), psHash(ix + 1, iy, iz + 1, seed), ux);
+    float x11 = psLerp(psHash(ix, iy + 1, iz + 1, seed), psHash(ix + 1, iy + 1, iz + 1, seed), ux);
+    return psLerp(psLerp(x00, x10, uy), psLerp(x01, x11, uy), uz);
+}
+
+inline float psFbm(float3 p, int octaves, uint seed) {
+    float a = 0.5, s = 0.0;
+    for (int i = 0; i < octaves; i++) {
+        s = fma(a, psNoise(p, seed + uint(i) * 0x9e3779b9u), s);
+        p = fma(p, float3(2.0), float3(1.7, 9.2, 3.1));
+        a *= 0.5;
+    }
+    return s;
+}
+
+/// Squared chord from the pad direction (units of R²); far side = 4.
+inline float psPadDist2(float3 n) { return n.y > 0.0 ? fma(n.x, n.x, n.z * n.z) : 4.0; }
+
+/// Signed continent value (> 0 land), PlanetSurface.landValue.
+inline float psLandValue(float3 n) {
+    const float landThreshold = 0.524, coastX = 0.00157;
+    float c = psFbm(fma(n, float3(2.6), float3(11.3, 4.7, 2.9)), 5, 0x1234567u);
+    float det = psFbm(fma(n, float3(11.0), float3(3.1, 3.1, 3.1)), 3, 0x2345678u);
+    float v = fma(0.18, det - 0.5, c);
+    float d2 = psPadDist2(n);
+    float q = max(fma(d2, -25.0, 1.0), 0.0);
+    float near = q * q * q;
+    float wob = psFbm(fma(n, float3(60.0), float3(7.7, 7.7, 7.7)), 4, 0x3456789u) - 0.5;
+    float wamt = psSmooth(9e-6, 2564.1025, d2);
+    float x = fma(0.03 * wob, wamt, coastX - n.x);
+    float bias = min(max(x * 14.0, -0.35), 0.35);
+    v = fma(near, bias, v);
+    float core = 1.0 - psSmooth(0.0016, 500.0, d2);
+    v = fma(core, (landThreshold + bias) - v, v);
+    return v - landThreshold;
+}
+
+/// 0..1 land mask (1 = land), PlanetSurface.landMask.
+inline float psLandMask(float3 n) { return psSmooth(-0.01, 50.0, psLandValue(n)); }
+
+/// Terrain height above the datum (m), PlanetSurface.height. R = 6,371,000 m.
+inline float psHeight(float3 n) {
+    float s = psLandValue(n);
+    float e = psFbm(fma(n, float3(24.0), float3(5.1, 1.3, 8.7)), 10, 0x456789au);
+    float h;
+    if (s >= 0.0) {
+        float a = psSmooth(0.0, 20.0, s);
+        float hills = fma(260.0, e * e, 8.0);
+        float mtn = psSmooth(0.60, 5.5555553, psFbm(fma(n, float3(7.0), float3(2.2, 6.6, 4.4)), 4, 0x56789abu));
+        float r = 1.0 - abs(fma(2.0, psFbm(fma(n, float3(48.0), float3(0.7, 3.3, 9.9)), 6, 0x6789abcu), -1.0));
+        h = a * fma(1400.0 * mtn, r * r, hills);
+    } else {
+        float b = psSmooth(0.0, 12.5, -s);
+        float shelf = 120.0 * psSmooth(0.0, 4.0, b);
+        float deep = 3800.0 * psSmooth(0.25, 1.3333334, b);
+        h = fma(150.0 * (e - 0.5), b * b, -(shelf + deep));
+    }
+    float d2 = psPadDist2(n);
+    float w = 1.0 - psSmooth(8.869e-07, 253685.25, d2);
+    if (w > 0.0) {
+        float hPad = precise::divide(6371000.0 * d2, n.y * (1.0 + n.y)) - 0.05;   // R/n.y - R - 0.05, no cancellation
+        h = fma(w, hPad - h, h);
+    }
+    return h;
+}
+
+inline bool psIsOcean(float3 n) { return psHeight(n) < -0.1; }
+
+/// Gerstner swell, PlanetSurface.waves: k = 2π(a,b)/1024 (tiles every 1024 m), westward, steepness 0.8 total.
+/// p = horizontal pad-frame (x, z) in metres, t in seconds. Returns displacement (x, y = height, z).
+inline float3 psWaveDisplacement(float2 p, float t) {
+    const float3 spec[6] = { float3(-9, 2, 0.55), float3(-12, -5, 0.40), float3(-17, 6, 0.30),
+                             float3(-25, -9, 0.20), float3(-34, 14, 0.12), float3(-47, -20, 0.08) };
+    float3 d = float3(0.0);
+    for (int i = 0; i < 6; i++) {
+        float2 k = spec[i].xy * (2.0 * M_PI_F / 1024.0);
+        float kl = length(k);
+        float amp = spec[i].z;
+        float q = 0.8 / (kl * amp * 6.0);
+        float omega = sqrt(9.81 * kl);
+        float2 dir = k / kl;
+        float th = dot(k, p) - omega * t;
+        float c = cos(th), s = sin(th);
+        d.x += q * amp * dir.x * c;
+        d.z += q * amp * dir.y * c;
+        d.y += amp * s;
+    }
+    return d;
+}
+
+inline float psWaveHeight(float2 p, float t) { return psWaveDisplacement(p, t).y; }
+
+inline float3 psWaveNormal(float2 p, float t) {
+    const float3 spec[6] = { float3(-9, 2, 0.55), float3(-12, -5, 0.40), float3(-17, 6, 0.30),
+                             float3(-25, -9, 0.20), float3(-34, 14, 0.12), float3(-47, -20, 0.08) };
+    float3 nrm = float3(0.0, 1.0, 0.0);
+    for (int i = 0; i < 6; i++) {
+        float2 k = spec[i].xy * (2.0 * M_PI_F / 1024.0);
+        float kl = length(k);
+        float amp = spec[i].z;
+        float q = 0.8 / (kl * amp * 6.0);
+        float omega = sqrt(9.81 * kl);
+        float2 dir = k / kl;
+        float th = dot(k, p) - omega * t;
+        float wa = kl * amp;
+        float c = cos(th), s = sin(th);
+        nrm.x -= dir.x * wa * c;
+        nrm.z -= dir.y * wa * c;
+        nrm.y -= q * wa * s;
+    }
+    return normalize(nrm);
+}
