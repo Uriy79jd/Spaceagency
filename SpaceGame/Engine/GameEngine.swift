@@ -177,6 +177,35 @@ final class GameEngine {
         }
         let enabled = UserDefaults.standard.object(forKey: "soundEnabled") as? Bool ?? true
         audio.setEnabled(enabled)
+        // fresh launch opens on the title screen (the TSR pad renders behind it) unless a test argument picks a site
+        let testArgs = ["-demoScreenshot", "-hangar", "-stand", "-tv1", "-noMenu"]
+        ui.showMainMenu = !args.contains(where: { testArgs.contains($0) })
+    }
+
+    // MARK: main menu routing
+
+    /// BUILDER: the existing hangar scene (vehicle building lands here later).
+    func openBuilder() {
+        if !tsrMode, let s = sim, s.phase != .safed && s.phase != .purge { return }
+        if let t = tsr, tsrMode, t.tPlus != nil, t.phase != "done" { return }
+        if tsrMode { leaveTSR() }             // drops the TSR sim (sim = nil) so setScene's safed check passes
+        setScene(outdoor: false)
+        ui.showMainMenu = false
+    }
+
+    /// LAUNCH: open the world at `site` with `vehicle` (only the TSR pad + TSR exist today).
+    func openLaunch(site: LaunchSite, vehicle: VehicleChoice) {
+        switch (site.id, vehicle.id) {
+        default: enterTSR()
+        }
+        ui.showMainMenu = false
+    }
+
+    /// Back to the title screen (not while a flight or a firing is in progress).
+    func showMenu() {
+        if let t = tsr, tsrMode, t.tPlus != nil, t.phase != "done" { return }
+        if let s = sim, !tsrMode, s.phase != .safed && s.phase != .purge { return }
+        ui.showMainMenu = true
     }
 
     // MARK: scene

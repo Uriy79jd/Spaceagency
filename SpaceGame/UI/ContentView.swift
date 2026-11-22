@@ -94,6 +94,12 @@ struct ContentView: View {
             .frame(width: geo.size.width, height: geo.size.height)
             }
         }
+        .overlay {
+            if ui.showMainMenu {
+                MainMenuView(ui: ui, engine: controller.engine)
+                    .transition(.opacity)
+            }
+        }
         .onChange(of: ui.altitudeSlider) { _, _ in controller.engine.applyAltitude() }
         .onChange(of: soundEnabled) { _, on in controller.engine.audio.setEnabled(on) }
         .statusBarHidden(true)
@@ -149,6 +155,16 @@ struct ContentView: View {
                     .contentShape(Rectangle())
             }
             if !ui.uiHidden {
+            Button {
+                controller.engine.showMenu()
+            } label: {
+                Text("MENU")
+                    .font(.system(size: 8.5, weight: .semibold)).tracking(0.8).foregroundColor(.white)
+                    .padding(.horizontal, 8).frame(height: 26)
+                    .background(Capsule().fill(Color.black.opacity(0.45)))
+                    .frame(minWidth: 36, minHeight: 36)
+                    .contentShape(Rectangle())
+            }
             Button {
                 // the engine owns the site (and persists it); the UI only asks for the next one
                 controller.engine.cycleSite()
