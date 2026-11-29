@@ -1,0 +1,58 @@
+[
+  {
+    "trigger": {
+      "url-filter": "doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adservice\\.google\\.com|2mdn\\.net|adnxs\\.com|adsystem\\.com|amazon-adsystem\\.com|taboola\\.com|outbrain\\.com|criteo\\.(com|net)|scorecardresearch\\.com|zedo\\.com|quantserve\\.com|moatads\\.com|adsafeprotected\\.com|pubmatic\\.com|rubiconproject\\.com|openx\\.net|advertising\\.com|casalemedia\\.com|smartadserver\\.com|yieldmo\\.com|teads\\.tv|sharethrough\\.com|3lift\\.com|indexww\\.com|sovrn\\.com|gumgum\\.com|spotxchange\\.com|springserve\\.com|innovid\\.com|undertone\\.com|serving-sys\\.com|flashtalking\\.com|mathtag\\.com|turn\\.com|tapad\\.com|krxd\\.net|demdex\\.net|omtrdc\\.net|everesttech\\.net",
+      "resource-type": ["script", "image", "style-sheet", "raw", "svg-document", "media"],
+      "load-type": ["third-party"]
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adnxs\\.com|adsystem\\.com|amazon-adsystem\\.com|taboola\\.com|outbrain\\.com|criteo\\.(com|net)|pubmatic\\.com|rubiconproject\\.com|openx\\.net|casalemedia\\.com|smartadserver\\.com|teads\\.tv|sharethrough\\.com|3lift\\.com|sovrn\\.com|gumgum\\.com|spotxchange\\.com|springserve\\.com|innovid\\.com|serving-sys\\.com|flashtalking\\.com",
+      "resource-type": ["document"],
+      "load-type": ["third-party"]
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "google-analytics\\.com|googletagmanager\\.com|segment\\.(io|com)|mixpanel\\.com|amplitude\\.com|hotjar\\.com|fullstory\\.com|heapanalytics\\.com|matomo\\.cloud|plausible\\.io|statcounter\\.com|chartbeat\\.com|parsely\\.com|newrelic\\.com|nr-data\\.net|sentry\\.io",
+      "resource-type": ["script", "image", "raw"],
+      "load-type": ["third-party"]
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "connect\\.facebook\\.net|facebook\\.com/tr|analytics\\.twitter\\.com|static\\.ads-twitter\\.com|snap\\.licdn\\.com|sc-static\\.net|analytics\\.tiktok\\.com|business-api\\.tiktok\\.com|ct\\.pinterest\\.com",
+      "resource-type": ["script", "image", "raw"],
+      "load-type": ["third-party"]
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "adservice\\.google\\.com|pagead2\\.googlesyndication\\.com|tpc\\.googlesyndication\\.com|securepubads\\.g\\.doubleclick\\.net",
+      "resource-type": ["script", "image", "document"],
+      "load-type": ["third-party"]
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "cdn\\.taboola\\.com|widgets\\.outbrain\\.com|trc\\.taboola\\.com|odb\\.outbrain\\.com",
+      "resource-type": ["script", "image", "document"],
+      "load-type": ["third-party"]
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "static\\.criteo\\.net|sslwidget\\.criteo\\.com|dis\\.criteo\\.com",
+      "resource-type": ["script", "image", "document"],
+      "load-type": ["third-party"]
+    },
+    "action": { "type": "block" }
+  }
+]
