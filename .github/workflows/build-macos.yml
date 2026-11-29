@@ -1,0 +1,69 @@
+name: Build ArcBrowser macOS app
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ArcBrowser/**'
+      - '.github/workflows/build-macos.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+
+jobs:
+  build:
+    name: Build universal macOS app
+    runs-on: macos-26
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ArcBrowser
+        run: xcodegen generate
+
+      - name: Archive app
+        working-directory: ArcBrowser
+        run: |
+          set -eo pipefail
+          xcodebuild \
+            -project ArcBrowser.xcodeproj \
+            -scheme ArcBrowser \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -archivePath "$GITHUB_WORKSPACE/build/ArcBrowser.xcarchive" \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            ONLY_ACTIVE_ARCH=NO
+
+      - name: Package .app
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          APP_PATH="build/ArcBrowser.xcarchive/Products/Applications/Arc.app"
+          test -d "$APP_PATH"
+          cp -R "$APP_PATH" dist/Arc.app
+          codesign --force --deep --sign - dist/Arc.app
+          ditto -c -k --sequesterRsrc --keepParent dist/Arc.app dist/ArcBrowser-macOS.zip
+          shasum -a 256 dist/ArcBrowser-macOS.zip > dist/ArcBrowser-macOS.zip.sha256
+
+      - name: Upload downloadable app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArcBrowser-macOS
+          path: |
+            dist/ArcBrowser-macOS.zip
+            dist/ArcBrowser-macOS.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
