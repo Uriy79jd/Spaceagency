@@ -26,7 +26,11 @@ final class BrowserStore: ObservableObject {
     @Published var showBookmarks = false
     @Published var showHistory = false
 
-    private init() { selectedTabID = tabs[0].id }
+    private init() {
+        let first = BrowserTab()
+        selectedTabID = first.id
+        tabs = [first]
+    }
 
     var selectedTab: BrowserTab? { tabs.first { $0.id == selectedTabID } }
 
@@ -80,7 +84,7 @@ final class BrowserStore: ObservableObject {
                 (trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")
         }
         guard let id = selectedTabID as UUID? else { return }
-        update(id, url: destination, title: "Loading…")
+        update(id, title: "Loading…", url: destination)
         NotificationCenter.default.post(name: .browserNavigate, object: id, userInfo: ["url": destination])
     }
 }
