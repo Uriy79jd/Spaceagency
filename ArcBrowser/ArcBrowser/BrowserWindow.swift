@@ -26,7 +26,7 @@ struct BrowserWindow: View {
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.24), lineWidth: 1))
         .padding(10)
         .background(Color(nsColor: .underPageBackgroundColor))
-        .onReceive(NotificationCenter.default.publisher(for: .showArcSettings)) { showSettings = true }
+        .onReceive(NotificationCenter.default.publisher(for: .showArcSettings)) { _ in showSettings = true }
         .sheet(isPresented: $showSettings) { SettingsView().environmentObject(appearance).frame(width: 760, height: 560) }
         .onChange(of: model.selectedTabID) { _, _ in if let tab = model.selectedTab { model.addressText = tab.url.absoluteString } }
     }
