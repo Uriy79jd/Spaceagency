@@ -1,0 +1,89 @@
+name: Build ArcStyleBrowser
+
+# Builds ArcStyleBrowser.app (Intel x86_64, as set in the Xcode project) on a
+# GitHub-hosted Mac and uploads it as a downloadable zip. Runs on every push to
+# the arc-build branch, or manually from the Actions tab.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [arc-build]
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out the project
+        uses: actions/checkout@v4
+
+      - name: Select the newest Xcode 26.x
+        run: |
+          set -eu
+          XCODE="$(python3 - <<'PY'
+          import glob, re
+          def version(path):
+              m = re.search(r'Xcode_([\d.]+)\.app$', path)
+              return tuple(int(x) for x in m.group(1).strip('.').split('.')) if m else None
+          found = [p for p in glob.glob('/Applications/Xcode_26*.app') if version(p)]
+          print(max(found, key=version) if found else '')
+          PY
+          )"
+          if [ -n "$XCODE" ]; then
+            echo "Selecting $XCODE"
+            sudo xcode-select -s "$XCODE/Contents/Developer"
+          else
+            echo "No Xcode 26.x app found; using the runner default."
+          fi
+          xcodebuild -version
+          sw_vers
+
+      - name: Build ArcStyleBrowser (Release)
+        run: |
+          set -o pipefail
+          xcodebuild -list -project ArcStyleBrowser.xcodeproj 2>&1 | tee build.log
+          xcodebuild \
+            -project ArcStyleBrowser.xcodeproj \
+            -scheme ArcStyleBrowser \
+            -configuration Release \
+            -derivedDataPath .build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee -a build.log
+
+      - name: Ad-hoc sign and package
+        run: |
+          set -eu
+          APP=".build/Build/Products/Release/ArcStyleBrowser.app"
+          [ -d "$APP" ] || { echo "ArcStyleBrowser.app was not produced"; exit 1; }
+          xattr -cr "$APP" || true
+          codesign --force --sign - "$APP"
+          codesign --verify --strict --verbose=2 "$APP"
+          echo "Architectures: $(lipo -archs "$APP/Contents/MacOS/ArcStyleBrowser")"
+          mkdir -p dist
+          ditto -c -k --keepParent "$APP" dist/ArcStyleBrowser-macOS.zip
+          ls -lh dist
+
+      - name: Upload app
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArcStyleBrowser-macOS
+          path: dist/ArcStyleBrowser-macOS.zip
+          if-no-files-found: error
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+
+      - name: Show compiler errors
+        if: failure()
+        run: |
+          # Surface the first errors as annotations so they are visible without downloading the log.
+          grep -E 'error:|BUILD FAILED' build.log | sort -u | head -10 | sed 's/%/%25/g' | while IFS= read -r line; do
+            echo "::error::${line}"
+          done || true
