@@ -134,6 +134,26 @@ final class GameEngine {
     private(set) var tsrFocus: String? = nil
     private var camAnimDt: Double = 1.0 / 60.0
     let tsrModel = F9Mesh.build(TSRRender.config)
+    /// Giga Bay + builder vehicle meshes. Built on the main thread, read by the renderer under `bayLock`.
+    private let bayLock = NSLock()
+    private var bayParts: [MeshPart] = GigaBay.build(vehicleHeight: 0)
+    private var bayVersionValue = 0
+    /// Builder design → bay: sizes the bay to the real vehicle height and rebuilds the vehicle's meshes.
+    func setBuilderVehicle(_ parts: [StackPart], propellant: Propellant) {
+        _ = propellant   // fuel does not change the geometry; it is kept for the physics side
+        let h = Float(BuilderStats.compute(parts: parts, propellant: .methalox).heightM)
+        let meshes = GigaBay.build(vehicleHeight: h)
+            + BuilderMesh.build(parts: parts, centreX: GigaBay.centreX(vehicleHeight: h))
+        bayLock.lock()
+        bayParts = meshes
+        bayVersionValue += 1
+        bayLock.unlock()
+    }
+    func baySnapshot() -> (version: Int, parts: [MeshPart]) {
+        bayLock.lock()
+        defer { bayLock.unlock() }
+        return (bayVersionValue, bayParts)
+    }
     var mountPoint: DVec3 { DVec3(0, Double(outdoor ? TestSiteMesh.mountHeight : HangarMesh.mountHeight), 0) }
 
     // fixed timestep
@@ -200,13 +220,26 @@ final class GameEngine {
 
     // MARK: main menu routing
 
-    /// BUILDER: the existing hangar scene (vehicle building lands here later).
+    /// BUILDER: the outdoor test stand with the Giga Bay beside it; the vehicle is built inside the bay.
     func openBuilder() {
         if !tsrMode, let s = sim, s.phase != .safed && s.phase != .purge { return }
         if let t = tsr, tsrMode, t.tPlus != nil, t.phase != "done" { return }
         if tsrMode { leaveTSR() }             // drops the TSR sim (sim = nil) so setScene's safed check passes
-        setScene(outdoor: false)
+        setScene(outdoor: true)
+        frameBuilderCamera()
+        ui.showHint = false
         ui.showMainMenu = false
+        ui.showBuilder = true
+    }
+
+    /// Camera for the builder: looks across the pad at the centre of the Giga Bay.
+    private func frameBuilderCamera() {
+        camera.stopFollowing()
+        camera.target = DVec3(Double(GigaBay.centreX(vehicleHeight: 0)), 8, 0)
+        camera.yaw = 0.6
+        camera.pitch = 0.1
+        camera.distance = 110
+        camera.distanceGoal = nil
     }
 
     /// LAUNCH: open the world at `site` with `vehicle` (only the TSR pad + TSR exist today).

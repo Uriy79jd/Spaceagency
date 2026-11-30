@@ -35,7 +35,7 @@ struct ContentView: View {
                 TSRHUD(ui: ui)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .ignoresSafeArea()
-            } else if !ui.uiHidden {
+            } else if !ui.uiHidden && !ui.showBuilder {
                 WebcastHUD(ui: ui)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .ignoresSafeArea()
@@ -106,6 +106,10 @@ struct ContentView: View {
         .overlay {
             if ui.showMainMenu {
                 MainMenuView(ui: ui, engine: controller.engine)
+                    .transition(.opacity)
+            }
+            if ui.showBuilder {
+                BuilderView(ui: ui, engine: controller.engine)
                     .transition(.opacity)
             }
         }

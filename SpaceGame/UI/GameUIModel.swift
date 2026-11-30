@@ -158,6 +158,7 @@ final class GameUIModel: ObservableObject {
     @Published var showHint = true
     @Published var outdoor = true
     @Published var uiHidden = false
+    @Published var showBuilder = false            // vehicle builder over the Giga Bay
     // TV-1 (launch pad site)
     @Published var site = "stand"                 // "stand", "pad", "hangar"
     @Published var tv1 = TV1Telemetry()

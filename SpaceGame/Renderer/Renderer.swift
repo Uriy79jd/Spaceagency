@@ -67,6 +67,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     // scene meshes
     private var hangarMeshes: [GPUMesh] = []
     private var siteMeshes: [GPUMesh] = []
+    private var siteBaseCount = 0                            // siteMeshes before the Giga Bay (the bay is rebuilt after them)
+    private var builtBayVersion = -1
     private var f9PadMeshes: [GPUMesh] = []                  // TSR launch pad (pad frame, drawn at F9PadSite.center)
     private var terrain: PlanetTerrain?                       // whole-world terrain (TSR only), replaces the flat .field planes
     private var terrainPipelines: [Int: MTLRenderPipelineState] = [:]
@@ -467,6 +469,17 @@ final class Renderer: NSObject, MTKViewDelegate {
         depthNone = device.makeDepthStencilState(descriptor: dn)
     }
 
+    /// Rebuilds the Giga Bay beside the outdoor stand whenever the builder's vehicle height changes.
+    private func syncGigaBay() {
+        let (v, parts) = engine.baySnapshot()
+        guard v != builtBayVersion else { return }
+        builtBayVersion = v
+        siteMeshes.removeSubrange(siteBaseCount...)
+        for part in parts {
+            if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { siteMeshes.append(m) }
+        }
+    }
+
     private func buildScene() {
         for part in HangarMesh.buildHangar() + HangarMesh.buildStand() {
             if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { hangarMeshes.append(m) }
@@ -474,6 +487,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         for part in TestSiteMesh.buildSite() + TV1SiteMesh.build() {
             if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { siteMeshes.append(m) }
         }
+        siteBaseCount = siteMeshes.count
         for part in LaunchPadMesh.build() {
             if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { f9PadMeshes.append(m) }
         }
@@ -627,6 +641,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if abs(ds - drawableScale) > 0.01 { drawableScale = ds; builtQuality = -1 }
         inFlight.wait()
         updateThermalCap()
+        syncGigaBay()
         adaptQuality()
         if builtQuality != quality || targetSize != size { rebuildTargets(drawableSize: size) }
         engine.viewSize = view.bounds.size
