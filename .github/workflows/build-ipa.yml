@@ -1,0 +1,139 @@
+name: Build unsigned IPA (Space Agency)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [space-game]
+
+jobs:
+  build:
+    runs-on: macos-26
+    permissions:
+      contents: write   # lets the job attach the IPA to a GitHub Release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        id: build
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          XC=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$XC" ] && sudo xcode-select -s "$XC"
+          xcodebuild -version | tee build.log
+          # Xcode 26 ships the Metal compiler as a separate component
+          xcodebuild -downloadComponent MetalToolchain 2>&1 | tail -3 | tee -a build.log || true
+          brew install xcodegen >/dev/null
+          xcodegen 2>&1 | tee -a build.log
+          xcodebuild build \
+            -project SpaceGame.xcodeproj -scheme SpaceGame \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            2>&1 | tee -a build.log
+
+      - name: Print errors
+        if: always()
+        run: |
+          echo "==== ERRORS ===="
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" build.log | sort -u | head -150 || true
+          echo "==== END ERRORS ===="
+          # Also surface the first compile errors as annotations (readable without opening the log)
+          grep -E "error:" build.log | sed -E 's#^.*/SpaceGame/#SpaceGame/#' | sort -u | head -10 \
+            | while IFS= read -r line; do echo "::error title=Build error::${line}"; done || true
+
+      - name: Package IPA
+        if: steps.build.outcome == 'success'
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/SpaceGame.app Payload/
+          APP=Payload/SpaceGame.app
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" "$APP/Info.plist" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${{ github.run_number }}" "$APP/Info.plist"
+          codesign --force --sign - "$APP"
+          zip -qry SpaceAgency.ipa Payload
+
+      - name: Upload IPA artifact
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpaceAgency-ipa-${{ github.run_number }}
+          path: SpaceAgency.ipa
+
+      - name: Publish IPA to GitHub Release
+        if: steps.build.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "space-agency-build-${{ github.run_number }}" SpaceAgency.ipa \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "Space Agency build ${{ github.run_number }}" \
+            --notes "Unsigned (ad-hoc) IPA built from ${{ github.sha }}. Re-sign it with Sideloadly, AltStore or your own certificate before installing." \
+            --prerelease
+
+      - name: Fail if build failed
+        if: steps.build.outcome != 'success'
+        run: exit 1
+
+  screenshots:
+    runs-on: macos-26
+    continue-on-error: true
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build for simulator
+        run: |
+          set -o pipefail
+          XC=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$XC" ] && sudo xcode-select -s "$XC"
+          xcodebuild -downloadComponent MetalToolchain 2>&1 | tail -2 || true
+          brew install xcodegen >/dev/null
+          xcodegen
+          xcodebuild build -project SpaceGame.xcodeproj -scheme SpaceGame -configuration Release \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath simbuild \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tail -5
+
+      - name: Capture screenshots
+        run: |
+          APP=simbuild/Build/Products/Release-iphonesimulator/SpaceGame.app
+          mkdir -p shots
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)['devices']
+          c=[(r,x) for r,l in d.items() if 'iOS' in r for x in l if x['name'].startswith('iPhone')]
+          c.sort(key=lambda t:(t[0],'Pro' in t[1]['name']),reverse=True)
+          print(c[0][1]['udid'])")
+          echo "Simulator $UDID"
+          shoot() {
+            xcrun simctl boot "$UDID" 2>/dev/null || true
+            xcrun simctl bootstatus "$UDID" -b
+            xcrun simctl install "$UDID" "$APP"
+            # 1) Raptor mounted in the hangar
+            xcrun simctl launch "$UDID" com.camren.spacegame -demoScreenshot
+            sleep 14
+            xcrun simctl io "$UDID" screenshot --mask=ignored shots/01_hangar_raptor.png
+            xcrun simctl terminate "$UDID" com.camren.spacegame || true
+            sleep 2
+            # 2) engine started at sea level
+            xcrun simctl launch "$UDID" com.camren.spacegame -demoScreenshot -demoFire
+            sleep 9
+            xcrun simctl io "$UDID" screenshot --mask=ignored shots/02_firing_sea_level.png
+            sleep 4
+            xcrun simctl io "$UDID" screenshot --mask=ignored shots/03_firing_later.png
+            xcrun simctl terminate "$UDID" com.camren.spacegame || true
+          }
+          for i in 1 2 3; do
+            if shoot; then echo "screenshots ok (try $i)"; break; fi
+            echo "try $i failed"; xcrun simctl shutdown "$UDID" || true; sleep 5
+          done
+          ls -la shots
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpaceAgency-screenshots-${{ github.run_number }}
+          path: shots/*.png
+          if-no-files-found: warn

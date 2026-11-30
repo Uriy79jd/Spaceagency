@@ -1,0 +1,195 @@
+import Foundation
+import simd
+
+// Solid-ground contact for F9Flight bodies (Foundation + simd only).
+// The planet is solid everywhere: dry land and the seafloor are one surface, PlanetSurface.groundClearance /
+// groundNormal, the same query the terrain mesh is built from. Water is a separate system (F9Water) layered on top.
+//
+// Frames: F9Flight integrates in ECI (Earth spins about +z at F9Frames.earthRate). PlanetSurface works in the
+// Earth-fixed, Earth-centred pad frame (x east, y up, z south at the pad). Contact velocities are measured relative
+// to the rotating ground (v − ωE × r), so friction drags a body into co-rotation; once it is still it sleeps on an
+// Earth-fixed pose (F9Body.rest*) and is carried round with the Earth exactly (no drift).
+
+enum F9Ground {
+    /// Penalty spring per contact point: natural frequency for the point's effective mass (rad/s). ω·dt = 0.4 at
+    /// 50 Hz (≈ 0.8 with four points carrying).
+    static let omega0 = 20.0
+    /// Coefficient of restitution of a hard landing (≈ 0.1) → damping ratio ζ = −ln e / √(π² + ln² e) ≈ 0.59.
+    static let restitution = 0.1
+    static var zeta: Double { let l = log(restitution); return -l / (Double.pi * Double.pi + l * l).squareRoot() }
+    static let mu = 0.6                       // Coulomb friction
+    static let sleepSpeed = 0.05              // m/s, relative to the ground
+    static let sleepRate = 0.01               // rad/s, relative to the ground
+    static let sleepTime = 1.0                // s still before sleeping
+    static let maxSpin = 30.0                 // rad/s relative to the Earth: guard for the explicit gyro term
+    /// Above this approach speed (m/s) a point's approach is removed at the velocity level in one step: the
+    /// explicit 50 Hz penalty spring alone let a 139 m/s banana bury itself metres deep and rebound at ~0.4.
+    static let hardHit = 2.0
+    /// The most the penalty spring may push a point out by itself (m/s): penetration recovery, not a launch.
+    static let pushOut = 1.0
+    /// Rolling resistance (sand / sediment): round bodies stop on slopes below ~3.4° and can sleep.
+    static let rollingResistance = 0.06
+
+    static var earthW: DVec3 { DVec3(0, 0, F9Frames.earthRate) }
+
+    // MARK: frames
+
+    /// ECI point → Earth-fixed, Earth-centred pad frame (what PlanetSurface takes).
+    static func earthFixed(_ p: DVec3, time t: Double) -> DVec3 {
+        F9Frames.padPosition(p, time: t) + DVec3(0, F9Frames.earthRadius, 0)
+    }
+
+    /// Earth-fixed pad-frame vector → ECI vector (inverse of F9Frames.padVector).
+    static func eciVector(_ v: DVec3, time t: Double) -> DVec3 {
+        let e = F9Frames.east0 * v.x + F9Frames.up0 * v.y + F9Frames.south0 * v.z
+        return F9Frames.rotZ(F9Frames.earthRate * t, e)
+    }
+
+    /// Earth-fixed, Earth-centred pad-frame point → ECI.
+    static func eciPoint(_ q: DVec3, time t: Double) -> DVec3 {
+        eciVector(q - DVec3(0, F9Frames.earthRadius, 0), time: t) + F9Frames.rotZ(F9Frames.earthRate * t, F9Frames.up0) * F9Frames.earthRadius
+    }
+
+    // MARK: geometry
+
+    /// Hull radius of a segment (m).
+    static func radius(_ s: F9Segment) -> Double {
+        s.spec.name == "payload" ? F9Assembly.bananaLength * 0.1 : F9Assembly.radius
+    }
+
+    /// Contact points of a segment in the BODY frame: a ring of 4 at the base and at the top of its hull cylinder
+    /// (convex hull of a cylinder is its two end rings). Fairing halves keep only their own side's outer points.
+    static func contactPoints(_ s: F9Segment) -> [DVec3] {
+        let r = radius(s), L = s.spec.length
+        var out: [DVec3] = []
+        for y in [0.0, L] {
+            for (x, z) in [(r, 0.0), (-r, 0.0), (0.0, r), (0.0, -r)] {
+                if s.spec.side != 0 && x * s.spec.side < 0 { continue }
+                out.append(s.toBody(DVec3(x, y, z)))
+            }
+        }
+        if s.spec.side != 0 { out.append(s.toBody(DVec3(0, L, 0))) }   // the nose tip
+        return out
+    }
+
+    // MARK: contact
+
+    struct Result {
+        var force = DVec3.zero        // ECI
+        var torque = DVec3.zero       // body frame, about the CoM
+        var touching = false
+        var impactSpeed = 0.0         // largest approach speed of a touching point (m/s)
+    }
+
+    /// Penalty + friction contact of every hull point against the solid ground (land or seafloor).
+    /// `extAccel`: ECI acceleration from every non-contact force (gravity, thrust, aero, water), so friction and
+    /// rolling resistance can hold a body still against it (static hold: no creep, so it can sleep).
+    /// The separating speed a point gets is capped at restitution × the episode's approach speed.
+    static func contact(_ b: F9Body, time t: Double, extAccel: DVec3 = .zero) -> Result {
+        var res = Result()
+        // highest ground is ~1.5 km: skip the terrain queries while the whole body is well above it
+        if b.altitude - b.length > 2_000 { return res }
+        let m = b.mass, com = b.com, I = b.inertia
+        let qInv = b.orientation.inverse
+        /// Effective mass of the body at body point d along world direction u (1/m + (d×u)·I⁻¹(d×u))⁻¹: the spring
+        /// and damper are sized per point from it, so a tiny-inertia body (the banana) stays stable at 50 Hz.
+        func mEff(_ d: DVec3, _ u: DVec3) -> Double {
+            let x = simd_cross(d, simd_act(qInv, u))
+            return 1 / (1 / m + simd_reduce_add(x * x / I))
+        }
+        let wW = simd_act(b.orientation, b.omega)
+        let comW = b.comWorld
+        // pass 1: penetrating points
+        var hits: [(pb: DVec3, pW: DVec3, clr: Double, n: DVec3, r: Double)] = []
+        for s in b.segments {
+            let rs = radius(s)
+            for pb in contactPoints(s) {
+                let pW = b.toWorld(pb)
+                let q = earthFixed(pW, time: t)
+                let clr = PlanetSurface.groundClearance(q)
+                if clr >= 0 { continue }
+                hits.append((pb, pW, clr, eciVector(PlanetSurface.groundNormal(q / simd_length(q)), time: t), rs))
+            }
+        }
+        if hits.isEmpty { b.contactApproach = 0; return res }
+        res.touching = true
+        // approach speed of this contact episode (largest since first touch): rebound is capped to e × it
+        for h in hits {
+            let vRel = b.velocity + simd_cross(wW, h.pW - comW) - simd_cross(earthW, h.pW)
+            res.impactSpeed = max(res.impactSpeed, -simd_dot(vRel, h.n))
+        }
+        b.contactApproach = max(b.contactApproach, res.impactSpeed)
+        // pass 2: each point carries 1/N of its effective mass, so the body's total contact frequency stays ω0
+        // however many points touch (8 coincident points on the banana would otherwise be √8 × stiffer)
+        let share = 1 / Double(hits.count)
+        let dt = F9Flight.dt
+        var mRoll = 0.0
+        var nSum = DVec3.zero
+        for h in hits {
+            let d = h.pb - com, n = h.n
+            let vRel = b.velocity + simd_cross(wW, h.pW - comW) - simd_cross(earthW, h.pW)
+            let vn = simd_dot(vRel, n)
+            let me = mEff(d, n) * share
+            let pen = -h.clr
+            var fn = max(0, me * omega0 * omega0 * pen - 2 * zeta * me * omega0 * vn)
+            if -vn > hardHit { fn = max(fn, me * (-vn) / dt) }                       // stop a hard approach this step
+            let vSep = max(restitution * b.contactApproach, min(omega0 * pen, pushOut))
+            fn = min(fn, me * max(vSep - vn, 0) / dt)                                // never out faster than e × approach
+            mRoll += rollingResistance * fn * h.r
+            nSum += n
+            var f = n * fn
+            // friction: Coulomb, at most what stops the point's PREDICTED slip this step (static hold, no creep)
+            let vp = vRel + extAccel * dt
+            let vt = vp - n * simd_dot(vp, n)
+            let vts = simd_length(vt)
+            if vts > 1e-9 {
+                let mt = mEff(d, vt / vts) * share
+                f -= vt * (min(mu * fn, mt * vts / dt) / vts)
+            }
+            res.force += f
+            res.torque += simd_cross(d, simd_act(qInv, f))
+        }
+        // rolling resistance: one torque against the rolling rate (relative to the Earth, about axes in the ground
+        // plane), at most what stops it this step after the other contact torques
+        let nl = simd_length(nSum)
+        if nl > 1e-9 && mRoll > 0 {
+            let nb = simd_act(qInv, nSum / nl)
+            let wRel = b.omega - simd_act(qInv, earthW)
+            let wp = wRel + res.torque / I * dt
+            let wt = wp - nb * simd_dot(wp, nb)
+            let wts = simd_length(wt)
+            if wts > 1e-12 {
+                let u = wt / wts
+                let iAx = 1 / simd_reduce_add(u * u / I)
+                res.torque -= u * min(mRoll, iAx * wts / dt)
+            }
+        }
+        return res
+    }
+
+    // MARK: sleeping on the rotating Earth
+
+    /// Velocity of the CoM relative to the ground, and angular rate relative to the Earth (rad/s).
+    static func relativeMotion(_ b: F9Body) -> (Double, Double) {
+        let v = simd_length(b.velocity - simd_cross(earthW, b.comWorld))
+        let w = simd_length(simd_act(b.orientation, b.omega) - earthW)
+        return (v, w)
+    }
+
+    /// Freeze the body's current pose in the Earth-fixed frame.
+    static func sleep(_ b: F9Body, time t: Double) {
+        b.resting = true
+        b.restPosition = F9Frames.padPosition(b.position, time: t)
+        b.restOrientation = F9Frames.padOrientation(b.orientation, time: t)
+        carry(b, time: t)
+    }
+
+    /// Place a sleeping body on its Earth-fixed pose at time t (co-rotating with the Earth).
+    static func carry(_ b: F9Body, time t: Double) {
+        b.orientation = simd_quatd(angle: F9Frames.earthRate * t, axis: DVec3(0, 0, 1)) * F9Frames.qPad0 * b.restOrientation
+        b.position = eciVector(b.restPosition, time: t) + F9Frames.rotZ(F9Frames.earthRate * t, F9Frames.up0) * F9Frames.earthRadius
+        b.velocity = simd_cross(earthW, b.comWorld)
+        b.omega = simd_act(b.orientation.inverse, earthW)
+        b.altitude = simd_length(b.comWorld) - F9Frames.earthRadius
+    }
+}

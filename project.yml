@@ -1,0 +1,38 @@
+# CI runs `brew install xcodegen && xcodegen` to produce SpaceGame.xcodeproj
+name: SpaceGame
+options:
+  deploymentTarget:
+    iOS: "26.0"
+targets:
+  SpaceGame:
+    type: application
+    platform: iOS
+    sources: [SpaceGame]
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Space Agency
+        CFBundleShortVersionString: "0.1"
+        CADisableMinimumFrameDurationOnPhone: true
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UIStatusBarHidden: true
+        UIViewControllerBasedStatusBarAppearance: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.camren.spacegame
+      PRODUCT_NAME: SpaceGame
+      MARKETING_VERSION: "0.1"
+      CURRENT_PROJECT_VERSION: "1"
+      SWIFT_VERSION: "5.0"
+      TARGETED_DEVICE_FAMILY: "1,2"
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      ENABLE_PREVIEWS: NO
+      MTL_FAST_MATH: YES

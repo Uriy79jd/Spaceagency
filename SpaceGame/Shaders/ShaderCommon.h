@@ -1,0 +1,542 @@
+#pragma once
+#include <metal_stdlib>
+using namespace metal;
+
+// Layouts must match the Swift structs in Renderer/ShaderTypes.swift.
+
+struct FrameUniforms {
+    float4x4 viewProj;
+    float4x4 invViewProj;
+    float4x4 view;
+    float4x4 proj;
+    float4x4 lightViewProj;
+    float4 cameraWorld;      // xyz camera world position
+    float4 lightDir;         // xyz toward light, w intensity
+    float4 lightColor;
+    float4 plumeLight0;      // xyz camera-relative, w intensity
+    float4 plumeLight0Color;
+    float4 plumeLight1;
+    float4 plumeLight1Color;
+    float4 sky;              // x altitude km, y vacuum, z time, w env intensity
+    float4 screen;           // w, h, 1/w, 1/h
+    float4 pad;              // xy pad heat centre (world xz), z pad temperature K, w scorch 0..1
+    float4 pad2;             // x stagnation radius, y wall-jet radius, z ground factor, w shock ring age
+    float4 misc;             // x shadow texel, y env mip count, z exposure, w quality level
+    float4 scene;            // x outdoor (1) / hangar (0), y per-frame jitter offset (golden-ratio sequence), z,w unused
+    float4 earth;            // xyz Earth centre, camera-relative (m), w radius (0 = no planet: flat-site sky)
+    float4 earthUp;          // xyz local vertical at the camera, w camera altitude above the sphere (m)
+    float4 earthMisc;        // x site fade (1 = flat site fully drawn, 0 = hidden), y star visibility, z 1 = vehicle far from the flat site (no ground clip), w unused
+    float4 sunDir;           // xyz unit vector toward the sun (world = camera-relative directions), w angular radius (rad). Set from Renderer.sunDirection; lightDir.xyz equals it
+    float4 selA;             // tapped TSR part (capped cylinder): xyz end a, camera-relative; w radius (m)
+    float4 selB;             // xyz end b, camera-relative; w blue pulse 0..1 (0 = no selection). Appended after sunDir
+};
+// Depth buffer convention: REVERSED-Z with an infinite far plane (1 = near, 0 = infinitely far / nothing drawn).
+
+struct DrawUniforms {
+    float4x4 model;
+    float4x4 normalMatrix;
+    float4 baseColor;
+    float4 params;           // metallic, roughness, kind, highlight
+    float4 emissive;         // rgb emissive, w nozzle wall temperature K
+    float4 extra;            // x ghost, y thrust fraction
+};
+
+struct PlumeUniforms {
+    float4 exitPos;          // xyz camera-relative, w exit radius
+    float4 axis;             // xyz exhaust direction, w visible length
+    float4 axisFar;          // xyz lagged far-field axis, w distance along axis to the pad
+    float4 shape;            // jet radius, shock spacing, diamond strength, boundary spread tan
+    float4 look;             // vacuumness, brightness, afterburn, core length
+    float4 anim;             // time, flash, steps, mode (0 free jet, 1 ground interaction)
+    float4 ground;           // xyz impingement point (camera-relative), w ground factor
+    float4 ground2;          // wall-jet radius, visual wall-jet speed, shock ring age, tilt sin
+    float4 ground3;          // xy horizontal axis dir (world xz), z cameraWorld.y, w fuel-rich start factor
+    float4 boundsMin;        // camera-relative AABB of the proxy volume
+    float4 boundsMax;
+    float4 bell;             // x bell length exit→throat (m), y throat radius, z under-expansion 0..1 (altitude look), w core gain
+};
+
+// Reentry plasma sheath + ionised wake around one vehicle body (Plasma.metal). Mirrors PlasmaUniforms in
+// Renderer/ShaderTypes.swift (5 × float4 = 80 B, same order).
+struct PlasmaUniforms {
+    float4 a;                // xyz camera-relative body base (engine end), w hull radius (m)
+    float4 b;                // xyz camera-relative body top (nose), w glow strength 0..1 (F9Body.plasma)
+    float4 flow;             // xyz unit direction the air streams past the body (= −air-relative velocity), w speed km/s
+    float4 boundsMin;        // camera-relative AABB of the proxy box, w march steps
+    float4 boundsMax;        // w time (s, wrapped)
+};
+
+// GPU particle state (one slot of the fixed-size ring buffer). Mirrors GPUParticle in Engine/Particles.swift.
+struct GPUParticle {
+    float4 posLife;          // xyz world position (m), w lifetime (s); life <= 0 = dead slot
+    float4 velAge;           // xyz velocity (m/s), w age (s)
+    float4 params;           // x kind, y start size (m), z end size (m), w seed
+};
+
+// Spawn record: written by the CPU into a small per-frame buffer, copied into the ring by particleSpawn.
+struct ParticleSpawn {
+    GPUParticle p;
+    uint4 slot;              // x ring slot index
+};
+
+// Flow field + collision parameters for the particle update kernel. Mirrors ParticleSimUniforms (Swift).
+struct ParticleSimUniforms {
+    float4 imp;              // xyz impingement point (world), w dt
+    float4 jet;              // x stagnation radius, y wall-jet radius, z wall-jet speed (visual), w time
+    float4 tilt;             // xy horizontal exhaust direction, z tilt sin, w ground factor
+    float4 counts;           // x capacity, y spawn count, z engine-rich 0..1, w jet active 0..1
+    float4 axis;             // xyz exhaust axis (world), w outdoor site (1) / hangar floor only (0)
+    float4 exitPos;          // xyz nozzle exit (world), w unused
+    float4 wind;             // xyz wind velocity (world, m/s) that drifting gas/steam relaxes toward
+};
+
+struct VertexIn {
+    float4 position [[attribute(0)]];
+    float4 normal   [[attribute(1)]];
+    float4 uv       [[attribute(2)]];
+};
+
+struct FSQOut {
+    float4 position [[position]];
+    float2 uv;
+};
+
+// ---------- noise ----------
+inline float hash11(float p) { p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
+inline float hash31(float3 p3) {
+    p3 = fract(p3 * 0.1031);
+    p3 += dot(p3, p3.zyx + 31.32);
+    return fract((p3.x + p3.y) * p3.z);
+}
+inline float hash21(float2 p) {
+    float3 p3 = fract(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+inline float vnoise3(float3 p) {
+    float3 i = floor(p);
+    float3 f = fract(p);
+    float3 u = f * f * (3.0 - 2.0 * f);
+    float n000 = hash31(i), n100 = hash31(i + float3(1,0,0));
+    float n010 = hash31(i + float3(0,1,0)), n110 = hash31(i + float3(1,1,0));
+    float n001 = hash31(i + float3(0,0,1)), n101 = hash31(i + float3(1,0,1));
+    float n011 = hash31(i + float3(0,1,1)), n111 = hash31(i + float3(1,1,1));
+    return mix(mix(mix(n000, n100, u.x), mix(n010, n110, u.x), u.y),
+               mix(mix(n001, n101, u.x), mix(n011, n111, u.x), u.y), u.z);
+}
+inline float vnoise2(float2 p) {
+    float2 i = floor(p);
+    float2 f = fract(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash21(i), hash21(i + float2(1,0)), u.x), mix(hash21(i + float2(0,1)), hash21(i + float2(1,1)), u.x), u.y);
+}
+inline float fbm3(float3 p, int oct) {
+    float a = 0.5, s = 0.0;
+    for (int i = 0; i < oct; i++) { s += a * vnoise3(p); p = p * 2.03 + float3(1.7, 9.2, 3.1); a *= 0.5; }
+    return s;
+}
+inline float fbm2(float2 p, int oct) {
+    float a = 0.5, s = 0.0;
+    for (int i = 0; i < oct; i++) { s += a * vnoise2(p); p = p * 2.03 + float2(1.7, 9.2); a *= 0.5; }
+    return s;
+}
+inline float ign(float2 px) { return fract(52.9829189 * fract(dot(px, float2(0.06711056, 0.00583715)))); }
+/// Ray-march start offset: interleaved gradient noise in space + a golden-ratio offset per frame, so every
+/// pixel walks a low-discrepancy sequence over time and the temporal resolve averages it out (no static
+/// dither pattern, no white-noise grain).
+inline float marchJitter(float2 px, float frameOffset) { return fract(ign(px) + frameOffset); }
+
+inline float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+
+// Approximate blackbody colour (linear sRGB, normalised) for 1000–12000 K.
+inline float3 blackbodyColor(float t) {
+    t = clamp(t, 1000.0, 12000.0) / 100.0;
+    float r, g, b;
+    if (t <= 66.0) { r = 1.0; g = clamp(0.39008157 * log(t) - 0.63184144, 0.0, 1.0); }
+    else { r = clamp(1.29293618 * pow(t - 60.0, -0.1332047592), 0.0, 1.0); g = clamp(1.12989086 * pow(t - 60.0, -0.0755148492), 0.0, 1.0); }
+    if (t >= 66.0) b = 1.0; else if (t <= 19.0) b = 0.0; else b = clamp(0.54320678 * log(t - 10.0) - 1.19625408, 0.0, 1.0);
+    float3 c = float3(r, g, b);
+    return c * c; // to linear
+}
+// Visible radiance scale of a hot surface (Stefan–Boltzmann-ish, visible band dominated): 0 below ~750 K.
+inline float glowIntensity(float tK) {
+    float x = max(tK - 720.0, 0.0) / 600.0;
+    return x * x * x * 2.5;
+}
+
+// Sky radiance seen from the given altitude (km). Sun fixed high in the sky.
+inline float3 skyRadiance(float3 d, float altKm, float vacuum, float time, float3 sunDir) {
+    float a = vacuum > 0.5 ? 200.0 : altKm;
+    float thin = clamp(a / 60.0, 0.0, 1.0);
+    float up = clamp(d.y, -1.0, 1.0);
+    // hazy, pale grey-blue Texas sky at sea level; deep blue → black with altitude
+    float3 zenith = mix(float3(0.34, 0.45, 0.62), float3(0.002, 0.003, 0.010), pow(thin, 0.6));
+    float3 horizon = mix(float3(0.70, 0.74, 0.78), float3(0.05, 0.10, 0.25), pow(thin, 0.8));
+    horizon = mix(horizon, float3(0.0), smoothstep(0.7, 1.0, thin) * 0.85);
+    float h = pow(1.0 - max(up, 0.0), 4.0);
+    float3 c = mix(zenith, horizon, h) * 2.2;
+    if (up < 0.0) {
+        float3 ground = mix(float3(0.26, 0.20, 0.15), float3(0.04, 0.07, 0.12), thin);
+        c = mix(horizon * 2.2, ground, smoothstep(0.0, 0.15, -up));
+    }
+    float sd = max(dot(d, sunDir), 0.0);
+    c += float3(1.0, 0.93, 0.85) * pow(sd, 8.0) * 0.6 * (1.0 - thin * 0.8);
+    // stars once the sky is dark
+    if (thin > 0.4 && up > -0.05) {
+        float3 sp = d * 420.0;
+        float3 cell = floor(sp);
+        float s = hash31(cell);
+        float3 off = fract(sp) - 0.5;
+        float star = step(0.9965, s) * smoothstep(0.25, 0.0, length(off)) * (0.6 + 2.0 * hash31(cell + 3.1));
+        c += float3(star) * smoothstep(0.4, 0.9, thin) * 1.5;
+    }
+    return c;
+}
+
+// ---------- basic round Earth (analytic sphere drawn by the sky pass) ----------
+// R = 6,371,000 m, centred straight below the TSR pad (pad frame = Earth-fixed local tangent frame of F9Flight, so the
+// planet does not rotate in render space). Everything is camera-relative; the ray–sphere test uses the camera's
+// altitude h and local vertical (computed in double precision on the CPU) so it stays stable from 1 m to 20,000 km.
+// The flat site meshes are opaque and win over the sphere near the pads; they fade out with altitude.
+
+/// Distance along the unit ray d to the Earth surface, or -1 when the ray misses it.
+inline float earthHit(float3 d, constant FrameUniforms& f) {
+    float R = f.earth.w;
+    if (R <= 0.0) return -1.0;
+    float h = max(f.earthUp.w, 0.0);
+    float Rh = R + h;
+    float mu = dot(d, f.earthUp.xyz);
+    float b = Rh * mu;                       // dot(camera - centre, d)
+    float cc = h * (2.0 * R + h);            // |camera - centre|^2 - R^2, exact
+    float disc = b * b - cc;
+    if (b >= 0.0 || disc <= 0.0) return -1.0;
+    return cc / (-b + sqrt(disc));           // near root, cancellation-free
+}
+
+inline float psLandMask(float3 n);   // defined below (PlanetSurface mirror)
+
+/// Continents for the far planet impostor (sky pass): the same land mask as PlanetSurface / the terrain mesh, so the
+/// ray-traced Earth seen from altitude matches the terrain patches (coast 10 km E of the pad, Gulf to the east).
+inline float earthLand(float3 n) { return psLandMask(n); }
+
+/// Sky / planet radiance seen along the unit ray d (camera-relative world directions).
+inline float3 earthSkyRadiance(float3 d, constant FrameUniforms& f) {
+    float3 sunDir = f.sunDir.xyz;                               // = f.lightDir.xyz (Renderer.sunDirection)
+    float3 up = f.earthUp.xyz;
+    float h = max(f.earthUp.w, 0.0);
+    float R = f.earth.w;
+    float altKm = h * 0.001;
+    float thin = clamp(altKm / 60.0, 0.0, 1.0);
+    float mu = dot(d, up);
+    float Rh = R + h;
+    float muH = -sqrt(max(h * (2.0 * R + h), 0.0)) / Rh;       // cosine of the geometric horizon (dips with altitude)
+    float3 sunC = float3(1.0, 0.94, 0.86) * 4.6;
+    float3 atmBlue = float3(0.30, 0.52, 1.0);
+
+    // ---- sky behind / around the planet: altitude-dependent gradient relative to the true horizon ----
+    float3 zenith = mix(float3(0.34, 0.45, 0.62), float3(0.002, 0.003, 0.010), pow(thin, 0.6));
+    float3 horizon = mix(float3(0.70, 0.74, 0.78), float3(0.05, 0.10, 0.25), pow(thin, 0.8));
+    horizon = mix(horizon, float3(0.0), smoothstep(0.7, 1.0, thin) * 0.85);
+    float above = clamp((mu - muH) / max(1.0 - muH, 1e-3), 0.0, 1.0);
+    float3 sky = mix(zenith, horizon, pow(1.0 - above, 4.0)) * 2.2;
+    sky *= exp(-max(altKm - 60.0, 0.0) / 25.0);                   // above the air: black space (the limb is added below)
+    float sd = max(dot(d, sunDir), 0.0);
+    sky += float3(1.0, 0.93, 0.85) * pow(sd, 8.0) * 0.6 * (1.0 - thin * 0.8);
+    // (the solar disk itself is added by the sky pass only: sunDiskRadiance, below)
+    // stars once the sky is black (above ~80 km)
+    if (f.earthMisc.y > 0.01) {
+        float3 sp = d * 420.0;
+        float3 cell = floor(sp);
+        float s = hash31(cell);
+        float3 off = fract(sp) - 0.5;
+        float star = step(0.9965, s) * smoothstep(0.25, 0.0, length(off)) * (0.6 + 2.0 * hash31(cell + 3.1));
+        sky += float3(star) * f.earthMisc.y * 1.5;
+    }
+
+    float t = earthHit(d, f);
+    if (t < 0.0) {
+        // ---- limb: thin glowing atmosphere shell, brightest where the ray grazes the surface, lit side only ----
+        float dmin = Rh * sqrt(max(1.0 - mu * mu, 0.0));
+        float hm = (mu < 0.0) ? dmin - R : h;                     // closest approach height above the surface
+        float3 cp = up * Rh + d * max(-Rh * mu, 0.0);              // closest point, relative to the centre
+        float lit = smoothstep(-0.25, 0.35, dot(normalize(cp), sunDir));
+        float shell = exp(-max(hm, 0.0) / 9000.0);
+        float limb = shell * lit * smoothstep(5.0, 40.0, altKm);   // only reads as a rim from high up
+        return sky * (1.0 - 0.6 * limb) + atmBlue * limb * 3.2 + float3(0.55, 0.75, 1.0) * pow(shell, 6.0) * lit * 2.0 * thin;
+    }
+
+    // ---- planet surface ----
+    float3 n = normalize(up * Rh + d * t);
+    float land = earthLand(n);
+    // polar caps around the rotation axis (pad latitude 26.0° N: axis = (0, sin φ, −cos φ) in the pad frame)
+    float3 axisN = float3(0.0, 0.4384, -0.8988);
+    float lat = abs(dot(n, axisN));
+    float ice = smoothstep(0.945, 0.965, lat + 0.02 * (fbm3(n * 9.0, 2) - 0.5));
+    float tex = fbm3(n * 40.0 + 1.7, 3);
+    float3 ocean = mix(float3(0.010, 0.035, 0.095), float3(0.020, 0.070, 0.150), tex);
+    float3 dry = mix(float3(0.19, 0.16, 0.10), float3(0.09, 0.12, 0.05), smoothstep(0.35, 0.65, tex));   // scrub ↔ green
+    float3 alb = mix(ocean, dry, land);
+    alb = mix(alb, float3(0.80, 0.83, 0.86), ice);
+    float ndl = max(dot(n, sunDir), 0.0);
+    float3 col = alb * sunC * ndl + alb * 0.06;                                  // sun + faint skylight
+    float3 rl = reflect(d, n);
+    col += sunC * pow(max(dot(rl, sunDir), 0.0), 180.0) * 0.35 * (1.0 - land) * (1.0 - ice) * ndl;   // ocean glint
+    // aerial perspective: sea-level-equivalent air column between the camera and the ground (exponential
+    // atmosphere, 8 km scale height; ≈ the path length when low, H / cos(zenith) from space), over a ~45 km visibility
+    float cosS = max(-dot(d, n), 0.035);
+    float column = 8000.0 * (1.0 - exp(-min(h, 200000.0) / 8000.0)) / cosS;
+    float haze = 1.0 - exp(-column / 70000.0);
+    float3 hazeC = mix(horizon * 2.2, atmBlue * 0.55, thin) * (0.25 + 0.75 * smoothstep(-0.15, 0.3, dot(n, sunDir)));
+    return mix(col, hazeC, clamp(haze, 0.0, 1.0));
+}
+
+// ---------- the sun (sky pass only; skyRadiance / earthSkyRadiance carry just the broad glow) ----------
+/// Atmospheric transmittance toward the sun. muS = cos(sun zenith) at the camera, h camera altitude (m), R planet radius.
+/// Exponential air (H = 8 km) with Rayleigh + Gulf-coast haze zenith optical depth; Kasten–Young air mass above the
+/// horizon, Chapman grazing column through the tangent height when the sun sits below the camera's horizontal (orbit).
+inline float3 sunTransmittance(float muS, float h, float R) {
+    const float H = 8000.0;
+    const float3 tauZ = float3(0.09, 0.13, 0.24);           // sea-level zenith optical depth (R, G, B), Rayleigh + light haze
+    float col;                                              // sea-level-equivalent column, in units of H
+    if (muS >= 0.0) {
+        float elev = asin(clamp(muS, 0.0, 1.0)) * 57.29578;
+        col = exp(-h / H) / (muS + 0.50572 * pow(elev + 6.07995, -1.6364));
+    } else {
+        float hm = (R + h) * sqrt(max(1.0 - muS * muS, 0.0)) - R;   // tangent height of the sun ray
+        float side = sqrt(M_PI_F * R / (2.0 * H));                     // one-sided grazing column / (n0 H)
+        col = side * max(2.0 * exp(-max(hm, -2.0 * H) / H) - exp(-h / H), 0.0);
+    }
+    return exp(-tauZ * min(col, 400.0));
+}
+
+/// Solar disk (0.53 deg, limb darkening u = 0.6, HDR) plus a tight aureole, reddened by transmittance. Radiance to
+/// ADD along the unit ray d; the caller hides it where the ray hits the planet / ground.
+inline float3 sunDiskRadiance(float3 d, float3 sunDir, float angR, float3 trans, float air) {
+    float ang = 2.0 * asin(min(length(d - sunDir) * 0.5, 1.0));     // precise at small angles (acos is not)
+    float r = ang / max(angR, 1e-5);
+    float3 sunC = float3(1.0, 0.97, 0.93);
+    float3 c = float3(0.0);
+    if (r < 1.0) {
+        float mu = sqrt(max(1.0 - r * r, 0.0));
+        float limb = 1.0 - 0.6 * (1.0 - mu);                          // linear limb darkening
+        float edge = 1.0 - smoothstep(0.90, 1.0, r);                  // ~1 px soft edge at phone resolutions
+        c += sunC * limb * edge * 1500.0;
+    }
+    // aureole (forward scattering): only in air, grows a little with haze along the path
+    float glow = 6.0 * exp(-ang / 0.010) + 1.2 * exp(-ang / 0.045);
+    c += sunC * glow * air;
+    return c * trans;
+}
+
+// ---------- site collision geometry (world metres) ----------
+// Built on the CPU from the same ImpingementSurface list the plume raycast and the vehicle contact use
+// (GameEngine.siteShapes), uploaded every frame — no hand-copied numbers. Used by the plume (clip +
+// deflection) and the particle kernel (collisions).
+struct SiteShapes {
+    float4 info;           // x box count, y ground has the trench cut (1), z ground plane y
+    float4 trenchC;
+    float4 trenchH;
+    float4 boxC[16];
+    float4 boxH[16];
+};
+
+inline float sdBox(float3 p, float3 c, float3 h) {
+    float3 q = abs(p - c) - h;
+    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
+}
+/// Signed distance to the nearest solid surface of the site.
+inline float siteSDF(float3 p, constant SiteShapes& s) {
+    float d = p.y - s.info.z;
+    if (s.info.y > 0.5) d = max(d, -sdBox(p, s.trenchC.xyz + float3(0.0, 1.0, 0.0), s.trenchH.xyz + float3(0.0, 1.0, 0.0)));
+    int n = int(s.info.x);
+    for (int i = 0; i < 16; i++) {
+        if (i >= n) break;
+        d = min(d, sdBox(p, s.boxC[i].xyz, s.boxH[i].xyz));
+    }
+    return d;
+}
+inline float3 siteNormal(float3 p, constant SiteShapes& s) {
+    const float e = 0.05;
+    float3 n = float3(siteSDF(p + float3(e, 0.0, 0.0), s) - siteSDF(p - float3(e, 0.0, 0.0), s),
+                      siteSDF(p + float3(0.0, e, 0.0), s) - siteSDF(p - float3(0.0, e, 0.0), s),
+                      siteSDF(p + float3(0.0, 0.0, e), s) - siteSDF(p - float3(0.0, 0.0, e), s));
+    float l = length(n);
+    return l > 1e-5 ? n / l : float3(0.0, 1.0, 0.0);
+}
+
+// ---------- tileable 3D noise textures (generated once on the GPU, see Noise.metal) ----------
+// noiseBase  64^3 rg16f: r = Perlin-Worley billows, g = Worley fbm (low-frequency shape)
+// noiseDetail 32^3 r16f: Worley fbm for edge erosion
+constexpr sampler kNoiseSampler(filter::linear, address::repeat);
+inline float2 noiseBase(texture3d<float> t, float3 p) { return t.sample(kNoiseSampler, p).rg; }
+inline float noiseDetail(texture3d<float> t, float3 p) { return t.sample(kNoiseSampler, p).r; }
+
+// ---------- whole-world surface: mirror of Physics/PlanetSurface.swift (keep in step, same constants & order) ----------
+// n = unit direction from the Earth centre in the pad frame (pad = (0,1,0)). Lattice hash is bit-identical with the
+// Swift; the float path uses only + - * fma floor min max abs + precise::divide (matches unless fast-math
+// reassociates: ulp-level). Waves use sin/cos (not bit-exact). Not called anywhere yet.
+
+inline float psHash(int ix, int iy, int iz, uint seed) {
+    uint h = uint(ix) * 0x8da6b343u + uint(iy) * 0xd8163841u + uint(iz) * 0xcb1ab31fu + seed;
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return float(h >> 8) * 5.9604645e-08;
+}
+
+inline float psLerp(float a, float b, float t) { return fma(t, b - a, a); }
+
+inline float psSmooth(float lo, float inv, float x) {
+    float t = min(max((x - lo) * inv, 0.0), 1.0);
+    return t * t * fma(-2.0, t, 3.0);
+}
+
+inline float psNoise(float3 p, uint seed) {
+    float3 fl = floor(p);
+    float3 f = p - fl;
+    int ix = int(fl.x), iy = int(fl.y), iz = int(fl.z);
+    float ux = f.x * f.x * fma(-2.0, f.x, 3.0);
+    float uy = f.y * f.y * fma(-2.0, f.y, 3.0);
+    float uz = f.z * f.z * fma(-2.0, f.z, 3.0);
+    float x00 = psLerp(psHash(ix, iy, iz, seed), psHash(ix + 1, iy, iz, seed), ux);
+    float x10 = psLerp(psHash(ix, iy + 1, iz, seed), psHash(ix + 1, iy + 1, iz, seed), ux);
+    float x01 = psLerp(psHash(ix, iy, iz + 1, seed), psHash(ix + 1, iy, iz + 1, seed), ux);
+    float x11 = psLerp(psHash(ix, iy + 1, iz + 1, seed), psHash(ix + 1, iy + 1, iz + 1, seed), ux);
+    return psLerp(psLerp(x00, x10, uy), psLerp(x01, x11, uy), uz);
+}
+
+inline float psFbm(float3 p, int octaves, uint seed) {
+    float a = 0.5, s = 0.0;
+    for (int i = 0; i < octaves; i++) {
+        s = fma(a, psNoise(p, seed + uint(i) * 0x9e3779b9u), s);
+        p = fma(p, float3(2.0), float3(1.7, 9.2, 3.1));
+        a *= 0.5;
+    }
+    return s;
+}
+
+/// Squared chord from the pad direction (units of R²); far side = 4.
+inline float psPadDist2(float3 n) { return n.y > 0.0 ? fma(n.x, n.x, n.z * n.z) : 4.0; }
+
+/// Signed continent value (> 0 land), PlanetSurface.landValue.
+inline float psLandValue(float3 n) {
+    const float landThreshold = 0.524, coastX = 0.00157;
+    float c = psFbm(fma(n, float3(2.6), float3(11.3, 4.7, 2.9)), 5, 0x1234567u);
+    float det = psFbm(fma(n, float3(11.0), float3(3.1, 3.1, 3.1)), 3, 0x2345678u);
+    float v = fma(0.18, det - 0.5, c);
+    float d2 = psPadDist2(n);
+    float q = max(fma(d2, -25.0, 1.0), 0.0);
+    float near = q * q * q;
+    float wob = psFbm(fma(n, float3(60.0), float3(7.7, 7.7, 7.7)), 4, 0x3456789u) - 0.5;
+    float wamt = psSmooth(9e-6, 2564.1025, d2);
+    float x = fma(0.03 * wob, wamt, coastX - n.x);
+    float bias = min(max(x * 14.0, -0.35), 0.35);
+    v = fma(near, bias, v);
+    float core = 1.0 - psSmooth(0.0016, 500.0, d2);
+    v = fma(core, (landThreshold + bias) - v, v);
+    return v - landThreshold;
+}
+
+/// 0..1 land mask (1 = land), PlanetSurface.landMask.
+inline float psLandMask(float3 n) { return psSmooth(-0.01, 50.0, psLandValue(n)); }
+
+/// Terrain height above the datum (m), PlanetSurface.height. R = 6,371,000 m.
+inline float psHeight(float3 n) {
+    float s = psLandValue(n);
+    float e = psFbm(fma(n, float3(24.0), float3(5.1, 1.3, 8.7)), 10, 0x456789au);
+    float h;
+    if (s >= 0.0) {
+        float a = psSmooth(0.0, 20.0, s);
+        float hills = fma(260.0, e * e, 8.0);
+        float mtn = psSmooth(0.60, 5.5555553, psFbm(fma(n, float3(7.0), float3(2.2, 6.6, 4.4)), 4, 0x56789abu));
+        float r = 1.0 - abs(fma(2.0, psFbm(fma(n, float3(48.0), float3(0.7, 3.3, 9.9)), 6, 0x6789abcu), -1.0));
+        h = a * fma(1400.0 * mtn, r * r, hills);
+    } else {
+        float b = psSmooth(0.0, 12.5, -s);
+        float shelf = 120.0 * psSmooth(0.0, 4.0, b);
+        float deep = 3800.0 * psSmooth(0.25, 1.3333334, b);
+        h = fma(150.0 * (e - 0.5), b * b, -(shelf + deep));
+    }
+    float d2 = psPadDist2(n);
+    float w = 1.0 - psSmooth(8.869e-07, 253685.25, d2);
+    if (w > 0.0) {
+        float hPad = precise::divide(6371000.0 * d2, n.y * (1.0 + n.y)) - 0.05;   // R/n.y - R - 0.05, no cancellation
+        h = fma(w, hPad - h, h);
+    }
+    return h;
+}
+
+inline bool psIsOcean(float3 n) { return psHeight(n) < -0.1; }
+
+/// Gerstner swell, PlanetSurface.waves: k = 2π(a,b)/1024 (tiles every 1024 m), westward, steepness 0.8 total.
+/// p = horizontal pad-frame (x, z) in metres, t in seconds. Returns displacement (x, y = height, z).
+inline float3 psWaveDisplacement(float2 p, float t) {
+    const float3 spec[6] = { float3(-9, 2, 0.55), float3(-12, -5, 0.40), float3(-17, 6, 0.30),
+                             float3(-25, -9, 0.20), float3(-34, 14, 0.12), float3(-47, -20, 0.08) };
+    float3 d = float3(0.0);
+    for (int i = 0; i < 6; i++) {
+        float2 k = spec[i].xy * (2.0 * M_PI_F / 1024.0);
+        float kl = length(k);
+        float amp = spec[i].z;
+        float q = 0.8 / (kl * amp * 6.0);
+        float omega = sqrt(9.81 * kl);
+        float2 dir = k / kl;
+        float th = dot(k, p) - omega * t;
+        float c = cos(th), s = sin(th);
+        d.x += q * amp * dir.x * c;
+        d.z += q * amp * dir.y * c;
+        d.y += amp * s;
+    }
+    return d;
+}
+
+inline float psWaveHeight(float2 p, float t) { return psWaveDisplacement(p, t).y; }
+
+inline float3 psWaveNormal(float2 p, float t) {
+    const float3 spec[6] = { float3(-9, 2, 0.55), float3(-12, -5, 0.40), float3(-17, 6, 0.30),
+                             float3(-25, -9, 0.20), float3(-34, 14, 0.12), float3(-47, -20, 0.08) };
+    float3 nrm = float3(0.0, 1.0, 0.0);
+    for (int i = 0; i < 6; i++) {
+        float2 k = spec[i].xy * (2.0 * M_PI_F / 1024.0);
+        float kl = length(k);
+        float amp = spec[i].z;
+        float q = 0.8 / (kl * amp * 6.0);
+        float omega = sqrt(9.81 * kl);
+        float2 dir = k / kl;
+        float th = dot(k, p) - omega * t;
+        float wa = kl * amp;
+        float c = cos(th), s = sin(th);
+        nrm.x -= dir.x * wa * c;
+        nrm.z -= dir.y * wa * c;
+        nrm.y -= q * wa * s;
+    }
+    return normalize(nrm);
+}
+
+// ---------- BRDF (shared by PBR.metal and Terrain.metal) ----------
+inline float D_GGX(float NoH, float a) {
+    float a2 = a * a;
+    float d = NoH * NoH * (a2 - 1.0) + 1.0;
+    return a2 / (M_PI_F * d * d + 1e-7);
+}
+inline float V_SmithGGXCorrelated(float NoV, float NoL, float a) {
+    float a2 = a * a;
+    float gv = NoL * sqrt(NoV * NoV * (1.0 - a2) + a2);
+    float gl = NoV * sqrt(NoL * NoL * (1.0 - a2) + a2);
+    return 0.5 / (gv + gl + 1e-6);
+}
+inline float3 F_Schlick(float3 f0, float VoH) {
+    float f = pow(1.0 - VoH, 5.0);
+    return f0 + (1.0 - f0) * f;
+}
+// Karis' analytic approximation of the split-sum environment BRDF.
+inline float3 envBRDFApprox(float3 f0, float rough, float NoV) {
+    const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
+    const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
+    float4 r = rough * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
+    float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + ab.y;
+}

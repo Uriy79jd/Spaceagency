@@ -1,0 +1,225 @@
+import Foundation
+import simd
+
+/// TSR ("The Stainless Rocket"): Ren's expendable two-stage stainless launcher that looks like a Falcon 9 but flies
+/// Raptor 3s. Built from the part library, one `VehicleAssembly` per separable segment (booster, upper stage, the
+/// two fairing halves, the banana payload). Foundation + simd only: the flight sim (F9Flight) reads the mass
+/// properties / engine / RCS layout from here; the renderer (F9Mesh) is configured from the same numbers.
+///
+/// Sizing (see tools/tsr_harness/tsr_model.py, the Python mirror):
+///  - Ø5.8 m stainless: the 8-engine ring sits on a 2.0 m radius, which keeps 0.12 m between the 1.39 m sea-level
+///    nozzle exits RaptorSim sizes (its throat reproduces 2.745 MN at sea level) and the outer exits inside the skirt.
+///  - Booster 1,400 t methalox, upper stage 300 t, both O/F 3.6, subcooled LOX 1,200 / CH4 440 kg/m³, 3 % ullage.
+///  - Stainless dry masses from the part templates (4 mm barrels, 4.5 mm domes, 5–6 mm skirts / interstage).
+/// Segment frames: origin on the axis at the segment's base, +Y up. The booster base is the heat-shield plane.
+enum F9Assembly {
+    static let radius = 2.9
+    static let liquidRadius = radius - 0.02
+    static let loxDensity = 1_200.0
+    static let ch4Density = 440.0
+    static let mixtureRatio = 3.6
+    static let boosterPropellant = 1_400_000.0
+    static let upperPropellant = 300_000.0
+    static let ullage = 1.03
+    static let ringRadius = 2.0
+    static let boosterSkirt = 4.0
+    static let upperSkirt = 1.6
+    static let interstageHeight = 6.5
+    static let forwardSkirt = 1.4
+    static let fairingCylinder = 5.0
+    static let fairingNose = 8.0
+    static let adapterHeight = 0.8
+    static let bananaLength = 0.2
+    static let payloadMass = 5_000.0
+    static let boosterEnginePivotY = -0.25
+    static let upperEngineMountY = 0.7
+    static let upperEnginePivotY = 0.4
+    static let boosterRCSForce = 2_000.0
+    static let upperRCSForce = 1_500.0
+    static let boosterN2 = 300.0
+    static let upperN2 = 300.0
+    static let rcsIsp = 70.0
+
+    static func tankHeight(_ mass: Double, _ rho: Double) -> Double { mass / rho / (Double.pi * liquidRadius * liquidRadius) * ullage }
+    static let boosterLOXHeight = tankHeight(boosterPropellant * mixtureRatio / (1 + mixtureRatio), loxDensity)
+    static let boosterCH4Height = tankHeight(boosterPropellant / (1 + mixtureRatio), ch4Density)
+    static let upperLOXHeight = tankHeight(upperPropellant * mixtureRatio / (1 + mixtureRatio), loxDensity)
+    static let upperCH4Height = tankHeight(upperPropellant / (1 + mixtureRatio), ch4Density)
+    static var boosterTankTop: Double { boosterSkirt + boosterLOXHeight + boosterCH4Height }   // ≈ 67.4 m
+    static var boosterTop: Double { boosterTankTop + interstageHeight }                         // ≈ 73.9 m
+    static var upperTankTop: Double { upperSkirt + upperLOXHeight + upperCH4Height }           // ≈ 15.2 m
+    static var upperTop: Double { upperTankTop + forwardSkirt }                                 // ≈ 16.6 m
+    static var fairingLength: Double { fairingCylinder + fairingNose }
+    static var stackHeight: Double { boosterTop + upperTop + fairingLength }                    // ≈ 103.5 m
+
+    struct Tank { var capacity: Double; var baseY: Double; var density: Double }
+    struct EngineSlot { var id: String; var pivot: DVec3; var exit: DVec3; var ring: Bool; var maxGimbalDeg: Double }
+    struct Thruster { var id: String; var position: DVec3; var exhaust: DVec3; var force: Double }
+
+    /// One separable segment: dry mass properties (diagonal inertia about its CoM, segment frame) and what it carries.
+    struct SegmentSpec {
+        var name: String
+        var assembly: VehicleAssembly
+        var mass: Double
+        var com: DVec3
+        var inertia: DVec3
+        var engines: [EngineSlot] = []
+        var rcs: [Thruster] = []
+        var lox: Tank? = nil
+        var ch4: Tank? = nil
+        var n2Capacity: Double = 0
+        var n2Y: Double = 0
+        var length: Double
+        var side: Double = 0          // fairing halves: +1 / −1
+    }
+
+    private static func hull(_ h: Double) -> HullProfile { HullProfile(points: [SIMD2(0, radius), SIMD2(h, radius)]) }
+
+    private static func finish(_ a: VehicleAssembly, name: String, length: Double) -> SegmentSpec {
+        let mp = a.massProperties()
+        return SegmentSpec(name: name, assembly: a, mass: mp.mass, com: mp.com,
+                           inertia: DVec3(mp.inertia.xx, mp.inertia.yy, mp.inertia.zz), length: length)
+    }
+
+    /// Flush RCS ports as drawn (F9Mesh.rcsPanel) and where the cold-gas puffs leave the skin: per pod a recessed
+    /// panel with four nozzle ports (+t, −t tangential at ±rcsPortTangent, +y, −y axial at ±rcsPortAxial). The sim's
+    /// thrust points are these ports too (addRCS), mirrored in tools/tsr_harness/tsr_model.py rcs_port().
+    static var boosterRCSY: Double { boosterTankTop + 4.5 }      // pod centre, booster segment frame
+    static var upperRCSY: Double { upperTankTop + 0.9 }          // pod centre, upper segment frame
+    static let rcsPortTangent = 0.30
+    static let rcsPortAxial = 0.36
+    static let rcsPanelHalfWidth = 0.42
+    static let rcsPanelHalfHeight = 0.50
+    /// Pod angle k (sim convention: radial = (cos a, 0, sin a), tangent +x = (sin a, 0, −cos a)).
+    static func rcsPodAngle(_ k: Int) -> Double { Double.pi / 4 + Double(k) * Double.pi / 2 }
+    /// Port j (0 +t, 1 −t, 2 +y, 3 −y) of pod k on a hull of radius r at height y (segment frame): position on the
+    /// skin and the exhaust direction (tangential ports scarfed along the skin, axial ports along ±Y, both with a
+    /// little outward cant so the gas clears the hull).
+    static func rcsPort(pod k: Int, port j: Int, y: Double, radius r: Double = radius) -> (position: DVec3, exhaust: DVec3) {
+        let a = rcsPodAngle(k)
+        let rad = DVec3(cos(a), 0, sin(a)), tan = DVec3(sin(a), 0, -cos(a))
+        switch j {
+        case 0, 1:
+            let s: Double = j == 0 ? 1 : -1
+            let th = s * rcsPortTangent / r
+            let radPart: DVec3 = rad * cos(th)
+            let tanPart: DVec3 = tan * sin(th)
+            let dirOut: DVec3 = radPart + tanPart                                 // radial at the port
+            let dirTan: DVec3 = simd_normalize(simd_cross(DVec3(0, 1, 0), dirOut)) * s   // along the skin, away from the panel centre
+            let pos: DVec3 = dirOut * r + DVec3(0, y, 0)
+            let ex: DVec3 = simd_normalize(dirTan + dirOut * 0.25)
+            return (pos, ex)
+        default:
+            let s: Double = j == 2 ? 1 : -1
+            let pos: DVec3 = rad * r + DVec3(0, y + s * rcsPortAxial, 0)
+            let ex: DVec3 = simd_normalize(DVec3(0, s, 0) + rad * 0.25)
+            return (pos, ex)
+        }
+    }
+
+    /// Four RCS quad pods at 45° + k·90° on the hull at height y; each pod carries t+x, t−x (tangential) and t+y, t−y
+    /// (axial) cold-gas thrusters. Returns the thrusters in the pod order (pod k → ids k·4 … k·4+3).
+    private static func addRCS(_ a: VehicleAssembly, y: Double, force: Double, prefix: String) -> [Thruster] {
+        let thr = PartLibrary.rcsThruster(force: force)
+        var out: [Thruster] = []
+        for k in 0..<4 {
+            let ang = Double.pi / 4 + Double(k) * Double.pi / 2
+            let h = a.add("rcsPod", PartLibrary.rcsPod(),
+                          PartTransform(rotation: TV1Assembly.facing(ang), translation: TV1Assembly.radial(ang) * radius + DVec3(0, y, 0)))
+            let ids = [a.attach("rcs+t", thr, childNode: "mount", to: h, node: "t+x"),
+                       a.attach("rcs-t", thr, childNode: "mount", to: h, node: "t-x"),
+                       a.attach("rcs+y", thr, childNode: "mount", to: h, node: "t+y"),
+                       a.attach("rcs-y", thr, childNode: "mount", to: h, node: "t-y")]
+            // thrust acts at the FLUSH port as drawn (rcsPort: skin position + canted exhaust); the pod / thruster
+            // parts above only carry the valve + plumbing mass
+            for j in 0..<ids.count {
+                let port = rcsPort(pod: k, port: j, y: y)
+                out.append(Thruster(id: "\(prefix).rcs.\(k * 4 + j)", position: port.position, exhaust: port.exhaust, force: force))
+            }
+        }
+        return out
+    }
+
+    static func booster() -> SegmentSpec {
+        let L = PartLibrary.self
+        let a = VehicleAssembly(name: "TSR booster", hull: hull(boosterTop))
+        a.add("aftSkirt", L.aftSkirt(bottomRadius: radius, topRadius: radius, height: boosterSkirt, wall: 0.006), PartTransform())
+        a.add("octaweb", L.thrustStructure(mass: 9_000, radius: 2.6, height: 1.2), PartTransform(translation: DVec3(0, 0.4, 0)))
+        let def = PartCatalog.shared.part("raptor3") ?? .raptor3Fallback
+        var engines: [EngineSlot] = []
+        for k in 0..<9 {
+            var x = 0.0, z = 0.0
+            if k > 0 {
+                let ang = Double(k - 1) * Double.pi / 4
+                x = ringRadius * sin(ang); z = ringRadius * cos(ang)          // same layout as F9Mesh (ring starts on +Z)
+            }
+            a.add("raptor\(k)", L.raptorEngine(def), PartTransform(translation: DVec3(x, 0, z)))
+            engines.append(EngineSlot(id: "booster.engine.\(k)", pivot: DVec3(x, boosterEnginePivotY, z), exit: DVec3(x, -def.heightM, z),
+                                      ring: k > 0, maxGimbalDeg: k == 0 ? 8 : 6))
+        }
+        a.add("loxBarrel", L.tankBarrel(radius: radius, height: boosterLOXHeight, wall: 0.004), PartTransform(translation: DVec3(0, boosterSkirt, 0)))
+        a.add("aftDome", L.dome(radius: liquidRadius, height: 1.2), PartTransform(translation: DVec3(0, boosterSkirt, 0)))
+        a.add("commonDome", L.dome(radius: liquidRadius, height: 1.2), PartTransform(translation: DVec3(0, boosterSkirt + boosterLOXHeight, 0)))
+        a.add("ch4Barrel", L.tankBarrel(radius: radius, height: boosterCH4Height, wall: 0.004),
+              PartTransform(translation: DVec3(0, boosterSkirt + boosterLOXHeight, 0)))
+        a.add("forwardDome", L.dome(radius: liquidRadius, height: 1.2), PartTransform(translation: DVec3(0, boosterTankTop, 0)))
+        a.add("interstage", L.interstage(radius: radius, height: interstageHeight, wall: 0.005), PartTransform(translation: DVec3(0, boosterTankTop, 0)))
+        a.add("avionics", L.equipment(mass: 4_000, radius: 2.5), PartTransform(translation: DVec3(0, boosterTankTop + 1.0, 0)))
+        let rcs = addRCS(a, y: boosterRCSY, force: boosterRCSForce, prefix: "booster")
+        var s = finish(a, name: "booster", length: boosterTop)
+        s.engines = engines
+        s.rcs = rcs
+        s.lox = Tank(capacity: boosterPropellant * mixtureRatio / (1 + mixtureRatio), baseY: boosterSkirt, density: loxDensity)
+        s.ch4 = Tank(capacity: boosterPropellant / (1 + mixtureRatio), baseY: boosterSkirt + boosterLOXHeight, density: ch4Density)
+        s.n2Capacity = boosterN2
+        s.n2Y = boosterTankTop + 3.0
+        return s
+    }
+
+    static func upper() -> SegmentSpec {
+        let L = PartLibrary.self
+        let a = VehicleAssembly(name: "TSR upper stage", hull: hull(upperTop))
+        a.add("aftSkirt", L.aftSkirt(bottomRadius: radius, topRadius: radius, height: upperSkirt, wall: 0.005), PartTransform())
+        a.add("thrustPuck", L.thrustStructure(mass: 2_500, radius: 1.2, height: 0.6), PartTransform(translation: DVec3(0, upperEngineMountY, 0)))
+        let def = PartDefinition.raptor3VacFallback
+        a.add("rvac", L.raptorVacEngine(def, mass: 2_100), PartTransform(translation: DVec3(0, upperEngineMountY, 0)))
+        let engines = [EngineSlot(id: "upper.engine.0", pivot: DVec3(0, upperEnginePivotY, 0), exit: DVec3(0, upperEngineMountY - def.heightM, 0),
+                                  ring: false, maxGimbalDeg: def.maxGimbalDeg)]
+        a.add("loxBarrel", L.tankBarrel(radius: radius, height: upperLOXHeight, wall: 0.004), PartTransform(translation: DVec3(0, upperSkirt, 0)))
+        a.add("aftDome", L.dome(radius: liquidRadius, height: 1.2), PartTransform(translation: DVec3(0, upperSkirt, 0)))
+        a.add("commonDome", L.dome(radius: liquidRadius, height: 1.2), PartTransform(translation: DVec3(0, upperSkirt + upperLOXHeight, 0)))
+        a.add("ch4Barrel", L.tankBarrel(radius: radius, height: upperCH4Height, wall: 0.004),
+              PartTransform(translation: DVec3(0, upperSkirt + upperLOXHeight, 0)))
+        a.add("forwardDome", L.dome(radius: liquidRadius, height: 1.2), PartTransform(translation: DVec3(0, upperTankTop, 0)))
+        a.add("forwardSkirt", L.aftSkirt(bottomRadius: radius, topRadius: radius, height: forwardSkirt, wall: 0.005),
+              PartTransform(translation: DVec3(0, upperTankTop, 0)))
+        a.add("avionics", L.equipment(mass: 2_500, radius: 2.4), PartTransform(translation: DVec3(0, upperTankTop + 0.6, 0)))
+        a.add("payloadAdapter", L.payloadAdapter(mass: 400, radius: 1.0, height: adapterHeight), PartTransform(translation: DVec3(0, upperTop, 0)))
+        let rcs = addRCS(a, y: upperRCSY, force: upperRCSForce, prefix: "upper")
+        var s = finish(a, name: "upper", length: upperTop + adapterHeight)
+        s.engines = engines
+        s.rcs = rcs
+        s.lox = Tank(capacity: upperPropellant * mixtureRatio / (1 + mixtureRatio), baseY: upperSkirt, density: loxDensity)
+        s.ch4 = Tank(capacity: upperPropellant / (1 + mixtureRatio), baseY: upperSkirt + upperLOXHeight, density: ch4Density)
+        s.n2Capacity = upperN2
+        s.n2Y = upperTankTop + 0.6
+        return s
+    }
+
+    /// Fairing half: side +1 = the +X half (F9Mesh fairingA), −1 = the −X half (fairingB, the same part turned π about +Y).
+    static func fairingHalf(side: Double) -> SegmentSpec {
+        let a = VehicleAssembly(name: "TSR fairing", hull: hull(fairingLength))
+        let rot = side > 0 ? simd_quatd(ix: 0, iy: 0, iz: 0, r: 1) : simd_quatd(angle: Double.pi, axis: DVec3(0, 1, 0))
+        a.add("fairingHalf", PartLibrary.fairingHalf(radius: radius, cylinder: fairingCylinder, nose: fairingNose, wall: 0.0025),
+              PartTransform(rotation: rot, translation: .zero))
+        var s = finish(a, name: side > 0 ? "fairing.plusX" : "fairing.minusX", length: fairingLength)
+        s.side = side
+        return s
+    }
+
+    static func payload() -> SegmentSpec {
+        let a = VehicleAssembly(name: "Banana", hull: hull(bananaLength))
+        a.add("banana", PartLibrary.bananaPayload(mass: payloadMass, length: bananaLength), PartTransform())
+        return finish(a, name: "payload", length: bananaLength)
+    }
+}
