@@ -767,6 +767,7 @@ final class F9Flight {
         }
         for t in thrusters { t.duty = 0 }
         autopilot(dt)
+        syncUpperEngines()
         boosterAttitude()
         for e in engines where e.throttleLimit < 1 {
             let lim: Double = max(e.throttleLimit, e.sim.def.minThrottle)
@@ -1106,6 +1107,32 @@ final class F9Flight {
 
     private func enterPhase(_ p: String) { phase = p; phaseT = 0 }
 
+    /// Builder crafts may have several upper-stage engines: the guidance flies the last one (`rvac`) and every other
+    /// enabled upper engine follows it (same throttle command, lights and shuts down with it). No-op for the TSR.
+    private func syncUpperEngines() {
+        let lead = rvac
+        for e in engines where e.segment === segU && e !== lead && e.enabled {
+            e.sim.throttleCmd = lead.sim.throttleCmd
+            let leadOn = lead.sim.phase.isRunning || lead.sim.phase.isStarting
+            let idle = e.sim.phase == .safed || e.sim.phase == .purge
+            if leadOn && idle && lead.enabled { e.sim.requestRelight() }
+            if !leadOn && (e.sim.phase.isRunning || e.sim.phase.isStarting) { e.sim.requestShutdown() }
+        }
+    }
+
+    /// Full-throttle thrust (current ambient) of all enabled upper-stage engines, and their thrust-weighted
+    /// vacuum exhaust velocity (guidance on a multi-engine upper stage).
+    private var upperThrust: (full: Double, ve: Double) {
+        var f = 0.0, fv = 0.0
+        for e in engines where e.segment === segU && e.enabled {
+            let t = e.fullThrustEstimate
+            f += t
+            fv += t * e.vacuumExhaustVelocity
+        }
+        if f <= 0 { return (rvac.fullThrustEstimate, rvac.vacuumExhaustVelocity) }
+        return (f, fv / f)
+    }
+
     private func autopilot(_ dt: Double) {
         let st = bodies[0]
         switch phase {
@@ -1331,8 +1358,9 @@ final class F9Flight {
         let r = simd_length(comW)
         let (rhat, thHat) = planeFrame(comW)
         let e = rvac
-        let ve = e.vacuumExhaustVelocity
-        let thr = e.fullThrustEstimate * clampd(e.sim.throttleCmd, e.sim.def.minThrottle, 1.0)
+        let ut = upperThrust
+        let ve = ut.ve
+        let thr = ut.full * clampd(e.sim.throttleCmd, e.sim.def.minThrottle, 1.0)
         let a = max(thr / b.mass, 0.5)
         return PEGState(r: r, vr: simd_dot(b.velocity, rhat), vt: simd_dot(b.velocity, thHat), vn: simd_dot(b.velocity, nHat),
                         ve: ve, a: a, rhat: rhat, thHat: thHat)
@@ -1455,7 +1483,7 @@ final class F9Flight {
         let fn = clampd(-st.vn / (st.a * max(tg, 20.0)), -0.05, 0.05)
         let ft = max(1 - fr * fr - fn * fn, 0.0).squareRoot()
         let d = st.rhat * fr + st.thHat * ft + nHat * fn
-        let f100 = e.fullThrustEstimate
+        let f100 = upperThrust.full
         s.throttleCmd = clampd(F9Tuning.aMaxUpper * Atmosphere.g0 * b.mass / max(f100, 1.0), 0.4, 1.0)
         attitudeControl(b, d, dt)
         if fairing == "attached" {
@@ -1524,7 +1552,7 @@ final class F9Flight {
             }
             return
         }
-        s.throttleCmd = clampd(F9Tuning.aMaxUpper * Atmosphere.g0 * b.mass / max(e.fullThrustEstimate, 1.0), 0.4, 1.0)
+        s.throttleCmd = clampd(F9Tuning.aMaxUpper * Atmosphere.g0 * b.mass / max(upperThrust.full, 1.0), 0.4, 1.0)
         attitudeControl(b, circDir(b), dt, ullage: !s.phase.isRunning)
         let ra: Double = ap.periapsis != nil ? min(rT, (ap.apoapsis ?? 0) + F9Frames.earthRadius) : rT
         let energy = simd_dot(b.velocity, b.velocity) / 2 - F9Frames.mu / simd_length(b.comWorld)
