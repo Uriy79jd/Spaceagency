@@ -212,6 +212,9 @@ struct SettingsView: View {
                             SegmentedPills(options: ["Metric", "Imperial"], selected: units == "imperial" ? 1 : 0) { units = $0 == 1 ? "imperial" : "metric" }
                             ToggleRow(title: "Show FPS counter", isOn: $showFPS)
                             SoftButton(title: "Reset moved panels", symbol: "rectangle.3.group") { GameSettings.resetPanels() }
+                            section("Credits")
+                            Text("Music: “Falling Organ” by vandalorum (Primal Light Music), CC BY 4.0 · “Interstellar Space” by John Bartmann, CC0 · “Steller Dreams” by Synth-thetic, CC0. Interface sounds: Kenney (kenney.nl), CC0.")
+                                .font(Theme.body(7.5 * s)).foregroundColor(Theme.inkSoft).fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(.bottom, 6)
                     }

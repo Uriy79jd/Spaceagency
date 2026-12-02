@@ -30,23 +30,38 @@ final class SynthAudio {
     init() {
         dsp.startupSample = SynthAudio.loadSample("raptor_startup")
         dsp.loopSample = SynthAudio.loadSample("raptor_mainstage_loop")
+        // recorded UI clicks (Kenney "Interface Sounds", CC0; work/audio/MANIFEST.md), index = UISound.rawValue
+        dsp.uiSamples = ["ui_tap", "ui_primary", "ui_toggle_on", "ui_toggle_off", "ui_back", "ui_detent", "ui_snap", "ui_select"]
+            .map { SynthAudio.loadSample($0, ext: "caf") }
         let d = UserDefaults.standard
         dsp.sfxVolume = Float(d.object(forKey: "sfxVolume") as? Double ?? 1.0)
         dsp.musicVolume = Float(d.object(forKey: "musicVolume") as? Double ?? 0.6)
+        music.volume = dsp.musicVolume
     }
 
     /// Settings sliders (0…1, persisted by the Settings screen).
     func setSFXVolume(_ v: Double) { dsp.sfxVolume = Float(min(max(v, 0), 1)) }
-    func setMusicVolume(_ v: Double) { dsp.musicVolume = Float(min(max(v, 0), 1)) }
+    func setMusicVolume(_ v: Double) {
+        dsp.musicVolume = Float(min(max(v, 0), 1))
+        music.volume = Float(min(max(v, 0), 1))
+    }
     /// Ambient space music: one generative pad in this one shared player, started once at launch and left running
     /// through every scene (menu, builder, flight, test stand) so it never restarts; Settings music volume scales it.
     func setMusicPlaying(_ on: Bool) {
         if on && enabled { startIfNeeded() }
-        dsp.musicTarget = on ? 1 : 0
+        // bundled tracks (Audio/Music/*.m4a) play as a shuffled crossfading playlist; the generative pad is only
+        // the fallback when no track is bundled
+        if music.hasTracks {
+            dsp.musicTarget = 0
+            music.setPlaying(on && enabled)
+        } else {
+            dsp.musicTarget = on ? 1 : 0
+        }
     }
+    private let music = MusicPlaylist()
 
-    static func loadSample(_ name: String) -> [Float] {
-        guard let url = Bundle.main.url(forResource: name, withExtension: "wav"),
+    static func loadSample(_ name: String, ext: String = "wav") -> [Float] {
+        guard let url = Bundle.main.url(forResource: name, withExtension: ext),
               let file = try? AVAudioFile(forReading: url),
               let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)) else { return [] }
         do { try file.read(into: buf) } catch { return [] }
@@ -86,9 +101,10 @@ final class SynthAudio {
     }
 
     fileprivate func resumeAfterInterruption() {
-        guard started, enabled, !engine.isRunning else { return }
+        guard started, enabled else { return }
         try? AVAudioSession.sharedInstance().setActive(true)
-        try? engine.start()
+        if !engine.isRunning { try? engine.start() }
+        music.resume()
     }
 
     func setEnabled(_ on: Bool) {
@@ -97,6 +113,7 @@ final class SynthAudio {
         if on { startIfNeeded() }
         engine.mainMixerNode.outputVolume = on ? 1 : 0
         dsp.master = on ? 1 : 0
+        if music.hasTracks { music.setPlaying(on) }
     }
 
     /// Builder attach: short metallic click + clunk (one-shot, SFX volume).
@@ -145,6 +162,8 @@ final class SynthDSP {
     var sampleRate: Float = 48_000
     var startupSample: [Float] = []
     var loopSample: [Float] = []
+    /// Recorded UI one-shots (44.1 kHz mono), index = UISound.rawValue; empty = the synthesized voice.
+    var uiSamples: [[Float]] = []
     let sampleSR: Float = 44_100
 
     // smoothed params
@@ -415,6 +434,21 @@ final class SynthDSP {
             if uiActive {
                 var ui: Float = 0
                 for v in 0..<4 where uiKind[v] >= 0 {
+                    let k = Int(uiKind[v])
+                    if k < uiSamples.count && !uiSamples[k].isEmpty {
+                        // recorded sample, resampled by the pitch (detent ticks rise with the value)
+                        let smp = uiSamples[k]
+                        let pos: Float = uiT[v] * sampleSR * uiPitch[v]
+                        let i0 = Int(pos)
+                        if i0 + 1 < smp.count {
+                            let f: Float = pos - Float(i0)
+                            ui += (smp[i0] + (smp[i0 + 1] - smp[i0]) * f) / SynthDSP.uiGain
+                            uiT[v] += dt
+                        } else {
+                            uiKind[v] = -1
+                        }
+                        continue
+                    }
                     ui += uiSample(uiKind[v], uiT[v], uiPitch[v], wn)
                     uiT[v] += dt
                     if uiT[v] > SynthDSP.uiDuration(uiKind[v]) { uiKind[v] = -1 }
