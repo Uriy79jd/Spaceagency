@@ -604,6 +604,48 @@ inline float4 psWaveNormalHeight(float2 xz, constant float4* wv, int count, floa
     return float4(normalize(nrm), hgt);
 }
 
+// ---------- nature ground: one height source for trees / grass (mirrors NatureGround in ShaderTypes.swift) ----------
+// natureGroundKernel (Trees.metal) fills a camera-centred lattice from psHeight (= PlanetSurface.height, the function
+// the terrain mesh, contact physics and the ocean use). Per node float4: x ground world y (curvature included),
+// y terrain height above the datum h, z metres toward the pad's beach (PlanetSurface.coastDir), w pad-plane weight.
+// The terrain's finest relief is ~0.5 km noise, so bilinear over 32 m nodes stays within centimetres of the mesh.
+struct NatureGround {
+    float4 grid;    // xy world xz of node (0,0), z node spacing (m), w nodes per side (0 = flat site, no planet)
+    float4 earth;   // xy Earth centre world (x, z), z world y of the datum under the pad (Earth centre y + R), w R
+};
+
+struct NatureSample {
+    float y;        // ground world y
+    float h;        // terrain height above sea level (m)
+    float xd;       // m toward the beach (pad coast)
+    float padW;     // 1 on the pad plane (inside 6 km)
+    float slope;    // |gradient| (rise / run)
+    bool inside;    // inside the lattice
+};
+
+inline NatureSample natureSample(float2 xz, const device float4* g, constant NatureGround& p) {
+    NatureSample o;
+    if (p.grid.w < 1.5) {                                  // flat test site (no planet): ground plane y = 0, dry
+        o.y = 0.0; o.h = 10.0; o.xd = -1.0e4; o.padW = 1.0; o.slope = 0.0; o.inside = true;
+        return o;
+    }
+    int N = int(p.grid.w);
+    float sp = p.grid.z;
+    float2 u = (xz - p.grid.xy) / sp;
+    o.inside = u.x >= 0.0 && u.y >= 0.0 && u.x <= float(N - 1) - 0.001 && u.y <= float(N - 1) - 0.001;
+    u = clamp(u, float2(0.0), float2(float(N - 1) - 0.001));
+    int2 i = int2(floor(u));
+    float2 f = u - float2(i);
+    float4 v00 = g[i.y * N + i.x], v10 = g[i.y * N + i.x + 1];
+    float4 v01 = g[(i.y + 1) * N + i.x], v11 = g[(i.y + 1) * N + i.x + 1];
+    float4 v = mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
+    float gx = mix(v10.x - v00.x, v11.x - v01.x, f.y) / sp;
+    float gz = mix(v01.x - v00.x, v11.x - v10.x, f.x) / sp;
+    o.y = v.x; o.h = v.y; o.xd = v.z; o.padW = v.w;
+    o.slope = sqrt(gx * gx + gz * gz);
+    return o;
+}
+
 // ---------- terrain patch edge stitching (PlanetTerrain.swift; Terrain.metal + Ocean.metal) ----------
 // A patch next to a COARSER neighbour (edges.{x,y,z,w} = 2^levelDifference for edges j=0, j=G-1, i=0, i=G-1; 1 = same
 // level) moves its in-between edge vertices (and their skirt) onto the straight line between the coarse vertices, so

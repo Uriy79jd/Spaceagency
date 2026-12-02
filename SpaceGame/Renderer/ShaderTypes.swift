@@ -120,6 +120,12 @@ struct TreeParams {
     var lod = Vec4.zero
 }
 
+/// Mirrors NatureGround in Shaders/ShaderCommon.h: the nature ground lattice (natureGroundKernel, Trees.metal).
+struct NatureGround {
+    var grid = Vec4.zero      // xy world xz of node (0,0), z node spacing (m), w nodes per side (0 = flat site, no planet)
+    var earth = Vec4.zero     // xy Earth centre world (x, z), z world y of the datum under the pad, w R
+}
+
 /// Mirrors GrassParams in Shaders/Grass.metal.
 struct GrassParams {
     var grid = Vec4.zero

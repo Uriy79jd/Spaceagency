@@ -63,7 +63,8 @@ final class OrbitCamera {
         if let pl = planet {
             let rel = e - pl.centre
             let r = simd_length(rel)
-            let minR = pl.radius + 0.25
+            // above the real terrain / sea (PlanetSurface: the one height function the mesh, contact and nature use)
+            let minR = r > 1 ? PlanetSurface.solidOrWaterRadius(rel / r) + 0.3 : pl.radius + 0.25
             if r < minR && r > 1 { e = pl.centre + rel * (minR / r) }
             // the flat site ground only exists near the pads: keep the eye above it there too
             let hx = e.x - pl.centre.x, hz = e.z - pl.centre.z

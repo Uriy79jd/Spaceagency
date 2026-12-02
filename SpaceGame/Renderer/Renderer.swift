@@ -45,6 +45,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var cloudPipeline: MTLRenderPipelineState!
     private var particleSpawnPipeline: MTLComputePipelineState!
     private var particleUpdatePipeline: MTLComputePipelineState!
+    private var natureGroundPipeline: MTLComputePipelineState?
+    private var natureGroundBuffer: MTLBuffer?
+    /// Nature ground lattice: 72 × 72 nodes, 32 m apart (2.3 km, covers the largest tree impostor grid).
+    static let natureNodes = 72
+    static let natureSpacing: Float = 32
     private var noiseBasePipeline: MTLComputePipelineState!
     private var noiseDetailPipeline: MTLComputePipelineState!
     private var materialDetailPipeline: MTLComputePipelineState!
@@ -461,6 +466,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         compositeDrawablePipeline = makeRender("fullscreenVertex", "compositeFragment", colors: [.bgra8Unorm], depth: .invalid)
         particleSpawnPipeline = makeCompute("particleSpawn")
         particleUpdatePipeline = makeCompute("particleUpdate")
+        natureGroundPipeline = makeCompute("natureGroundKernel")
+        natureGroundBuffer = device.makeBuffer(length: Renderer.natureNodes * Renderer.natureNodes * MemoryLayout<SIMD4<Float>>.stride,
+                                               options: .storageModePrivate)
         noiseBasePipeline = makeCompute("noiseBaseKernel")
         noiseDetailPipeline = makeCompute("noiseDetailKernel")
         materialDetailPipeline = makeCompute("materialDetailKernel")
@@ -833,6 +841,27 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.endEncoding()
         }
 
+        // ---------- nature ground lattice (trees / grass sit on PlanetSurface.height, the terrain's own function) ----------
+        var natureG = NatureGround()                       // grid.w = 0: flat site, ground y = 0
+        if outdoor, let ec = fs.earthCentre, fs.cameraAltitude < 2_500, fs.siteFade > 0.99,
+           let np = natureGroundPipeline, let nb = natureGroundBuffer, let cenc = cb.makeComputeCommandEncoder() {
+            let N = Renderer.natureNodes
+            let sp = Renderer.natureSpacing
+            let camXZ = SIMD2<Float>(Float(fs.cameraWorld.x), Float(fs.cameraWorld.z))
+            let snapped = (camXZ / sp).rounded(.toNearestOrAwayFromZero) * sp
+            let origin = snapped - SIMD2<Float>(repeating: Float(N / 2) * sp)
+            let R = PlanetSurface.radius
+            natureG = NatureGround(grid: Vec4(origin.x, origin.y, sp, Float(N)),
+                                   earth: Vec4(Float(ec.x), Float(ec.z), Float(ec.y + R), Float(R)))
+            cenc.setComputePipelineState(np)
+            cenc.setBuffer(nb, offset: 0, index: 0)
+            cenc.setBytes(&natureG, length: MemoryLayout<NatureGround>.stride, index: 1)
+            let tg = MTLSize(width: 8, height: 8, depth: 1)
+            let groups = MTLSize(width: (N + 7) / 8, height: (N + 7) / 8, depth: 1)
+            cenc.dispatchThreadgroups(groups, threadsPerThreadgroup: tg)
+            cenc.endEncoding()
+        }
+
         // ---------- main HDR pass ----------
         let msaa = isSimulator ? 1 : q.msaa
         let mp = MTLRenderPassDescriptor()
@@ -940,6 +969,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setCullMode(.none)
                 enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setVertexBytes(&gpar, length: MemoryLayout<GrassParams>.stride, index: 2)
+                enc.setVertexBuffer(natureGroundBuffer, offset: 0, index: 3)
+                enc.setVertexBytes(&natureG, length: MemoryLayout<NatureGround>.stride, index: 4)
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setFragmentTexture(shadowMap, index: 0)
                 enc.setFragmentTexture(envSpec, index: 1)          // image-based irradiance, as on the ground
@@ -963,6 +994,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setVertexBuffer(tm.vertexBuffer, offset: 0, index: 0)
                 enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setVertexBytes(&near, length: MemoryLayout<TreeParams>.stride, index: 2)
+                enc.setVertexBuffer(natureGroundBuffer, offset: 0, index: 3)
+                enc.setVertexBytes(&natureG, length: MemoryLayout<NatureGround>.stride, index: 4)
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setFragmentTexture(shadowMap, index: 0)
                 enc.setFragmentTexture(envSpec, index: 1)

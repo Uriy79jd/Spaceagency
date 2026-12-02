@@ -32,7 +32,9 @@ inline bool onConcrete(float2 p) {
 
 vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                             constant FrameUniforms& f [[buffer(1)]],
-                            constant GrassParams& g [[buffer(2)]]) {
+                            constant GrassParams& g [[buffer(2)]],
+                            const device float4* gl [[buffer(3)]],
+                            constant NatureGround& ng [[buffer(4)]]) {
     GrassOut o;
     int n = int(g.grid.w);
     float cell = g.grid.z;
@@ -50,6 +52,18 @@ vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     // patchiness (bare spots, taller clumps)
     float clump = vnoise2(root * 0.25);
     float height = (0.28 + 0.55 * r3) * (0.5 + 0.9 * clump) * lod;
+    // ground from the one height function (nature lattice): dry land only, sparse taller dune grass on the sand ridge,
+    // none on the open beach / in the water, thinning on steep ground and up toward the snow line
+    NatureSample gs = natureSample(root, gl, ng);
+    bool dune = gs.padW > 0.5 && gs.xd > 218.0;
+    bool grassOK = gs.inside && gs.h > -0.06 && gs.slope < 0.75 && gs.h < 3400.0
+        && (gs.padW > 0.5 ? gs.xd < 318.0 : gs.h > 1.2);
+    if (dune) {
+        float tuft = vnoise2(root * 0.31 + 5.0);                 // tussocks: clumps on the dunes, bare sand between
+        grassOK = grassOK && tuft > 0.58 && r4 > 0.35;
+        height *= 1.35;
+    }
+    if (!grassOK) height = 0.0;
     if (onConcrete(root) || height < 0.02) {
         o.position = float4(0.0, 0.0, -2.0, 1.0);          // degenerate, clipped
         o.worldPos = float3(0.0); o.normal = float3(0.0, 1.0, 0.0); o.color = float3(0.0); o.ao = 1.0; o.shadowPos = float4(0.0);
@@ -83,7 +97,7 @@ vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     float ang = bend * t * 1.1;
     float2 off = bdir * height * sin(ang) * t;
     float y = height * t * cos(ang) * (1.0 - 0.55 * blast * t);
-    float3 wp = float3(root.x + off.x + across.x * width * side, y, root.y + off.y + across.y * width * side);
+    float3 wp = float3(root.x + off.x + across.x * width * side, gs.y - 0.03 + y, root.y + off.y + across.y * width * side);
     float3 rel3 = wp - f.cameraWorld.xyz;
     o.position = f.viewProj * float4(rel3, 1.0);
     o.worldPos = rel3;
@@ -93,6 +107,7 @@ vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     float3 straw = mix(float3(0.62, 0.53, 0.30), float3(0.47, 0.45, 0.24), r2);
     float3 green = float3(0.30, 0.36, 0.14);
     float3 col = mix(straw, green, smoothstep(0.45, 0.85, clump) * 0.7);
+    if (dune) col = mix(float3(0.66, 0.60, 0.36), float3(0.42, 0.47, 0.25), r2 * 0.6);   // sea-oats / dune grass
     col *= 0.75 + 0.35 * r3;
     float scorch = f.pad.w * (1.0 - smoothstep(4.0, 16.0, length(root - f.pad.xy)));
     col = mix(col, float3(0.08, 0.07, 0.05), clamp(scorch, 0.0, 0.8));

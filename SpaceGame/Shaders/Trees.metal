@@ -15,12 +15,41 @@ struct TreeParams {
     float4 lod;    // x near-LOD fade start (m), y near-LOD end / impostor fully in (m), z far fade end (m), w mode (0 near, 1 far)
 };
 
+// ---- nature ground lattice (one height source: psHeight = PlanetSurface.height) ----
+kernel void natureGroundKernel(device float4* out [[buffer(0)]],
+                               constant NatureGround& g [[buffer(1)]],
+                               uint2 id [[thread_position_in_grid]]) {
+    int N = int(g.grid.w);
+    if (int(id.x) >= N || int(id.y) >= N) return;
+    float2 xz = g.grid.xy + float2(id) * g.grid.z;
+    float R = g.earth.w;
+    float2 d = xz - g.earth.xy;                                    // horizontal offset from the pad's vertical (m)
+    float dd = dot(d, d);
+    float sq = sqrt(R * R + dd);
+    float3 n = float3(d.x, R, d.y) / sq;
+    float h = psHeight(n);
+    // surface point along n: y = Ec.y + n.y (R + h), written cancellation-free (R (1 − n.y) = R dd / (sq (sq + R)))
+    float y = g.earth.z + n.y * h - R * dd / (sq * (sq + R));
+    float xd = fma(0.45, n.x, 0.893 * n.z) * R;                    // PlanetSurface.coastDir
+    float padW = 1.0 - psSmooth(8.869e-07, 253685.25, psPadDist2(n));
+    out[id.y * uint(N) + id.x] = float4(y, h, xd, padW);
+}
+
+/// Where a tree may stand: dry land, not the beach / dunes (sand), not steeper than ~24°, below the tree line.
+inline bool treeGroundOK(NatureSample s) {
+    if (!s.inside || s.h < -0.06 || s.slope > 0.45 || s.h > 2800.0) return false;
+    if (s.padW > 0.5) return s.xd < 212.0;                         // pad plane: stop short of the dunes
+    return s.h > 2.5;                                               // elsewhere: clear of the beach / waterline
+}
+
 struct TreeInst {
     float2 root;
     float scale;
     float yaw;
     float oak;       // 0 mesquite … 1 live oak
     float seed;
+    float groundY;   // world y of the ground at the root (lattice)
+    float sink;      // trunk sunk this far below it (slopes / lattice error)
     bool valid;
 };
 
@@ -34,7 +63,7 @@ inline bool treeExcluded(float2 p) {
     return false;
 }
 
-inline TreeInst treeInstance(uint iid, constant TreeParams& g) {
+inline TreeInst treeInstance(uint iid, constant TreeParams& g, const device float4* gl, constant NatureGround& ng) {
     TreeInst t;
     int n = int(g.grid.w);
     float cell = g.grid.z;
@@ -46,7 +75,10 @@ inline TreeInst treeInstance(uint iid, constant TreeParams& g) {
     float clump = vnoise2(cellId * cell * 0.011) * 0.7 + vnoise2(cellId * cell * 0.043 + 7.0) * 0.3;
     float p = g.misc.w * smoothstep(0.38, 0.72, clump);
     t.root = cellId * cell + (float2(r1, r2) - 0.5) * cell * 0.8;
-    t.valid = r3 < p && !treeExcluded(t.root);
+    NatureSample gs = natureSample(t.root, gl, ng);
+    t.groundY = gs.y;
+    t.sink = 0.25 + 2.2 * gs.slope;
+    t.valid = r3 < p && !treeExcluded(t.root) && treeGroundOK(gs);
     t.oak = smoothstep(0.6, 0.75, clump) * step(0.45, r4);          // oaks in the dense heart of a motte
     t.scale = mix(0.65, 1.25, r4) * mix(1.0, 1.15, t.oak);
     t.yaw = r1 * 6.2831853;
@@ -73,9 +105,11 @@ inline float3 leafColor(float oak, float v) {
 
 vertex TreeOut treeVertex(VertexIn in [[stage_in]], uint iid [[instance_id]],
                           constant FrameUniforms& f [[buffer(1)]],
-                          constant TreeParams& g [[buffer(2)]]) {
+                          constant TreeParams& g [[buffer(2)]],
+                          const device float4* gl [[buffer(3)]],
+                          constant NatureGround& ng [[buffer(4)]]) {
     TreeOut o;
-    TreeInst t = treeInstance(iid, g);
+    TreeInst t = treeInstance(iid, g, gl, ng);
     float dist = length(t.root - f.cameraWorld.xz);
     float lodK = 1.0 - smoothstep(g.lod.x, g.lod.y, dist);
     if (!t.valid || lodK < 0.01) {
@@ -107,7 +141,7 @@ vertex TreeOut treeVertex(VertexIn in [[stage_in]], uint iid [[instance_id]],
     float2 lean = wind * 0.035 * gust * sw * t.scale * 6.0 / (1.0 + t.oak);
     float flutter = canopy ? 0.06 * sin(time * 7.0 + dot(p.xz, float2(1.3, 0.7)) + t.seed * 30.0) * sw : 0.0;
     p.xz += lean + flutter;
-    float3 wp = float3(t.root.x + p.x, p.y, t.root.y + p.z);
+    float3 wp = float3(t.root.x + p.x, t.groundY - t.sink * t.scale + p.y, t.root.y + p.z);   // seated on the terrain
     float3 rel = wp - f.cameraWorld.xyz;
     o.position = f.viewProj * float4(rel, 1.0);
     o.worldPos = rel;
@@ -123,9 +157,11 @@ vertex TreeOut treeVertex(VertexIn in [[stage_in]], uint iid [[instance_id]],
 // Far impostor: cylindrical billboard (stays upright), 4 vertices per instance.
 vertex TreeOut treeImpostorVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                                   constant FrameUniforms& f [[buffer(1)]],
-                                  constant TreeParams& g [[buffer(2)]]) {
+                                  constant TreeParams& g [[buffer(2)]],
+                                  const device float4* gl [[buffer(3)]],
+                                  constant NatureGround& ng [[buffer(4)]]) {
     TreeOut o;
-    TreeInst t = treeInstance(iid, g);
+    TreeInst t = treeInstance(iid, g, gl, ng);
     float dist = length(t.root - f.cameraWorld.xz);
     float k = smoothstep(g.lod.x, g.lod.y, dist) * (1.0 - smoothstep(g.lod.z * 0.85, g.lod.z, dist));
     if (!t.valid || k < 0.01) {
@@ -137,9 +173,10 @@ vertex TreeOut treeImpostorVertex(uint vid [[vertex_id]], uint iid [[instance_id
     float2 c = float2(float(vid & 1u), float((vid >> 1u) & 1u));      // 0..1
     float w = mix(8.6, 7.4, t.oak) * t.scale * k;
     float h = mix(6.0, 5.8, t.oak) * t.scale * k;
-    float3 toCam = f.cameraWorld.xyz - float3(t.root.x, 0.0, t.root.y);
+    float3 base = float3(t.root.x, t.groundY - t.sink * 0.6, t.root.y);
+    float3 toCam = f.cameraWorld.xyz - base;
     float2 side = normalize(float2(toCam.z, -toCam.x) + float2(1e-4, 0.0));
-    float3 wp = float3(t.root.x, 0.0, t.root.y) + float3(side.x, 0.0, side.y) * (c.x - 0.5) * w + float3(0.0, c.y * h - 0.15, 0.0);
+    float3 wp = base + float3(side.x, 0.0, side.y) * (c.x - 0.5) * w + float3(0.0, c.y * (h + t.sink * 0.6) - 0.15, 0.0);
     float3 rel = wp - f.cameraWorld.xyz;
     o.position = f.viewProj * float4(rel, 1.0);
     o.worldPos = rel;
