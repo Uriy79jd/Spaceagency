@@ -36,6 +36,14 @@ struct BuilderHandle: Equatable, Identifiable {
     var y: Double
 }
 
+/// An attach point shown while dragging a part (screen points); `on` = the dragged part snaps here.
+struct BuilderNodeMarker: Equatable, Identifiable {
+    var id: String
+    var x: Double
+    var y: Double
+    var on: Bool
+}
+
 /// Builder state for the SwiftUI layer (pushed when something changes).
 struct BuilderUIState: Equatable {
     var selected: CraftPart? = nil
@@ -57,6 +65,8 @@ struct BuilderUIState: Equatable {
     var stages: [BuilderStageRow] = []
     var launchProblem: String? = nil
     var craftName = "Untitled"
+    var unsaved = false
+    var hasSaveFile = false
     var canUndo = false
     var canRedo = false
     var dragging = false
@@ -132,8 +142,19 @@ final class Builder {
     /// The part being carried in from the tray (not in the craft until it attaches).
     private var carried: Craft? = nil
 
+    /// Saved design the working craft came from (file key; nil = never saved / a preset). Save defaults to it.
+    private(set) var sourceKey: String? = nil
+    /// The craft as last saved / loaded (unsaved-changes dot in the top bar).
+    private var savedCraft: Craft? = nil
+
     init() {
-        craft = CraftStore.loadCurrent() ?? Craft.tsr()
+        if let cur = CraftStore.loadCurrent() {
+            craft = cur.craft
+            sourceKey = cur.source
+            savedCraft = cur.source.flatMap { CraftStore.load(key: $0) }
+        } else {
+            craft = Craft.tsr()
+        }
         refresh()
         lift = liftGoal
         bayHeight = bayGoal
@@ -151,13 +172,15 @@ final class Builder {
         poses = craft.layout()
         stats = craft.stats()
         let ext = craft.extent(poses)
-        liftGoal = max(MegaBayMesh.mountHeight, -ext.lo + 0.6)
+        // build stand: the root sits on the mount ring; a craft with parts hanging low is raised so its lowest part
+        // clears the floor by 4 m (room for the camera to look up at the engines from below)
+        liftGoal = max(MegaBayMesh.mountHeight, -ext.lo + 4.0)
         bayGoal = MegaBayMesh.height(forRocketTop: liftGoal + ext.hi)
     }
 
     private func commit(_ msg: String? = nil) {
         refresh()
-        CraftStore.saveCurrent(craft)
+        CraftStore.saveCurrent(craft, source: sourceKey)
         if let m = msg { say(m) }
     }
 
@@ -185,28 +208,65 @@ final class Builder {
         commit("Redone")
     }
 
+    /// Empty bay: a new rocket (the previous working craft stays one Undo away).
     func newCraft() {
         pushUndo()
-        craft = Craft()
+        craft = Craft(name: CraftStore.uniqueName("New rocket"))
         selected = nil
-        commit("New craft")
+        multi = []
+        sourceKey = nil
+        savedCraft = nil
+        commit("New rocket: tap Tank in the parts tray to start")
     }
 
-    func loadPreset(_ c: Craft) {
+    /// Load a saved design or a built-in preset (presets load as an unsaved copy: Save asks for a name).
+    @discardableResult
+    func load(key: String) -> Bool {
+        guard let c = CraftStore.load(key: key) else { say("Couldn't open that rocket"); return false }
         pushUndo()
         craft = c
         selected = nil
-        commit("Loaded \(c.name)")
+        multi = []
+        let builtIn = key.hasPrefix(CraftStore.builtInPrefix)
+        sourceKey = builtIn ? nil : key
+        savedCraft = builtIn ? nil : c
+        commit("Loaded “\(c.name)”")
+        return true
     }
 
     func rename(_ n: String) {
-        craft.name = n.isEmpty ? "Untitled" : n
+        craft.name = CraftStore.clean(n)
         commit()
     }
 
-    func save() {
-        CraftStore.save(craft)
-        say("Saved “\(craft.name)”")
+    /// Saving under `name` would replace a different saved design (the UI asks before overwriting).
+    func saveWouldOverwrite(_ name: String) -> Bool {
+        CraftStore.exists(name) && CraftStore.key(name) != sourceKey
+    }
+
+    /// Save under `name` (nil = the current name). Afterwards Save goes to this file without asking.
+    func save(as name: String? = nil) {
+        if let n = name { craft.name = CraftStore.clean(n) }
+        if CraftStore.save(craft) {
+            sourceKey = CraftStore.key(craft.name)
+            savedCraft = craft
+            CraftStore.saveCurrent(craft, source: sourceKey)
+            say("Saved “\(craft.name)”")
+        } else {
+            say("Couldn't save (storage full?)")
+        }
+    }
+
+    /// The working craft was saved before (Save writes straight to it).
+    var hasSaveFile: Bool { sourceKey != nil }
+    var unsaved: Bool { savedCraft != craft }
+
+    /// A saved design was renamed / deleted from the load list: keep the working craft's link to it right.
+    func libraryChanged(renamed old: String?, to new: String?) {
+        guard let o = old, o == sourceKey else { return }
+        sourceKey = new
+        if let n = new, let c = CraftStore.load(key: n) { craft.name = c.name; savedCraft = c } else { savedCraft = nil }
+        CraftStore.saveCurrent(craft, source: sourceKey)
     }
 
     // MARK: per-frame
@@ -237,6 +297,15 @@ final class Builder {
         let mid: Double = (p.bottomY + p.topY) / 2
         let size: Double = max(p.topY - p.bottomY, p.outerRadius * 2)
         return (w.point(DVec3(0, mid, 0)), size)
+    }
+
+    /// World bounds of the craft for the builder camera: lowest / highest point (world y), radius around the axis,
+    /// and a point on the axis (the build-mount centre at the craft origin height).
+    func worldBounds() -> (lo: Double, hi: Double, radius: Double, axis: DVec3) {
+        let o = origin
+        if craft.parts.isEmpty { return (o.y, o.y + 4, 4, o) }
+        let ext = craft.extent(poses)
+        return (o.y + ext.lo, o.y + ext.hi, max(ext.radius, 1.5), o)
     }
 
     /// World centre and size of the whole craft.
@@ -446,7 +515,10 @@ final class Builder {
 
     /// Finger moved: float the part under it and look for a snap target.
     /// `ray` from the camera through the finger; `camFwd` horizontal camera forward; `camDist` orbit distance.
-    func updateDrag(ray: Ray, camDist: Double, overTray: Bool) {
+    /// `finger` (view points) + `project` (world → view points) let snapping work in screen space too, so nodes
+    /// snap from any camera angle (from below, side-on), not only when the part floats near them in 3-D.
+    func updateDrag(ray: Ray, camDist: Double, overTray: Bool, finger: SIMD2<Double>? = nil,
+                    project: ((DVec3) -> SIMD2<Double>?)? = nil) {
         guard var dr = drag else { return }
         dr.overTray = overTray
         let src = dr.isNew ? (carried ?? craft) : craft
@@ -465,7 +537,7 @@ final class Builder {
         let mid: Double = (hp.bottomY + hp.topY) / 2
         let rollQ = simd_quatd(angle: hp.roll, axis: DVec3(0, 1, 0))
         dr.freePose = CraftPose(position: hit - o - DVec3(0, mid, 0), rotation: rollQ)
-        dr.target = overTray ? nil : findTarget(dr, ray: ray, camDist: camDist, part: hp)
+        dr.target = overTray ? nil : findTarget(dr, ray: ray, camDist: camDist, part: hp, finger: finger, project: project)
         drag = dr
         revision += 1
     }
@@ -473,11 +545,23 @@ final class Builder {
     /// Snap search: stack nodes first (bottom node onto an open top node and vice versa), then engine mount planes,
     /// then radial surface attach where the finger ray hits a part. Grid mode quantises angles (15°) and heights
     /// (0.25 m); free mode keeps the exact point and, with nothing hit, attaches to the nearest part where it floats.
-    private func findTarget(_ dr: Drag, ray: Ray, camDist: Double, part hp: CraftPart) -> (parent: Int, attach: CraftAttach)? {
+    private func findTarget(_ dr: Drag, ray: Ray, camDist: Double, part hp: CraftPart,
+                            finger: SIMD2<Double>?, project: ((DVec3) -> SIMD2<Double>?)?) -> (parent: Int, attach: CraftAttach)? {
         let excluded: Set<Int> = dr.isNew ? [] : Set(dr.ids)
         if craft.parts.isEmpty || (craft.parts.count == excluded.count) { return nil }
         let free = dr.freePose
         let snapR: Double = max(1.2, 0.07 * camDist)
+        let o = origin
+        /// Normalised snap distance (< 1 = snaps): the 3-D gap between the two nodes, their on-screen gap (40 pt) or
+        /// the finger's distance to the target node on screen (34 pt), whichever is closest.
+        func nodeScore(_ mine: DVec3, _ target: DVec3) -> Double {
+            var best: Double = simd_length(mine - target) / snapR
+            if let pr = project, let tp = pr(o + target) {
+                if let mp = pr(o + mine) { best = min(best, simd_length(mp - tp) / 40) }
+                if let f = finger { best = min(best, simd_length(f - tp) / 34) }
+            }
+            return best
+        }
         // 1. stack nodes (grid mode and free mode alike: nodes are what makes a rocket)
         if hp.kind != .rcs {
             var best: (Int, CraftAttach, Double)? = nil
@@ -485,19 +569,49 @@ final class Builder {
                 let parentPart = craft.part(node.part)
                 if parentPart?.kind == .engine { continue }
                 if node.top, let by = hp.bottomNode {
-                    let mine: DVec3 = free.point(DVec3(0, by, 0))
-                    let d = simd_length(mine - node.position)
-                    if d < snapR && (best == nil || d < best!.2) { best = (node.part, .stackTop, d) }
+                    let d = nodeScore(free.point(DVec3(0, by, 0)), node.position)
+                    if d < 1 && (best == nil || d < best!.2) { best = (node.part, .stackTop, d) }
                 } else if !node.top, let ty = hp.topNode, hp.kind != .engine {
-                    let mine: DVec3 = free.point(DVec3(0, ty, 0))
-                    let d = simd_length(mine - node.position)
-                    if d < snapR && (best == nil || d < best!.2) { best = (node.part, .stackBottom, d) }
+                    let d = nodeScore(free.point(DVec3(0, ty, 0)), node.position)
+                    if d < 1 && (best == nil || d < best!.2) { best = (node.part, .stackBottom, d) }
                 }
             }
             if let b = best { return (b.0, b.1) }
         }
         // 2. engines: a tank's / separator's thrust plane (the finger near or under its base disk)
         if hp.kind == .engine {
+            // 2a. the finger ray through the thrust plane (works from below and from low angles: you point at the
+            //     spot under the tank where the engine goes), or the finger on the plane's centre on screen
+            var bestM: (Int, Double, Double, Double)? = nil         // part, radius, theta, score
+            for p in craft.parts where !excluded.contains(p.id) {
+                guard let my = p.mountY, let pose = poses[p.id] else { continue }
+                let centre: DVec3 = pose.point(DVec3(0, my, 0))
+                let maxR: Double = max(p.radius - hp.outerRadius - 0.05, 0)
+                if abs(ray.direction.y) > 0.12 {
+                    let t: Double = (o.y + centre.y - ray.origin.y) / ray.direction.y
+                    if t > 0.3 {
+                        let w: DVec3 = ray.origin + ray.direction * t
+                        let local: DVec3 = pose.inverse.point(w - o)
+                        let rr: Double = simd_length(SIMD2<Double>(local.x, local.z))
+                        if rr < p.radius + 0.6 {
+                            var r = rr
+                            var th = atan2(local.z, local.x)
+                            if gridSnap {
+                                r = r < 0.6 ? 0 : (r / 0.1).rounded() * 0.1
+                                th = (th / (Double.pi / 12)).rounded() * (Double.pi / 12)
+                            }
+                            r = min(r, maxR)
+                            let sc: Double = rr / (p.radius + 0.6)
+                            if bestM == nil || sc < bestM!.3 { bestM = (p.id, r, r < 0.01 ? 0 : th, sc) }
+                        }
+                    }
+                }
+                if let pr = project, let f = finger, let cp = pr(o + centre) {
+                    let sc: Double = simd_length(f - cp) / 48
+                    if sc < 1 && (bestM == nil || sc < bestM!.3) { bestM = (p.id, 0, 0, sc) }
+                }
+            }
+            if let b = bestM { return (b.0, .mount(radius: b.1, theta: b.2)) }
             for p in craft.parts where !excluded.contains(p.id) {
                 guard let my = p.mountY, let pose = poses[p.id] else { continue }
                 let local: DVec3 = pose.inverse.point(free.position)
@@ -625,6 +739,36 @@ final class Builder {
 
     var isDragging: Bool { drag != nil }
 
+    /// Where the dragged part can go (world points; shown as rings while dragging so bottom nodes are visible):
+    /// open stack nodes for stack parts, thrust-plane centres for engines. `on` = the current snap target.
+    func nodeMarkers() -> [(id: String, world: DVec3, on: Bool)] {
+        guard let dr = drag, !dr.overTray else { return [] }
+        let src = dr.isNew ? (carried ?? craft) : craft
+        guard let head = dr.ids.first, let hp = src.part(head) else { return [] }
+        let excluded: Set<Int> = dr.isNew ? [] : Set(dr.ids)
+        let o = origin
+        var out: [(String, DVec3, Bool)] = []
+        if hp.kind == .engine {
+            for p in craft.parts where !excluded.contains(p.id) {
+                guard let my = p.mountY, let pose = poses[p.id] else { continue }
+                out.append(("m\(p.id)", o + pose.point(DVec3(0, my, 0)), dr.target?.parent == p.id))
+            }
+        } else if hp.kind != .rcs {
+            for n in craft.openNodes(poses, excluding: excluded) {
+                if craft.part(n.part)?.kind == .engine { continue }
+                if n.top ? hp.bottomNode == nil : (hp.topNode == nil) { continue }
+                let on: Bool = {
+                    guard let t = dr.target, t.parent == n.part else { return false }
+                    if case .stackTop = t.attach { return n.top }
+                    if case .stackBottom = t.attach { return !n.top }
+                    return false
+                }()
+                out.append(("\(n.top ? "t" : "b")\(n.part)", o + n.position, on))
+            }
+        }
+        return out
+    }
+
     func setOverTray(_ over: Bool) {
         guard var d = drag else { return }
         d.overTray = over
@@ -702,7 +846,7 @@ final class Builder {
         guard let s = selected else { return }
         craft.edit(s) { $0.payloadMass = max(100, min(m, 150_000)) }
         refresh()
-        CraftStore.saveCurrent(craft)
+        CraftStore.saveCurrent(craft, source: sourceKey)
     }
 
     func roll(by a: Double) {
@@ -833,6 +977,8 @@ final class Builder {
         u.deltaV = stats.totalDeltaV
         u.liftoffTWR = stats.liftoffTWR
         u.craftName = craft.name
+        u.unsaved = unsaved
+        u.hasSaveFile = hasSaveFile
         u.canUndo = !undoStack.isEmpty
         u.canRedo = !redoStack.isEmpty
         u.dragging = drag != nil

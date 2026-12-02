@@ -31,6 +31,10 @@ final class OrbitCamera {
     /// Eased distance target (MAP button); any pinch cancels it.
     var distanceGoal: Double? = nil
     var pitchMin: Double = -0.35
+    /// Closest zoom (the builder scales it with the craft size).
+    var minDistance: Double = 2.5
+    /// Flat-ground scenes: lowest eye height (world y). The builder lets the eye go down to the bay floor and look up.
+    var floorY: Double = 0.25
     var pitchMax: Double = 1.45
 
     /// Pitch actually used: in the map the view lifts toward "above the vehicle" (≈ +1.2 rad at full blend) so the
@@ -47,8 +51,8 @@ final class OrbitCamera {
         let lg: Double = log(max(g, 1e-3))
         let k: Double = 1 - exp(-dt * 3.5)
         let next: Double = ld + (lg - ld) * k
-        distance = clampd(exp(next), 2.5, maxDistance)
-        if abs(lg - next) < 0.01 { distance = clampd(g, 2.5, maxDistance); distanceGoal = nil }
+        distance = clampd(exp(next), minDistance, maxDistance)
+        if abs(lg - next) < 0.01 { distance = clampd(g, minDistance, maxDistance); distanceGoal = nil }
     }
 
     /// Local vertical (world) the camera treats as up.
@@ -69,7 +73,7 @@ final class OrbitCamera {
             let hx = e.x - pl.centre.x, hz = e.z - pl.centre.z
             if hx * hx + hz * hz < 30_000.0 * 30_000.0 && e.y > -2_000 { e.y = max(e.y, 0.25) }
         } else {
-            e.y = max(e.y, 0.25)
+            e.y = max(e.y, floorY)
         }
         return e + shake
     }
@@ -142,7 +146,7 @@ final class OrbitCamera {
         distanceGoal = nil
         let s = max(scale, 0.01)
         let k: Double = distance > 5_000 ? 2.0 : 1.0
-        distance = clampd(distance / pow(s, k), 2.5, maxDistance)
+        distance = clampd(distance / pow(s, k), minDistance, maxDistance)
     }
 
     /// View matrix in camera-relative space (camera at origin) — avoids float precision loss far from origin.

@@ -101,7 +101,13 @@ final class GameMTKView: MTKView, UIGestureRecognizerDelegate {
         let t = g.translation(in: self)
         if g.state == .began { lastPan = .zero }
         let k: Double = GameSettings.cameraSensitivity
-        engine?.camera.pan(dx: Double(t.x - lastPan.x) * k, dy: Double(t.y - lastPan.y) * k, viewHeight: Double(bounds.height))
+        let dx: Double = Double(t.x - lastPan.x) * k
+        let dy: Double = Double(t.y - lastPan.y) * k
+        if engine?.builderMode == true {
+            engine?.builderPan(dx: dx, dy: dy, viewHeight: Double(bounds.height))   // pivot up / down the craft
+        } else {
+            engine?.camera.pan(dx: dx, dy: dy, viewHeight: Double(bounds.height))
+        }
         lastPan = t
     }
 
@@ -114,7 +120,11 @@ final class GameMTKView: MTKView, UIGestureRecognizerDelegate {
 
     @objc private func onDoubleTap(_ g: UITapGestureRecognizer) {
         engine?.noteInteraction()
-        engine?.resetCamera()
+        if let e = engine, e.builderMode {
+            e.builderDoubleTap(at: g.location(in: self))           // part = focus on it, empty = frame craft
+        } else {
+            engine?.resetCamera()
+        }
     }
 
     @objc private func onTap(_ g: UITapGestureRecognizer) {

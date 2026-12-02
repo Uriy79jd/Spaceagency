@@ -910,42 +910,4 @@ struct Craft: Codable, Equatable {
     }
 }
 
-// MARK: storage
-
-/// Saved designs (JSON in Application Support), plus the craft currently on the builder floor.
-enum CraftStore {
-    private static var dir: URL? {
-        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
-        let d = base.appendingPathComponent("Crafts", isDirectory: true)
-        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
-        return d
-    }
-    static func fileName(_ name: String) -> String {
-        let safe = name.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" }
-        return String(safe) + ".craft.json"
-    }
-    static func save(_ c: Craft) {
-        guard let d = dir, let data = try? JSONEncoder().encode(c) else { return }
-        try? data.write(to: d.appendingPathComponent(fileName(c.name)), options: .atomic)
-    }
-    static func load(_ name: String) -> Craft? {
-        guard let d = dir, let data = try? Data(contentsOf: d.appendingPathComponent(fileName(name))) else { return nil }
-        return try? JSONDecoder().decode(Craft.self, from: data)
-    }
-    static func list() -> [String] {
-        guard let d = dir, let files = try? FileManager.default.contentsOfDirectory(atPath: d.path) else { return [] }
-        return files.filter { $0.hasSuffix(".craft.json") }.map { String($0.dropLast(".craft.json".count)) }.sorted()
-    }
-    static func delete(_ name: String) {
-        guard let d = dir else { return }
-        try? FileManager.default.removeItem(at: d.appendingPathComponent(fileName(name)))
-    }
-    /// Work in progress on the builder floor (restored when the builder opens).
-    static func saveCurrent(_ c: Craft) {
-        if let data = try? JSONEncoder().encode(c) { UserDefaults.standard.set(data, forKey: "builderCraft") }
-    }
-    static func loadCurrent() -> Craft? {
-        guard let data = UserDefaults.standard.data(forKey: "builderCraft") else { return nil }
-        return try? JSONDecoder().decode(Craft.self, from: data)
-    }
-}
+// MARK: storage → Physics/CraftLibrary.swift (saved crafts, built-in presets, the autosaved working craft)

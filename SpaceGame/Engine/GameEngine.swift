@@ -164,6 +164,8 @@ final class GameEngine {
     var builderMode = false
     var builderFocus = DVec3.zero
     var builderFocusGoal: DVec3? = nil
+    /// The two-finger pivot drag is resting against the craft's top / bottom (one detent tick per arrival).
+    var builderFocusAtEnd = false
     var lastAttachSeen = 0
     var handleStart: (Double, Double) = (0, 0)
     /// Part tray frame (view points, set by the builder UI): dropping a dragged part on it deletes the part.
@@ -291,6 +293,7 @@ final class GameEngine {
         camera.overrideFov = nil
         frameBuilderCamera()
         pushBuilderUI(force: true)
+        ui.builderStart = true                 // ask: new rocket, load a saved one, or continue the working craft
         hideMenu()
     }
 
@@ -315,7 +318,9 @@ final class GameEngine {
         builderMode = false
         builderFocusGoal = nil
         camera.distanceGoal = nil
+        resetBuilderCameraLimits()
         if !ui.builderHandles.isEmpty { ui.builderHandles = [] }
+        if !ui.builderNodes.isEmpty { ui.builderNodes = [] }
     }
 
     /// LAUNCH: open the world at `site` with `vehicle` (the TSR preset or the craft on the builder floor).
