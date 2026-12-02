@@ -107,6 +107,7 @@ struct FrameState {
     var siteFade: Float = 1
     var orbitLine: [Vec4] = []                    // camera-relative points, w = colour index + 0.999 × fraction along
     var orbitLineRanges: [Range<Int>] = []        // one line strip per vehicle (empty = one strip over all points)
+    var steeringRings: [Vec4] = []                // manual flight rings: segment endpoint pairs, camera-relative, w = colour + 0.999 × alpha
     // tapped TSR part: capped cylinder a→b (camera-relative), selA.w radius, selB.w pulse 0…1 (0 = nothing selected)
     var selA = Vec4.zero
     var selB = Vec4.zero
@@ -151,6 +152,13 @@ final class GameEngine {
     private var craftGlow: [Int: SIMD2<Float>] = [:]
     /// RCS jet level per thruster id (0…1): the PWM on/off with ~50 ms ramps (emitTSRRCS), drawn by tsrRCSJets.
     private var rcsJetLevel: [String: Double] = [:]
+    // MANUAL FLIGHT (GameEngine+Manual.swift): ring eye toggle, fine detents, ring drag, this frame's ring geometry
+    var ringsToggle = false
+    var ringFine = false
+    var ringDragging: SteeringRing? = nil
+    var ringLastDetent = Int.min
+    var ringLastLock: ManualLock = .none
+    var ringFrame: RingFrame? = nil
     // BUILDER (Mega Bay)
     let builder = Builder()
     var builderMode = false
@@ -261,10 +269,10 @@ final class GameEngine {
         // fresh launch opens on the title screen (the TSR pad renders behind it) unless a test argument picks a site
         let testArgs = ["-demoScreenshot", "-hangar", "-stand", "-tv1", "-noMenu"]
         ui.showMainMenu = !args.contains(where: { testArgs.contains($0) })
-        if ui.showMainMenu {
-            ui.menuStage = "welcome"
-            audio.setMusicPlaying(true)
-        }
+        if ui.showMainMenu { ui.menuStage = "welcome" }
+        // one shared music player for the whole game (Ren 2026-12-02): starts here, never stopped by a scene change
+        audio.setMusicPlaying(true)
+        UIFeedback.audio = audio
     }
 
     // MARK: main menu routing
@@ -328,14 +336,12 @@ final class GameEngine {
         if !tsrMode || tsrPlan != nil { enterTSR() }
         ui.showMainMenu = true
         ui.menuStage = stage
-        audio.setMusicPlaying(true)
     }
 
     /// Leave the title flow (scene already chosen).
     func hideMenu() {
         ui.showMainMenu = false
         ui.menuStage = nil
-        audio.setMusicPlaying(false)
     }
 
     /// Title backdrop camera: the whole Earth off to one side, star field around it, slow drift (TSR scene).
@@ -457,10 +463,14 @@ final class GameEngine {
         pushTSR(f)
     }
 
-    func tsrSetWarp(_ w: Double) { tsrWarp = w; ui.tsrWarp = w }
+    func tsrSetWarp(_ w: Double) {
+        let v: Double = tsr.map { min(w, tsrMaxWarp($0)) } ?? w
+        tsrWarp = v
+        if ui.tsrWarp != v { ui.tsrWarp = v }
+    }
 
     /// World (renderer) position of a pad-frame point.
-    private func tsrWorld(_ p: DVec3) -> DVec3 { F9PadSite.center + p }
+    func tsrWorld(_ p: DVec3) -> DVec3 { F9PadSite.center + p }
 
     /// The engine whose plume / sound the single-plume renderer shows: the centre booster engine (or the first one
     /// still burning) while the booster flies, the RVac after staging.
@@ -829,7 +839,7 @@ final class GameEngine {
     }
 
     /// Screen point (view points, top-left origin) of a camera-relative position; nil behind the camera.
-    private func tsrProject(_ rel: DVec3, view: float4x4) -> CGPoint? {
+    func tsrProject(_ rel: DVec3, view: float4x4) -> CGPoint? {
         let aspect = Float(viewSize.width / max(viewSize.height, 1))
         let vp: float4x4 = camera.projection(aspect: aspect) * view
         let clip: Vec4 = vp * Vec4(rel.float, 1)
@@ -942,7 +952,7 @@ final class GameEngine {
         ui.tsrSelected = ui.tsrSelected == id ? nil : id
     }
 
-    private func pushTSR(_ f: F9Flight) {
+    func pushTSR(_ f: F9Flight) {
         var u = TSRUIState()
         let t = f.snapshot()
         u.phase = TSRUIState.phaseName(f.phase)
@@ -991,6 +1001,21 @@ final class GameEngine {
         u.boosterPropFrac = bCap > 0 ? (f.segB.lox + f.segB.ch4) / bCap : 0
         u.upperPropFrac = uCap > 0 ? (f.segU.lox + f.segU.ch4) / uCap : 0
         u.staged = f.bodyU != nil
+        // manual flight
+        u.autopilot = f.autopilotOn
+        u.manual = f.manual != nil
+        u.manualPending = f.manualPending
+        u.throttleCmd = f.manual?.throttle ?? f.stageThrottleCommand
+        u.throttleActual = f.engines.filter { f.controlledBody.contains($0.segment) && $0.running }.map { $0.sim.throttleActualValue }.max() ?? 0
+        u.rcsOn = f.manual?.rcs ?? f.thrusters.contains { $0.enabled }
+        u.lock = f.manual.map { $0.lock == .prograde ? "PROGRADE" : ($0.lock == .retrograde ? "RETROGRADE" : "") } ?? ""
+        u.targetRollDeg = f.manual?.targetRollDeg ?? 0
+        u.nextStage = tsrNextStage(f)
+        u.maxWarp = tsrMaxWarp(f)
+        u.ringsShown = ringsShown
+        u.ringsToggle = ringsToggle
+        u.fine = ringFine
+        u.flying = f.tPlus != nil
         if let plan = tsrPlan {
             u.vehicleName = plan.craft.name
             let st = plan.craft.stats()
@@ -1217,7 +1242,10 @@ final class GameEngine {
     func tap(at p: CGPoint) {
         if builderMode { builderTap(at: p); return }
         if tsrMode, let f = tsr {
-            ui.tsrSelected = tsrPick(camera.ray(at: p, viewSize: viewSize), f)
+            if ringTap(at: p) { return }
+            let picked = tsrPick(camera.ray(at: p, viewSize: viewSize), f)
+            if picked != nil { UIFeedback.play(.select) } else if ui.tsrSelected != nil { UIFeedback.play(.back) }
+            ui.tsrSelected = picked
             return
         }
         // buildings on the McGregor site (outdoor stand scene): tap = focus the camera on it + its actions
@@ -1310,6 +1338,8 @@ final class GameEngine {
                 rep.sim.exitHeight = max(exitW.y, 0.5)
             }
             sim = rep.sim
+            let maxWarp = tsrMaxWarp(f)
+            if tsrWarp > maxWarp { tsrSetWarp(maxWarp) }      // manual: no warp while burning / in the air
             f.advance(dt * tsrWarp)
             for sp in f.takeSplashes() { emitSplash(sp) }
             emitTSRRCS(dt: dt, f)
@@ -1806,6 +1836,7 @@ final class GameEngine {
             f.orbitLine = lines.points
             f.orbitLineRanges = lines.ranges
             tsrUpdateMarkers(fl, cam: cam, view: f.view)
+            f.steeringRings = tsrSteeringRings(fl, cam: cam, view: f.view)
             let ab = tsrFocusBody(fl)
             f.altitude = ab.altitude
             f.vacuum = ab.altitude > 120_000

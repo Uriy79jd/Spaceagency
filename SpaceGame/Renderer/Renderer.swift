@@ -61,6 +61,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var depthLine: MTLDepthStencilState!         // orbit line: tested, not written
     private var orbitLinePipelines: [Int: MTLRenderPipelineState] = [:]
     private var orbitLineBuffers: [MTLBuffer] = []
+    private var ringPipelines: [Int: MTLRenderPipelineState] = [:]
+    private var ringBuffers: [MTLBuffer] = []
+    private var ringUniforms = RingUniforms.fromTokens()
     private var depthNone: MTLDepthStencilState!
     private let vertexDescriptor: MTLVertexDescriptor
 
@@ -312,6 +315,20 @@ final class Renderer: NSObject, MTKViewDelegate {
             c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
         }
         orbitLinePipelines[samples] = p
+        return p
+    }
+
+    /// Steering rings (SteeringRings.metal): additive glowing lines, no depth test, drawn last in the main pass.
+    private func ringPipeline(samples: Int) -> MTLRenderPipelineState? {
+        if let p = ringPipelines[samples] { return p }
+        let p = makeRender("steeringRingVertex", "steeringRingFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+            let c = d.colorAttachments[0]!
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        }
+        ringPipelines[samples] = p
         return p
     }
 
@@ -992,6 +1009,29 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setFragmentBytes(&op, length: MemoryLayout<OceanParams>.stride, index: 3)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3, instanceCount: 4)
+            }
+            // manual-flight steering rings: over everything (no depth test), additive glow
+            if !fs.steeringRings.isEmpty, let rp = ringPipeline(samples: msaa) {
+                let maxPts = 2048
+                let n = min(fs.steeringRings.count, maxPts) & ~1
+                let len = MemoryLayout<Vec4>.stride * maxPts
+                if ringBuffers.isEmpty {
+                    for _ in 0..<3 { if let b = device.makeBuffer(length: len, options: .storageModeShared) { ringBuffers.append(b) } }
+                }
+                if !ringBuffers.isEmpty && n >= 2 {
+                    let rb = ringBuffers[frameIndex % ringBuffers.count]
+                    fs.steeringRings.withUnsafeBytes { raw in
+                        if let base = raw.baseAddress { rb.contents().copyMemory(from: base, byteCount: n * MemoryLayout<Vec4>.stride) }
+                    }
+                    enc.setRenderPipelineState(rp)
+                    enc.setDepthStencilState(depthNone)
+                    enc.setCullMode(.none)
+                    enc.setVertexBuffer(rb, offset: 0, index: 0)
+                    enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                    enc.setVertexBytes(&ringUniforms, length: MemoryLayout<RingUniforms>.stride, index: 2)
+                    enc.setFragmentBytes(&ringUniforms, length: MemoryLayout<RingUniforms>.stride, index: 2)
+                    enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: n / 2)
+                }
             }
             enc.endEncoding()
         }

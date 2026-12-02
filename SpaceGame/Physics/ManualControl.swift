@@ -23,7 +23,11 @@ struct ManualInput: Equatable {
     var translate = DVec3.zero
     /// RCS valves on (the RCS toggle). Off: gimbal + reaction torque only.
     var rcs = true
+    /// Snapped to prograde / retrograde on the rings: the target follows that vector until the player drags away.
+    var lock: ManualLock = .none
 }
+
+enum ManualLock: Equatable { case none, prograde, retrograde }
 
 /// A nose direction in the local horizon frame.
 struct AttitudeAngles: Equatable {

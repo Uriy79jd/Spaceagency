@@ -58,6 +58,13 @@ struct PlumeUniforms {
                              // (reserved). All 0 = methalox (the approved look, unchanged). 13 × float4 = 208 B.
 };
 
+// Manual-flight steering rings (SteeringRings.metal). Mirrors RingUniforms in Renderer/ShaderTypes.swift
+// (6 × float4 = 96 B, same order). Colours = Engine/StyleTokens.swift ringColors.
+struct RingUniforms {
+    float4 colors[5];        // rgb per colour index: 0 pitch (blue), 1 heading (orange), 2 nose, 3 prograde, 4 retrograde
+    float4 params;           // x line width (fraction of the screen height), y HDR brightness, zw unused
+};
+
 // Reentry plasma sheath + ionised wake around one vehicle body (Plasma.metal). Mirrors PlasmaUniforms in
 // Renderer/ShaderTypes.swift (5 × float4 = 80 B, same order).
 struct PlasmaUniforms {

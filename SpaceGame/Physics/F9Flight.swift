@@ -2197,6 +2197,7 @@ extension F9Flight {
         guard var m = manual else { return }
         // the stick / roll buttons move the target
         if simd_length(m.stick) > 0.001 {
+            if abs(m.stick.x) + abs(m.stick.y) > 0.001 { m.lock = .none }
             let k: Double = ManualTuning.stickRateDeg * dt
             m.targetPitchDeg = clampd(m.targetPitchDeg + m.stick.x * k, -90, 90)
             var h: Double = m.targetHeadingDeg + m.stick.y * k
@@ -2207,6 +2208,12 @@ extension F9Flight {
             if r > 180 { r -= 360 }
             if r < -180 { r += 360 }
             m.targetRollDeg = r
+            manual = m
+        }
+        if m.lock != .none, let pg = prograde {
+            let a: AttitudeAngles = m.lock == .prograde ? pg.angles : F9Flight.retrograde(pg.angles)
+            m.targetPitchDeg = a.pitchDeg
+            m.targetHeadingDeg = a.headingDeg
             manual = m
         }
         if let ts = manualSepAt, time >= ts, bodyU == nil {

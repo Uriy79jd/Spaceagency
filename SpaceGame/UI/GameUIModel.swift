@@ -145,6 +145,21 @@ struct TSRUIState: Equatable {
     var idle = true
     var engineOn: [Bool] = []
     var engineEnabled: [Bool] = []
+    // manual flight (Juno-style controls)
+    var autopilot = true
+    var manual = false
+    var manualPending = false
+    var throttleCmd: Double = 0
+    var throttleActual: Double = 0
+    var rcsOn = true
+    var lock = ""                      // "PROGRADE" / "RETROGRADE" hold, "" = target
+    var targetRollDeg: Double = 0
+    var nextStage: String? = nil       // STAGE button label, nil = nothing left
+    var maxWarp: Double = 20
+    var ringsShown = false
+    var ringsToggle = false
+    var fine = false
+    var flying = false
 
     static func phaseName(_ p: String) -> String {
         switch p {
@@ -161,6 +176,7 @@ struct TSRUIState: Equatable {
         case "circCoast": return "COAST TO APOAPSIS"
         case "circBurn": return "CIRCULARIZATION"
         case "done": return "PAYLOAD DEPLOYED"
+        case "manual": return "MANUAL"
         default: return p.uppercased()
         }
     }
@@ -205,6 +221,8 @@ final class GameUIModel: ObservableObject {
     @Published var tsrMarkerPicked: String? = nil       // marker tapped (shows TAKE CONTROL)               // title screen (fresh launch; MENU button returns to it)
     @Published var tsrSelectedAnchor: CGPoint? = nil  // screen point (view points) of the tapped part, for its bubble
     @Published var tsrWarp: Double = 1
+    @Published var tsrRingMarkers: [RingMarker] = []      // steering-ring knobs / nose / prograde (view points)
+    @Published var tsrTranslate = false                   // manual: RCS translation pad shown
     @Published var cameraMode = 0                 // 0 = MAIN, then the vehicle's mounts
     // BUILDER (Mega Bay)
     @Published var builder = BuilderUIState()

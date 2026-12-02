@@ -54,6 +54,26 @@ struct PlumeUniforms {
     var prop = Vec4.zero      // propellant look (EngineLook.propellant): x kerolox, y hydrolox, z soot, w ε/100 (reserved). 0 = methalox
 }
 
+/// Steering rings (SteeringRings.metal). Must match `RingUniforms` in ShaderCommon.h (6 × float4, 96 B):
+/// float4 colors[5] then float4 params.
+struct RingUniforms {
+    var c0 = Vec4.zero
+    var c1 = Vec4.zero
+    var c2 = Vec4.zero
+    var c3 = Vec4.zero
+    var c4 = Vec4.zero
+    var params = Vec4.zero      // x width (fraction of screen height), y brightness
+
+    /// From the shared style tokens (the same blue / orange / green as the SwiftUI theme).
+    static func fromTokens() -> RingUniforms {
+        var u = RingUniforms()
+        let c = StyleTokens.ringColors.map { Vec4(Float($0.x), Float($0.y), Float($0.z), 1) }
+        u.c0 = c[0]; u.c1 = c[1]; u.c2 = c[2]; u.c3 = c[3]; u.c4 = c[4]
+        u.params = Vec4(Float(StyleTokens.ringWidth), Float(StyleTokens.ringBrightness), 0, 0)
+        return u
+    }
+}
+
 /// Reentry plasma around one body (Plasma.metal). Must match `PlasmaUniforms` in ShaderCommon.h (5 × float4, 80 B).
 struct PlasmaUniforms {
     var a = Vec4.zero         // xyz camera-relative base (engine end), w hull radius

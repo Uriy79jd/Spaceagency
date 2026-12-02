@@ -9,6 +9,7 @@ final class GameMTKView: MTKView, UIGestureRecognizerDelegate {
     private var lastOrbit = CGPoint.zero
     private var lastPinch: CGFloat = 1
     private var movingPart = false          // BUILDER: this one-finger pan grabbed a part (moves it instead of orbiting)
+    private var steering = false            // FLIGHT: this one-finger pan grabbed a steering ring / knob (steers instead of orbiting)
 
     private var observers: [NSObjectProtocol] = []
 
@@ -59,11 +60,25 @@ final class GameMTKView: MTKView, UIGestureRecognizerDelegate {
         if g.state == .began {
             lastOrbit = .zero
             movingPart = false
+            steering = false
+            // where the finger first touched (the pan begins after a little slop)
+            let start = CGPoint(x: loc.x - t.x, y: loc.y - t.y)
             if engine.builderMode {
-                // where the finger first touched (the pan begins after a little slop)
-                let start = CGPoint(x: loc.x - t.x, y: loc.y - t.y)
                 movingPart = engine.builderPanBegan(at: start)
+            } else if engine.ringsShown {
+                steering = engine.ringPanBegan(at: start)
             }
+        }
+        if steering {
+            switch g.state {
+            case .ended, .cancelled, .failed:
+                engine.ringPanMoved(to: loc)
+                engine.ringPanEnded()
+                steering = false
+            default:
+                engine.ringPanMoved(to: loc)
+            }
+            return
         }
         if movingPart {
             let overTray = engine.builderTrayFrame.contains(loc)
@@ -104,7 +119,7 @@ final class GameMTKView: MTKView, UIGestureRecognizerDelegate {
 
     @objc private func onTap(_ g: UITapGestureRecognizer) {
         engine?.noteInteraction()
-        Haptics.tap()
+        // feedback comes from the engine (UIFeedback .select / .back) only when a part is picked or dropped
         engine?.tap(at: g.location(in: self))
     }
 }
