@@ -4,25 +4,6 @@ import SwiftUI
 // launch site. Sites and vehicles are data, so a site / vehicle picker only needs more entries in these lists: with a
 // single choice LAUNCH goes straight in, with several it shows the picker step below.
 
-/// A place the player can launch from.
-struct LaunchSite: Identifiable, Equatable {
-    let id: String
-    let name: String
-    let detail: String
-    static let tsrPad = LaunchSite(id: "tsr", name: "Texas · TSR launch pad", detail: "Gulf coast, orbital pad")
-    static let all: [LaunchSite] = [.tsrPad]
-}
-
-/// A vehicle the player can launch (preset now; player-built designs from the builder later).
-struct VehicleChoice: Identifiable, Equatable {
-    let id: String
-    let name: String
-    let detail: String
-    let siteIDs: [String]                 // sites this vehicle can fly from
-    static let tsr = VehicleChoice(id: "tsr", name: "TSR · The Stainless Rocket", detail: "Two stages, 9 + 1 Raptor 3", siteIDs: ["tsr"])
-    static let all: [VehicleChoice] = [.tsr]
-}
-
 struct MainMenuView: View {
     @ObservedObject var ui: GameUIModel
     let engine: GameEngine
