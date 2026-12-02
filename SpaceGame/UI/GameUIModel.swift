@@ -212,6 +212,8 @@ final class GameUIModel: ObservableObject {
     /// Title flow: "welcome" (space backdrop + PLAY), "choice" (BUILDER / LAUNCH), "launch" (site + vehicle),
     /// "settings"; nil = in game.
     @Published var menuStage: String? = nil
+    /// Building tapped on the site ("megabay", "stand", "tsrpad"): camera glides to it, a card offers its action.
+    @Published var buildingFocus: String? = nil
     @Published var cameraNames: [String] = ["MAIN", "ENGINE"]
 
     /// Slider → altitude (m). Quadratic so low altitudes get resolution; last 3 % = vacuum.

@@ -148,6 +148,43 @@ final class GameEngine {
     var handleStart: (Double, Double) = (0, 0)
     /// Part tray frame (view points, set by the builder UI): dropping a dragged part on it deletes the part.
     var builderTrayFrame: CGRect = .zero
+    // tapped building (site view)
+    var buildingFocusGoal: DVec3? = nil
+    var buildingFocusPoint = DVec3.zero
+
+    /// Buildings you can tap on the site: id, world AABB, focus point, orbit distance.
+    private static let buildings: [(String, DVec3, DVec3, DVec3, Double)] = [
+        ("megabay", MegaBayMesh.center + DVec3(-23, 0, -25), MegaBayMesh.center + DVec3(23, 60, 25), MegaBayMesh.center + DVec3(0, 25, 0), 150),
+        ("stand", DVec3(-12, 0, -9), DVec3(12, 48, 9), DVec3(0, 25, 0), 70),
+        ("tsrpad", F9PadSite.center + DVec3(-25, 0, -25), F9PadSite.center + DVec3(25, 30, 25), F9PadSite.center + DVec3(0, 15, 0), 140),
+    ]
+
+    private func pickBuilding(_ ray: Ray) -> String? {
+        var best: (String, Double)? = nil
+        for (id, lo, hi, _, _) in GameEngine.buildings {
+            if let t = intersectAABB(ray: ray, minB: lo, maxB: hi), best == nil || t < best!.1 { best = (id, t) }
+        }
+        // the engine on the stand keeps its own tap (select it)
+        if best?.0 == "stand", engineEntity != nil { return nil }
+        return best?.0
+    }
+
+    func focusBuilding(_ id: String) {
+        guard let b = GameEngine.buildings.first(where: { $0.0 == id }) else { return }
+        if buildingFocusGoal == nil { buildingFocusPoint = camera.target }
+        buildingFocusGoal = b.3
+        camera.screenOffset = .zero
+        camera.maxDistance = max(camera.maxDistance, 600)
+        camera.distanceGoal = b.4
+        ui.buildingFocus = id
+    }
+
+    func clearBuildingFocus() {
+        buildingFocusGoal = nil
+        camera.distanceGoal = nil
+        ui.buildingFocus = nil
+        frameCamera()
+    }
     private var camAnimDt: Double = 1.0 / 60.0
     let tsrModel = F9Mesh.build(TSRRender.config)
     var mountPoint: DVec3 { DVec3(0, Double(outdoor ? TestSiteMesh.mountHeight : HangarMesh.mountHeight), 0) }
@@ -237,7 +274,22 @@ final class GameEngine {
         hideMenu()
     }
 
+    /// Context action of a focused building.
+    func buildingAction(_ id: String) {
+        buildingFocusGoal = nil
+        ui.buildingFocus = nil
+        switch id {
+        case "megabay": openBuilder()
+        case "tsrpad": openLaunch(site: .tsrPad, vehicle: .tsr)
+        default:
+            if engineEntity == nil { quickPlace() }
+            frameCamera()
+        }
+    }
+
     private func leaveBuilder() {
+        buildingFocusGoal = nil
+        if ui.buildingFocus != nil { ui.buildingFocus = nil }
         guard builderMode else { return }
         builder.cancelDrag()
         builderMode = false
@@ -325,6 +377,8 @@ final class GameEngine {
     func enterTSR(plan: CraftFlightPlan? = nil) {
         leaveBuilder()
         tsrPlan = plan
+        buildingFocusGoal = nil
+        if ui.buildingFocus != nil { ui.buildingFocus = nil }
         if tv1Mode { leavePad() }
         outdoor = true
         tsrMode = true
@@ -1130,6 +1184,12 @@ final class GameEngine {
             ui.tsrSelected = tsrPick(camera.ray(at: p, viewSize: viewSize), f)
             return
         }
+        // buildings on the McGregor site (outdoor stand scene): tap = focus the camera on it + its actions
+        if outdoor && !tv1Mode, let b = pickBuilding(camera.ray(at: p, viewSize: viewSize)) {
+            focusBuilding(b)
+            return
+        }
+        if ui.buildingFocus != nil { clearBuildingFocus() }
         guard let e = engineEntity else { ui.engineSelected = false; return }
         let ray = camera.ray(at: p, viewSize: viewSize)
         let r = e.def.pickRadius
@@ -1789,6 +1849,16 @@ final class GameEngine {
                 let want = 48 + min(speed * 0.08, 40)
                 if fl.missionTime >= 0 && camera.distance < want { camera.distance += (want - camera.distance) * 0.02 }
             }
+            return
+        }
+        // a tapped building: glide the orbit pivot to it (BuildingFocus card offers its actions)
+        if let goal = buildingFocusGoal {
+            camera.override = nil
+            camera.overrideFov = nil
+            let k: Double = 1 - exp(-camAnimDt * 3)
+            buildingFocusPoint += (goal - buildingFocusPoint) * k
+            camera.animate(dt: camAnimDt)
+            camera.follow(buildingFocusPoint)
             return
         }
         // stand / hangar: swipes orbit around the placed engine; without one, the free site camera

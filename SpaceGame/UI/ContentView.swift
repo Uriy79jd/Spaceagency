@@ -105,6 +105,13 @@ struct ContentView: View {
                     .padding(.top, 50)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
+                if let b = ui.buildingFocus {
+                    BuildingCard(id: b, engine: controller.engine)
+                        .padding(.bottom, 8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
                 // left side: altitude slider + gimbal joystick (stand) / TV-1 telemetry + manual stick (pad)
                 HStack(alignment: .bottom, spacing: 10) {
                     if ui.site == "pad" {
@@ -181,4 +188,36 @@ enum UIMetrics {
     static let panelWidth: CGFloat = 180
     static let gauge: CGFloat = 48
     static let minTap: CGFloat = 36
+}
+
+/// Context card for a tapped building on the site (camera glides to it).
+struct BuildingCard: View {
+    let id: String
+    let engine: GameEngine
+    @Environment(\.uiScale) private var s
+    private var info: (String, String, String, String) {
+        switch id {
+        case "megabay": return ("Mega Bay", "Build and stack rockets", "ENTER BUILDER", "wrench.and.screwdriver.fill")
+        case "tsrpad": return ("TSR launch pad", "Orbital launch site", "LAUNCH", "flame.fill")
+        default: return ("Vertical test stand", "Static-fire a Raptor", "TEST ENGINE", "bolt.fill")
+        }
+    }
+    var body: some View {
+        Card(padding: 10) {
+            HStack(spacing: 10 * s) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(info.0.uppercased()).font(Theme.display(13 * s)).foregroundColor(Theme.ink)
+                    Text(info.1).font(Theme.body(9 * s)).foregroundColor(Theme.inkSoft)
+                }
+                GlowButton(title: info.2, symbol: info.3, height: 38) { engine.buildingAction(id) }
+                Button {
+                    Haptics.tap()
+                    engine.clearBuildingFocus()
+                } label: {
+                    Image(systemName: "xmark").font(.system(size: 12 * s, weight: .bold)).foregroundColor(Theme.inkSoft)
+                        .frame(width: 40, height: 40).contentShape(Rectangle())
+                }
+            }
+        }
+    }
 }
