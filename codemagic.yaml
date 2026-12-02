@@ -1,0 +1,40 @@
+# Codemagic mirror of .github/workflows/build-ipa.yml (build job), used when
+# GitHub's macOS runners are unavailable. BUILD sets CFBundleVersion (the
+# GitHub job uses github.run_number); pass it per build via the API.
+workflows:
+  space-agency-ipa:
+    name: Space Agency unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: 27.2
+      vars:
+        BUILD: "190"
+    scripts:
+      - name: Build
+        script: |
+          set -o pipefail
+          xcodebuild -version | tee build.log
+          # Xcode 26+ ships the Metal compiler as a separate component
+          xcodebuild -downloadComponent MetalToolchain 2>&1 | tail -3 | tee -a build.log || true
+          brew install xcodegen >/dev/null
+          xcodegen 2>&1 | tee -a build.log
+          xcodebuild build \
+            -project SpaceGame.xcodeproj -scheme SpaceGame \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            2>&1 | tee -a build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)"
+      - name: Package IPA
+        script: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/SpaceGame.app Payload/
+          APP=Payload/SpaceGame.app
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD" "$APP/Info.plist" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $BUILD" "$APP/Info.plist"
+          codesign --force --sign - "$APP"
+          zip -qry SpaceAgency.ipa Payload
+          shasum -a 256 SpaceAgency.ipa
+    artifacts:
+      - SpaceAgency.ipa
+      - build.log
