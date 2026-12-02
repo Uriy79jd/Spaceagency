@@ -81,7 +81,7 @@ enum TV1Assembly {
         // engine mount under the aft dome apex, the Raptor on it
         let mountPart = L.raptorMount(height: barrelBottom + aftDomeRise - mountHeight)
         let mount = a.add("raptorMount", mountPart, PartTransform(translation: DVec3(0, mountHeight, 0)))
-        a.add("raptor", L.raptorEngine(PartCatalog.shared.part("raptor3") ?? .raptor3Fallback), PartTransform(translation: DVec3(0, mountHeight, 0)))
+        a.add("raptor", L.raptorEngine(EngineModel.raptor3.def), PartTransform(translation: DVec3(0, mountHeight, 0)))
         a.add("equipment", L.equipment(mass: 6_500, radius: 3.4), PartTransform(translation: DVec3(0, 12.2, 0)))
         a.add("ballast", L.ballastRing(mass: ballastMass, radius: 3.3), PartTransform(translation: DVec3(0, 4.25, 0)))
         _ = skirt; _ = barrel

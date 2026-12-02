@@ -445,7 +445,7 @@ enum PartLibrary {
     }
 
     /// The engine itself as an assembly part (mass + node); its mesh and physics are RaptorMesh / RaptorSim.
-    static func raptorEngine(_ def: PartDefinition = .raptor3Fallback) -> PartTemplate {
+    static func raptorEngine(_ def: PartDefinition = EngineModel.raptor3.def) -> PartTemplate {
         let h = def.heightM
         return PartTemplate(id: def.id, name: def.name, kind: .engine, mesh: def.mesh, massKg: 1_600,
                             com: DVec3(0, -h * 0.38, 0), inertia: InertiaTensor.diagonal(DVec3(1_300, 450, 1_300)),

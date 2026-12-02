@@ -130,6 +130,7 @@ enum CraftMesh {
 
     static func engine(_ e: EngineModel) -> [MeshPart] {
         let d = e.def
+        let lk = EngineLook.bell(e)          // throat / bell-top numbers shared with the plume and the liner glow
         switch e {
         case .raptor3:
             return F9Mesh.scaledRaptor(Float(d.exitDiameterM / 2) / RaptorMesh.exitRadius)
@@ -139,45 +140,23 @@ enum CraftMesh {
             c.rvacExitDiameter = Float(d.exitDiameterM)
             return F9Mesh.rvac(c)
         case .merlin1D:
-            return bellEngine(exitR: Float(d.exitDiameterM / 2), height: Float(d.heightM), throatR: 0.13, headR: 0.30, bellTop: -1.15,
+            return bellEngine(exitR: Float(d.exitDiameterM / 2), height: Float(d.heightM), throatR: lk.throatRadius, headR: 0.30, bellTop: lk.liner.y,
                               bell: Material(baseColor: Vec3(0.10, 0.10, 0.11), metallic: 0.3, roughness: 0.55, kind: .nozzle), turbopump: true)
         case .merlinVac:
-            return bellEngine(exitR: Float(d.exitDiameterM / 2), height: Float(d.heightM), throatR: 0.13, headR: 0.30, bellTop: -1.0,
+            return bellEngine(exitR: Float(d.exitDiameterM / 2), height: Float(d.heightM), throatR: lk.throatRadius, headR: 0.30, bellTop: lk.liner.y,
                               bell: Material(baseColor: Vec3(0.20, 0.19, 0.19), metallic: 0.8, roughness: 0.45, kind: .brushed), turbopump: true)
         case .rs25:
-            return bellEngine(exitR: Float(d.exitDiameterM / 2), height: Float(d.heightM), throatR: 0.14, headR: 0.55, bellTop: -1.5,
+            return bellEngine(exitR: Float(d.exitDiameterM / 2), height: Float(d.heightM), throatR: lk.throatRadius, headR: 0.55, bellTop: lk.liner.y,
                               bell: Material(baseColor: Vec3(0.55, 0.52, 0.48), metallic: 1.0, roughness: 0.38, kind: .brushed), turbopump: false)
         case .j2x:
-            return bellEngine(exitR: Float(d.exitDiameterM / 2), height: Float(d.heightM), throatR: 0.16, headR: 0.45, bellTop: -1.6,
+            return bellEngine(exitR: Float(d.exitDiameterM / 2), height: Float(d.heightM), throatR: lk.throatRadius, headR: 0.45, bellTop: lk.liner.y,
                               bell: Material(baseColor: Vec3(0.12, 0.12, 0.13), metallic: 0.4, roughness: 0.5, kind: .nozzle), turbopump: true)
         }
     }
 
-    /// Drawn throat radius (plume start) of each engine's bell.
-    static func throatRadius(_ e: EngineModel) -> Float {
-        switch e {
-        case .raptor3: return 0.125 * Float(e.def.exitDiameterM / 2) / RaptorMesh.exitRadius
-        case .raptor3Vac: return 0.2
-        case .merlin1D, .merlinVac: return 0.13
-        case .rs25: return 0.14
-        case .j2x: return 0.16
-        }
-    }
-
-    /// Liner depth mapping (mesh-local exit y, throat-end y) for the PBR kind-9 glow (DrawUniforms.extra.zw).
-    static func linerRange(_ e: EngineModel) -> SIMD2<Float> {
-        let d = e.def
-        switch e {
-        case .raptor3:
-            let s = Float(d.exitDiameterM / 2) / RaptorMesh.exitRadius
-            return SIMD2<Float>(-RaptorMesh.height, -1.5) * s
-        case .raptor3Vac: return SIMD2<Float>(-Float(d.heightM), -1.55)
-        case .merlin1D: return SIMD2<Float>(-Float(d.heightM), -1.15)
-        case .merlinVac: return SIMD2<Float>(-Float(d.heightM), -1.0)
-        case .rs25: return SIMD2<Float>(-Float(d.heightM), -1.5)
-        case .j2x: return SIMD2<Float>(-Float(d.heightM), -1.6)
-        }
-    }
+    /// Drawn throat radius / liner depth map: EngineLook.bell (one source for the stand, TSR and crafts).
+    static func throatRadius(_ e: EngineModel) -> Float { EngineLook.bell(e).throatRadius }
+    static func linerRange(_ e: EngineModel) -> SIMD2<Float> { EngineLook.bell(e).liner }
 
     /// Generic bell engine: gimbal block, powerhead, chamber, bell (outer + glowing liner), feed ducts.
     static func bellEngine(exitR: Float, height H: Float, throatR: Float, headR: Float, bellTop: Float, bell bellMat: Material,

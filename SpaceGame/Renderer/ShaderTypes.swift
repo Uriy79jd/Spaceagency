@@ -51,6 +51,7 @@ struct PlumeUniforms {
     var boundsMin = Vec4.zero
     var boundsMax = Vec4.zero
     var bell = Vec4.zero      // x bell length exit→throat (m), y throat radius, z under-expansion 0..1, w core gain (ShaderCommon.h)
+    var prop = Vec4.zero      // propellant look (EngineLook.propellant): x kerolox, y hydrolox, z soot, w ε/100 (reserved). 0 = methalox
 }
 
 /// Reentry plasma around one body (Plasma.metal). Must match `PlasmaUniforms` in ShaderCommon.h (5 × float4, 80 B).

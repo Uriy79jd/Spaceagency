@@ -276,6 +276,13 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         if (d.extra.w < -0.01) depthIn = clamp((lp.y - d.extra.z) / (d.extra.w - d.extra.z), 0.0, 1.0);
         float chan = 0.88 + 0.12 * sin(atan2(lp.x, lp.z) * 180.0);
         float3 cWall = mix(float3(1.0, 0.70, 0.45), float3(1.0, 0.97, 0.94), smoothstep(0.0, 0.7, depthIn));
+        // propellant (DrawUniforms.baseColor.w = 1 + EngineLook.propellantCode; 1 = methalox = unchanged):
+        // kerolox flame lights the bell warmer yellow-orange, hydrolox a cooler blue-white
+        float pcode = d.baseColor.w - 1.0;
+        float pk = clamp(1.0 - abs(pcode - 1.0), 0.0, 1.0);
+        float ph = clamp(1.0 - abs(pcode - 2.0), 0.0, 1.0);
+        cWall = mix(cWall, mix(float3(1.0, 0.62, 0.30), float3(1.0, 0.88, 0.62), smoothstep(0.0, 0.7, depthIn)), pk);
+        cWall = mix(cWall, mix(float3(0.80, 0.86, 1.0), float3(0.95, 0.97, 1.0), smoothstep(0.0, 0.7, depthIn)), ph);
         m.emissive += cWall * lit * (14.0 + 300.0 * pow(depthIn, 2.4)) * mix(chan, 1.0, depthIn);
         m.albedo *= 1.0 - 0.8 * clamp(lit, 0.0, 1.0);       // emissive dominates while lit
     } else if (kind == 11) {

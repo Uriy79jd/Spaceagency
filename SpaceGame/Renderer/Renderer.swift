@@ -501,7 +501,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             tv1Meshes.append((m, twoSided, part.material.kind == .frostedSteel))
             if i == tv1.skirtIndex { tv1SkirtMesh = m; tv1SkirtBase = part.data.vertices }
         }
-        let def = PartCatalog.shared.part("raptor3") ?? PartDefinition.raptor3Fallback
+        let def = EngineModel.raptor3.def
         for part in PartMeshLibrary.build(def.mesh) {
             if let m = GPUMesh(device: device, data: part.data, material: part.material) {
                 engineMeshes.append((m, !part.name.hasPrefix("fixed"), part.name == "nozzleInner"))
@@ -741,7 +741,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             fu.sky.x = Float(fs.cameraAltitude / 1000)          // sky colour from where the camera is
         }
         fu.screen = Vec4(Float(hdr.width), Float(hdr.height), 1 / Float(hdr.width), 1 / Float(hdr.height))
-        let reVis = Float(RaptorMesh.exitRadius)
+        let standLk = standEngineLook(fs)
+        let reVis = standLk.bell.exitRadius
         let reScale = reVis / max(fs.exitRadius, 0.01)
         let rjVis = Float(max(pl.jetRadius, Double(fs.exitRadius))) * reScale
         // every plume this frame (TSR: one per burning engine); otherwise the single test-stand / TV-1 plume
@@ -754,7 +755,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             p.axisFar = fs.plumeAxisFar
             p.impingement = fs.impingement
             p.exitRadiusPhysical = fs.exitRadius
-            p.exitRadiusVisual = reVis
+            p.setEngine(standLk.model, expansion: standLk.expansion)       // same numbers as the TSR / craft jets
             p.rich = rich
             p.copper = Float(engine.sim?.engineRich ?? 0)
             plumeInsts = [p]
@@ -1326,14 +1327,22 @@ final class Renderer: NSObject, MTKViewDelegate {
         return true
     }
 
+    /// Engine model on the test stand / TV-1 (EngineLook): the stand goes through the same per-model look as flight.
+    private func standEngineLook(_ fs: FrameState) -> (model: EngineModel, bell: EngineLook.Bell, expansion: Double) {
+        let def: PartDefinition = fs.engineDef ?? EngineModel.raptor3.def
+        let m: EngineModel = GameEngine.engineModel(of: def)
+        return (m, EngineLook.bell(m), def.expansionRatio)
+    }
+
     private func drawMesh(_ enc: MTLRenderCommandEncoder, _ m: GPUMesh, model: float4x4, highlight: Float = 0, ghost: Bool = false,
                           wallTemp: Float = 293, materialOverride: Material? = nil, combustion: Float = 0,
-                          extraZW: SIMD2<Float> = .zero, site: Bool = false) {
+                          extraZW: SIMD2<Float> = .zero, site: Bool = false, propellant: Propellant = .methalox) {
         let mat = materialOverride ?? m.material
         var du = DrawUniforms()
         du.model = model
         du.normalMatrix = model.upperLeftNormalMatrix
-        du.baseColor = Vec4(mat.baseColor, 1)
+        // baseColor.w: 1 + propellant code (EngineLook.propellantCode; PBR.metal kind 9 bell glow). 1 = methalox.
+        du.baseColor = Vec4(mat.baseColor, 1 + EngineLook.propellantCode(propellant))
         du.params = Vec4(mat.metallic, mat.roughness, mat.kind.rawValue, highlight)
         du.emissive = Vec4(mat.emissive, wallTemp)
         // extra.x: 1 = ghost, −1 = flat-site mesh (dithered out with altitude on the round Earth, PBR.metal)
@@ -1363,7 +1372,6 @@ final class Renderer: NSObject, MTKViewDelegate {
             if let bay = fs.bay { drawBay(enc, bay, fs: fs, shadowPass: shadowPass, dither: dither) }
         }
         drawCraft(enc, fs: fs, shadowPass: shadowPass)
-        let f9c = engine.tsrModel.config
         let nF9E = engine.tsrModel.engines.count
         let iF9Rvac = 1 + nF9E + 2
         for (idx, model) in fs.f9Draws where idx < f9ComponentMeshes.count {
@@ -1374,9 +1382,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             let glow = fs.f9Glow[idx] ?? SIMD2<Float>(293, 0)
             var liner = SIMD2<Float>.zero
             if idx >= 1 && idx <= nF9E {
-                liner = SIMD2<Float>(-RaptorMesh.height, -1.5) * f9c.engineScale
+                liner = EngineLook.bell(.raptor3).liner          // same Raptor (and glow) as the stand / crafts
             } else if idx == iF9Rvac {
-                liner = SIMD2<Float>(-f9c.rvacHeight, -1.55)
+                liner = EngineLook.bell(.raptor3Vac).liner
             }
             for m in ms where (!shadowPass || m.castsShadow) {
                 if liner == .zero {
@@ -1395,11 +1403,13 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
         }
         if let fixed = fs.engineFixedModel, let gim = fs.engineGimbalModel {
+            let standLook = standEngineLook(fs)
             for (m, gimballed, inner) in engineMeshes {
                 if inner && !shadowPass { enc.setCullMode(.none) }
                 defer { if inner && !shadowPass { enc.setCullMode(.back) } }
                 drawMesh(enc, m, model: gimballed ? gim : fixed, highlight: fs.engineHighlight, ghost: fs.engineGhost, wallTemp: fs.wallTemp,
-                         combustion: Float(fs.plume.brightness) + Float(fs.plume.flash))
+                         combustion: Float(fs.plume.brightness) + Float(fs.plume.flash), extraZW: standLook.bell.liner,
+                         propellant: standLook.model.propellant)
             }
         }
         // gimbal actuators: housing fixed to the stand, polished rod to the engine
@@ -1469,12 +1479,14 @@ final class Renderer: NSObject, MTKViewDelegate {
                 list = built
             }
             craftMeshLastUse[key] = frameIndex
-            let liner: SIMD2<Float> = d.part.kind == .engine ? CraftMesh.linerRange(d.part.engine ?? .raptor3) : .zero
+            let em: EngineModel = d.part.engine ?? .raptor3
+            let liner: SIMD2<Float> = d.part.kind == .engine ? EngineLook.bell(em).liner : .zero
             let hl: Float = d.pulse > 0 ? 2 + d.pulse : 0
             for (m, twoSided) in list ?? [] where !shadowPass || m.castsShadow {
                 if twoSided && !shadowPass { enc.setCullMode(.none) }
                 if d.part.kind == .engine {
-                    drawMesh(enc, m, model: d.model, highlight: hl, ghost: d.ghost, wallTemp: d.glow.x, combustion: d.glow.y, extraZW: liner)
+                    drawMesh(enc, m, model: d.model, highlight: hl, ghost: d.ghost, wallTemp: d.glow.x, combustion: d.glow.y, extraZW: liner,
+                             propellant: em.propellant)
                 } else {
                     drawMesh(enc, m, model: d.model, highlight: hl, ghost: d.ghost, combustion: d.frost)
                 }
@@ -1558,6 +1570,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // core gain: full at sea level, dimmer with altitude, gone in vacuum (the cores draw is skipped at 0)
         let coreGain = (1 - vacF) * (1 - 0.75 * under)
         u.bell = Vec4(inst.bellLength, inst.throatRadius, under, coreGain)
+        u.prop = inst.prop
         let camY = Float(fs.cameraWorld.y)
         if mode == 2 {
             // shock core capsule: first 6 cells at sea level → 2 in thin air / vacuum (ends between two diamonds),

@@ -113,6 +113,11 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
     float flash = u.anim.y;
     float rich = u.ground3.w;
     float copper = clamp(u.look.w, 0.0, 1.0);    // engine-rich copper erosion: green emission
+    // propellant look (EngineLook.propellant, one shared path for every engine): methalox = 0,0,0 = unchanged.
+    // kerolox: bright orange-yellow, sooty, darker fringe, more opaque. hydrolox: nearly transparent pale blue-white.
+    float kero = clamp(u.prop.x, 0.0, 1.0);
+    float hydro = clamp(u.prop.y, 0.0, 1.0);
+    float soot = clamp(u.prop.z, 0.0, 1.0);
     float air = 1.0 - vac;
     float A = clamp(u.bell.z, 0.0, 1.0);          // under-expansion (altitude look); 0 at sea level = unchanged
     float Aeff = max(A, vac);
@@ -190,7 +195,9 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                     float nearThroat = 1.0 - smoothstep(zThroat, zThroat + 0.357 * Lb, z);
                     float nearExit = smoothstep(-0.35, 0.0, z);
                     float3 cIn = mix(float3(0.80, 0.88, 1.0), float3(1.0, 0.72, 0.45), rich);   // blue-white, not cream
-                    e += cIn * core * (1.5 + 30.0 * nearThroat + 8.0 * nearExit) * bright;
+                    cIn = mix(cIn, float3(1.0, 0.80, 0.50), kero);                               // kerolox: yellow-white
+                    cIn = mix(cIn, float3(0.82, 0.90, 1.0), hydro);
+                    e += cIn * core * (1.5 + 30.0 * nearThroat + 8.0 * nearExit) * bright * (1.0 - 0.5 * hydro);
                 }
             } else {
                 // ---- free jet: translucent EMISSIVE sheath (sea-level methalox) ----
@@ -248,25 +255,37 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                         col = mix(col, float3(0.35, 1.0, 0.45), copper * (0.55 + 0.45 * streak));
                         col = mix(col, float3(1.0, 0.58, 0.50), nearG * 0.5);           // warm stagnation near the pad
                         col = mix(col, float3(0.60, 0.72, 1.0), 0.7 * smoothstep(0.4, 1.0, Aeff));   // thin air: pale methalox blue
+                        // propellant (0 for methalox): kerolox orange-yellow core → deep orange downstream, sooty
+                        // darker fringe; hydrolox pale blue-white and nearly clear
+                        float3 cKero = mix(float3(1.0, 0.82, 0.40), float3(1.0, 0.52, 0.16), smoothstep(0.15 * L, 0.6 * L, z));
+                        cKero = mix(cKero, float3(0.45, 0.22, 0.10), soot * smoothstep(0.70, 1.10, x) * air);
+                        cKero = mix(cKero, float3(1.0, 0.70, 0.40), 0.5 * Aeff);
+                        col = mix(col, cKero, kero);
+                        col = mix(col, mix(float3(0.78, 0.86, 1.0), float3(0.92, 0.95, 1.0), smoothstep(0.2, 1.0, x)), hydro);
+                        float propGain = (1.0 + 0.6 * kero) * (1.0 - 0.8 * hydro);
                         // energy spreads as the jet widens: sea level (emission per metre ∝ 1/R, floored); thin air /
                         // vacuum: emission per volume falls as (1.3 Re / R)^1.2 over the widening fan (plus the short
                         // fade), so the fan stays a faint, mostly clear veil instead of piling up into a white blob
                         float spreadSL = clamp(2.0 * Rj / R, 0.25, 1.0);
                         float kArea = max(pow(clamp(1.3 * Re / R, 0.0, 1.0), 1.2), 0.002);
                         float spread = mix(spreadSL, 0.45 * kArea, Aeff);
-                        e += col * dens * 11.0 * bright * spread * air;
-                        sigma += dens * 0.05 * air * (1.0 - 0.8 * A);                   // emissive gas: barely absorbs
+                        e += col * dens * 11.0 * bright * spread * air * propGain;
+                        sigma += dens * 0.05 * air * (1.0 - 0.8 * A) * (1.0 - hydro);   // emissive gas: barely absorbs
+                        // kerolox soot: a real absorber, densest in the cooler fringe (more opaque, darker edge)
+                        sigma += dens * soot * (0.35 + 1.4 * smoothstep(0.6, 1.1, x)) * air * (1.0 - 0.7 * A);
 
                         // thin blue-violet lip shear layer with rippling flow lines over the first ~1.5 D
                         float az = atan2(qp.x, qp.y);
                         float ripple = 0.5 + 0.5 * sin(az * 16.0 + z * 5.0 + 6.0 * w);
                         float ls = (r / R - 0.93) / 0.09;
                         float lip = exp(-ls * ls) * exp(-z / (2.2 * Re)) * (0.35 + 0.65 * ripple * ripple * ripple) * air * (1.0 - A);
-                        e += mix(float3(0.35, 0.45, 1.0), float3(1.0, 0.5, 0.2), rich) * lip * 8.0 * bright;
+                        float3 cLip = mix(float3(0.35, 0.45, 1.0), float3(1.0, 0.5, 0.2), rich);
+                        cLip = mix(cLip, float3(1.0, 0.62, 0.25), kero);
+                        e += cLip * lip * 8.0 * bright * (1.0 - 0.7 * hydro);
 
                         // vacuum: wide, faint, smooth, almost clear pale blue glow, strongest at the nozzle (RVac)
                         float vplume = body * vac * fade * kArea;
-                        e += float3(0.42, 0.60, 1.0) * vplume * 0.9 * bright;
+                        e += mix(float3(0.42, 0.60, 1.0), float3(1.0, 0.66, 0.36), kero) * vplume * 0.9 * bright * (1.0 - 0.5 * hydro);
 
                         // compressed, brightened stagnation zone right above the hit point
                         e += float3(1.0, 0.72, 0.86) * nearG * body * 5.0 * bright;
@@ -330,6 +349,10 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
             // same emissive palette as the jet: pink-white stagnation, the wall jet cooling to dusky rose (no cream)
             float3 cStag = mix(float3(1.0, 0.78, 0.92), float3(1.0, 0.6, 0.3), rich);
             float3 cHot = mix(float3(1.0, 0.62, 0.84), float3(0.95, 0.48, 0.42), cool);
+            // propellant (EngineLook): kerolox orange, hydrolox pale (0 = methalox, unchanged)
+            float gk = clamp(u.prop.x, 0.0, 1.0), gh = clamp(u.prop.y, 0.0, 1.0);
+            cStag = mix(mix(cStag, float3(1.0, 0.80, 0.45), gk), float3(0.85, 0.90, 1.0), gh);
+            cHot = mix(mix(cHot, float3(1.0, 0.55, 0.22), gk), float3(0.80, 0.86, 1.0), gh);
             // afterburning: fuel-rich gas re-ignites in the entrained air -> rolling orange billows
             float fire = wall * smoothstep(0.45, 0.85, turb) * smoothstep(0.15, 0.6, cool) * after;
             float3 e = cStag * stag * 45.0 + cHot * wall * 9.0 * (0.6 + 0.4 * after) * (1.0 - 0.5 * cool)
@@ -371,7 +394,8 @@ inline float sceneDistanceFull(depth2d<float> depth, float4 fragPos, constant Fr
 
 /// Emission of the shock core at (z below the exit plane, r from the axis). Shared shape with the CPU preview
 /// (work/preview/core_preview.py).
-inline float3 shockCoreEmission(float z, float r, float s, float Rj, float dstr, float rich, float copper, float time, float soft) {
+inline float3 shockCoreEmission(float z, float r, float s, float Rj, float dstr, float rich, float copper, float time, float soft,
+                                 float kero, float hydro) {
     float zc = z / s;
     float k = floor(zc);
     float uu = zc - k;
@@ -397,7 +421,13 @@ inline float3 shockCoreEmission(float z, float r, float s, float Rj, float dstr,
     float3 cDia = mix(float3(0.62, 0.80, 1.0), float3(0.20, 0.45, 1.0), smoothstep(0.25, 1.0, r / max(wD, 1e-3)));
     cDia = mix(cDia, float3(1.0, 0.75, 0.45), rich);
     cCore = mix(cCore, float3(0.25, 1.0, 0.45), copper);
-    return cCore * core * 16.0 + cDia * dia * dstr * 48.0;
+    // propellant (EngineLook; 0 = methalox): kerolox yellow core, diamonds half hidden by soot; hydrolox faint
+    // pale core with crisp, clearly visible white-blue shock diamonds at sea level
+    cCore = mix(mix(cCore, float3(1.0, 0.62, 0.20), kero), float3(0.55, 0.70, 1.0), hydro);
+    cDia = mix(mix(cDia, float3(1.0, 0.85, 0.55), kero), float3(0.85, 0.92, 1.0), hydro);
+    float coreK = (1.0 - 0.6 * hydro);
+    float diaK = (1.0 - 0.5 * kero) * (1.0 + 0.9 * hydro);
+    return cCore * core * 16.0 * coreK + cDia * dia * dstr * 48.0 * diaK;
 }
 
 fragment float4 plumeCoreFragment(PlumeVOut in [[stage_in]],
@@ -445,6 +475,8 @@ fragment float4 plumeCoreFragment(PlumeVOut in [[stage_in]],
     float soft = max(clamp(u.bell.z, 0.0, 1.0), u.look.x);                               // core gain (1 − vacuumness before the altitude look)
     float copper = clamp(u.look.w, 0.0, 1.0);
     float rich = u.ground3.w;
+    float kero = clamp(u.prop.x, 0.0, 1.0);
+    float hydro = clamp(u.prop.y, 0.0, 1.0);
     float time = u.anim.x;
     int steps = max(int(u.anim.z), 6);
     // fixed mid-point steps (no per-frame jitter: there is no temporal pass here to average it out)
@@ -455,7 +487,7 @@ fragment float4 plumeCoreFragment(PlumeVOut in [[stage_in]],
         float3 q = rd * t - ex;
         float z = dot(q, axis);
         float r = length(q - axis * z);
-        acc += shockCoreEmission(z, r, s, Rj, dstr, rich, copper, time, soft);
+        acc += shockCoreEmission(z, r, s, Rj, dstr, rich, copper, time, soft, kero, hydro);
     }
     // zEnd sits on a cell boundary (between diamonds) unless the pad cuts the train short
     return float4(acc * dt * bright * gain, 0.0);

@@ -54,6 +54,8 @@ struct PlumeUniforms {
     float4 boundsMin;        // camera-relative AABB of the proxy volume
     float4 boundsMax;
     float4 bell;             // x bell length exit→throat (m), y throat radius, z under-expansion 0..1 (altitude look), w core gain
+    float4 prop;             // propellant look (EngineLook.propellant): x kerolox, y hydrolox, z soot, w expansion ratio/100
+                             // (reserved). All 0 = methalox (the approved look, unchanged). 13 × float4 = 208 B.
 };
 
 // Reentry plasma sheath + ionised wake around one vehicle body (Plasma.metal). Mirrors PlasmaUniforms in

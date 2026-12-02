@@ -531,9 +531,9 @@ final class F9Flight {
         segP = F9Segment(payloadSpec, offset: DVec3(0, boosterTop + payloadBaseY, 0))
         let stack = F9Body(name: "stack", segments: [segB, segU, segFp, segFm, segP])
         bodies = [stack]
-        let r3 = PartCatalog.shared.part("raptor3") ?? PartDefinition.raptor3Fallback
+        let r3 = EngineModel.raptor3.def          // one engine source (EngineLook.swift)
         for s in boosterSpec.engines { engines.append(F9Engine(slot: s, segment: segB, def: s.def ?? r3)) }
-        for s in upperSpec.engines { engines.append(F9Engine(slot: s, segment: segU, def: s.def ?? PartDefinition.raptor3VacFallback)) }
+        for s in upperSpec.engines { engines.append(F9Engine(slot: s, segment: segU, def: s.def ?? EngineModel.raptor3Vac.def)) }
         for t in boosterSpec.rcs { thrusters.append(F9Thruster(spec: t, segment: segB)) }
         for t in upperSpec.rcs { thrusters.append(F9Thruster(spec: t, segment: segU)) }
         placeOnPad(stack, 0)

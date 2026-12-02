@@ -39,6 +39,16 @@ struct PlumeInstance {
     var throatRadius: Float = 0.125
     var rich: Float = 0                         // fuel-rich start (orange)
     var copper: Float = 0                       // engine-rich copper attack (green)
+    var prop = SIMD4<Float>.zero                // propellant look (EngineLook.propellant): 0 = methalox
+
+    /// Bell / propellant numbers of an engine model (EngineLook): the only per-engine inputs of the shared plume path.
+    mutating func setEngine(_ m: EngineModel, expansion: Double) {
+        let b = EngineLook.bell(m)
+        exitRadiusVisual = b.exitRadius
+        bellLength = b.bellLength
+        throatRadius = b.throatRadius
+        prop = EngineLook.propellant(m.propellant, expansion: expansion)
+    }
 }
 
 /// Everything the renderer needs for one frame (camera-relative where noted).
@@ -463,7 +473,6 @@ final class GameEngine {
     /// (plume state), gimbal (exit point swung about the pivot + exhaust axis). Also the per-engine bell glow.
     private func tsrPlumes(_ fl: F9Flight, cam: DVec3, into f: inout FrameState) {
         let poses = fl.segmentPoses()
-        let cfg = tsrModel.config
         let nE = tsrModel.engines.count
         let iRvac = 1 + nE + 2                       // booster, engines…, interstage, s2, rvac (F9Model.all order)
         let rvacIndex = fl.engines.count - 1
@@ -505,22 +514,8 @@ final class GameEngine {
             p.axisFar = axis.float
             p.impingement = (imp - cam).float
             p.exitRadiusPhysical = Float(s.exitRadiusPhysical)
-            if let plan = tsrPlan, k < plan.engineParts.count, let em = plan.craft.part(plan.engineParts[k])?.engine {
-                // builder engine: its own bell (CraftMesh), throat → exit
-                let lr = CraftMesh.linerRange(em)
-                p.exitRadiusVisual = Float(em.def.exitDiameterM / 2)
-                p.bellLength = max(lr.y - lr.x, 0.4)
-                p.throatRadius = CraftMesh.throatRadius(em)
-            } else if isRvac {
-                p.exitRadiusVisual = cfg.rvacExitDiameter / 2
-                p.bellLength = max(cfg.rvacHeight - 1.55, 0.5)       // F9Mesh.rvac: throat at y = −1.55, exit at −H
-                p.throatRadius = 0.2
-            } else {
-                let sc = cfg.engineScale
-                p.exitRadiusVisual = cfg.engineExitDiameter / 2
-                p.bellLength = 1.54 * sc
-                p.throatRadius = 0.125 * sc
-            }
+            // ONE engine look for the stand, the TSR preset and builder crafts: keyed by the engine model the sim flies
+            p.setEngine(GameEngine.engineModel(of: s.def, rvac: isRvac), expansion: s.def.expansionRatio)
             p.rich = Float(s.richness)
             p.copper = Float(s.engineRich)
             f.plumes.append(p)
@@ -561,11 +556,10 @@ final class GameEngine {
         if let plan = tsrPlan { return craftPartVolumes(f, plan) }
         var v: [TSRPartVolume] = []
         let R: Double = F9Assembly.radius
-        let cfg = tsrModel.config
         let A = F9Assembly.self
         for e in f.engines {
             let isRvac = e.segment === f.segU
-            let rr: Double = isRvac ? Double(cfg.rvacExitDiameter) / 2 : Double(cfg.engineExitDiameter) / 2
+            let rr: Double = Double(EngineLook.bell(GameEngine.engineModel(of: e.sim.def, rvac: isRvac)).exitRadius)
             let top = DVec3(e.slot.pivot.x, e.slot.pivot.y + 0.3, e.slot.pivot.z)
             v.append(TSRPartVolume(id: e.id, segment: e.segment, a: e.slot.exit, b: top, r: rr * 0.92))
         }
@@ -1124,7 +1118,8 @@ final class GameEngine {
     // MARK: placement
 
     func placeEngine(at p: DVec3) {
-        guard engineEntity == nil, let def = PartCatalog.shared.part("raptor3") else { return }
+        guard engineEntity == nil else { return }
+        let def = EngineModel.raptor3.def            // the same Raptor every vehicle flies (EngineLook.swift)
         engineEntity = Entity(id: nextId, def: def, position: p)
         nextId += 1
         let s = RaptorSim(def: def)
@@ -1438,12 +1433,15 @@ final class GameEngine {
 
     }
 
-    /// Flush port of a TSR RCS thruster (segment frame): id "<seg>.rcs.N", pod N/4, port N%4.
+    /// Flush port of an RCS thruster (segment frame). The sim's thrust point IS the drawn port for the TSR preset
+    /// (F9Assembly.addRCS) and for crafts (CraftFlightPlan), so puffs, picking and thrust share one source.
     func tsrRCSPort(_ t: F9Thruster, _ f: F9Flight) -> (position: DVec3, exhaust: DVec3)? {
-        if tsrPlan != nil { return (t.spec.position, t.spec.exhaust) }
-        guard let n = t.id.split(separator: ".").last.flatMap({ Int($0) }) else { return nil }
-        let y = t.segment === f.segB ? F9Assembly.boosterRCSY : F9Assembly.upperRCSY
-        return F9Assembly.rcsPort(pod: n / 4, port: n % 4, y: y)
+        (t.spec.position, t.spec.exhaust)
+    }
+
+    /// Engine model of a sim definition (stand, TV-1, TSR, crafts all fly EngineModel defs).
+    static func engineModel(of def: PartDefinition, rvac: Bool = false) -> EngineModel {
+        EngineModel.from(def: def) ?? (rvac ? .raptor3Vac : .raptor3)
     }
 
     /// TSR cold-gas RCS: white N₂ puffs from each firing flush port (F9Assembly.rcsPort, the same points the sim
@@ -1670,7 +1668,7 @@ final class GameEngine {
         let (alt, vac) = GameUIModel.altitude(forSlider: ui.altitudeSlider)
         f.altitude = alt
         f.vacuum = vac
-        f.engineDef = engineEntity?.def ?? PartCatalog.shared.part("raptor3")
+        f.engineDef = engineEntity?.def ?? EngineModel.raptor3.def
         // the Mega Bay stands on the McGregor site in every outdoor scene (cut away while building inside it)
         f.bay = BayState(origin: MegaBayMesh.center, height: Float(builder.bayHeight), cutaway: builderMode)
         if builderMode {
@@ -1681,6 +1679,13 @@ final class GameEngine {
             f.shadowExtent = Float(min(max(bh * 0.62, 40), 120))
             f.vehicleKey = SIMD4<Float>(Float(builder.revision % 100_000), Float((builder.lift * 50).rounded()), Float((bh * 10).rounded()),
                                         builder.isDragging || !builder.welds.isEmpty ? Float(simTime * 60) : 0)
+            // the Raptor on the test stand next door stays drawn (same engine meshes + liner as everywhere; cold, no plume)
+            if let e = engineEntity, !tv1Mode {
+                let base = float4x4(translation: (e.position - cam).float)
+                f.engineFixedModel = base
+                f.engineGimbalModel = base
+                f.wallTemp = Float(sim?.wallTemp ?? 293)
+            }
             updateBuilderHandles(cam: cam, view: f.view)
             return f
         }

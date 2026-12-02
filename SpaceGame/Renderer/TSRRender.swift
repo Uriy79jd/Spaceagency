@@ -13,8 +13,10 @@ enum TSRRender {
         c.engineRingRadius = Float(F9Assembly.ringRadius)
         c.boosterRCSHeight = 4.5
         c.s2Height = Float(F9Assembly.upperTop)
-        c.rvacExitDiameter = 2.5
-        c.rvacHeight = Float(PartDefinition.raptor3VacFallback.heightM)
+        // engines drawn at their model's real size (EngineLook): the same Raptor as the stand and the builder
+        c.engineExitDiameter = Float(EngineModel.raptor3.def.exitDiameterM)
+        c.rvacExitDiameter = Float(EngineModel.raptor3Vac.def.exitDiameterM)
+        c.rvacHeight = Float(EngineModel.raptor3Vac.def.heightM)
         c.rvacMountY = Float(F9Assembly.upperEngineMountY)
         c.s2RCSY = Float(F9Assembly.upperTankTop + 0.9)
         c.fairingHeight = Float(F9Assembly.fairingLength)

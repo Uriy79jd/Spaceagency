@@ -153,7 +153,7 @@ enum F9Assembly {
         let a = VehicleAssembly(name: "TSR booster", hull: hull(boosterTop))
         a.add("aftSkirt", L.aftSkirt(bottomRadius: radius, topRadius: radius, height: boosterSkirt, wall: 0.006), PartTransform())
         a.add("octaweb", L.thrustStructure(mass: 9_000, radius: 2.6, height: 1.2), PartTransform(translation: DVec3(0, 0.4, 0)))
-        let def = PartCatalog.shared.part("raptor3") ?? .raptor3Fallback
+        let def = EngineModel.raptor3.def
         var engines: [EngineSlot] = []
         for k in 0..<9 {
             var x = 0.0, z = 0.0
@@ -189,7 +189,7 @@ enum F9Assembly {
         let a = VehicleAssembly(name: "TSR upper stage", hull: hull(upperTop))
         a.add("aftSkirt", L.aftSkirt(bottomRadius: radius, topRadius: radius, height: upperSkirt, wall: 0.005), PartTransform())
         a.add("thrustPuck", L.thrustStructure(mass: 2_500, radius: 1.2, height: 0.6), PartTransform(translation: DVec3(0, upperEngineMountY, 0)))
-        let def = PartDefinition.raptor3VacFallback
+        let def = EngineModel.raptor3Vac.def
         a.add("rvac", L.raptorVacEngine(def, mass: 2_100), PartTransform(translation: DVec3(0, upperEngineMountY, 0)))
         let engines = [EngineSlot(id: "upper.engine.0", pivot: DVec3(0, upperEnginePivotY, 0), exit: DVec3(0, upperEngineMountY - def.heightM, 0),
                                   ring: false, maxGimbalDeg: def.maxGimbalDeg)]
