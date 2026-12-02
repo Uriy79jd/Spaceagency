@@ -232,6 +232,7 @@ final class GameUIModel: ObservableObject {
     @Published var builderNodes: [BuilderNodeMarker] = []
     /// Entering the builder: "New rocket / Load saved rocket / Continue" card (Ren build-189 feedback).
     @Published var builderStart = false
+    @Published var builderGizmo: BuilderGizmo? = nil
     /// Title flow: "welcome" (space backdrop + PLAY), "choice" (BUILDER / LAUNCH), "launch" (site + vehicle),
     /// "settings"; nil = in game.
     @Published var menuStage: String? = nil

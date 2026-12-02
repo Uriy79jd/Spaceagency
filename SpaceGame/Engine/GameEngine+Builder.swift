@@ -181,9 +181,22 @@ extension GameEngine {
 
     /// One-finger pan began at `p`: true = it grabbed a part (the pan moves it instead of orbiting).
     func builderPanBegan(at p: CGPoint) -> Bool {
+        guard builderMoveMode else { return false }
         let ray = camera.ray(at: p, viewSize: viewSize)
         guard let h = builder.pick(ray), builder.beginMove(h.id) else { return false }
         builder.updateDrag(ray: ray, camDist: camera.distance, overTray: false)
+        pushBuilderUI(force: true)
+        return true
+    }
+
+    /// Gizmo hand handle: start moving the selected part (then builderPanMoved / builderPanEnded as for a drag).
+    func builderGizmoMoveBegan() -> Bool {
+        guard let s = builder.selected, builder.beginMove(s) else {
+            builder.say("The base part stays on the stand: move the parts on it")
+            pushBuilderUI(force: true)
+            return false
+        }
+        UIFeedback.play(.tap)
         pushBuilderUI(force: true)
         return true
     }
@@ -291,6 +304,15 @@ extension GameEngine {
             }
         }
         if nodes != ui.builderNodes { ui.builderNodes = nodes }
+        // gizmo cluster anchor: the selected part's centre on screen (+ its on-screen half height)
+        var g: BuilderGizmo? = nil
+        if !builder.isDragging, let s = builder.selected, let (c, size) = builder.focusPoint(s) {
+            let pr = builderProjector()
+            if let a = pr(c), let t = pr(c + DVec3(0, size / 2, 0)) {
+                g = BuilderGizmo(x: (a.x * 2).rounded() / 2, y: (a.y * 2).rounded() / 2, halfH: max(abs(a.y - t.y), 14).rounded())
+            }
+        }
+        if g != ui.builderGizmo { ui.builderGizmo = g }
     }
 
     // MARK: start chooser + save / load (Physics/CraftLibrary.swift)

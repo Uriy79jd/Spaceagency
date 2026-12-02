@@ -7,6 +7,18 @@ import Foundation
 enum CraftMesh {
     // MARK: materials
     static let stainless = F9Mesh.stainless
+    static let blackPaint = Material(baseColor: Vec3(0.06, 0.06, 0.065), metallic: 0.0, roughness: 0.5, kind: .paint)
+    static let carbon = Material(baseColor: Vec3(0.09, 0.09, 0.10), metallic: 0.2, roughness: 0.32, kind: .standard)
+    /// Skin material for a part's chosen finish (nil = the part's automatic default `d`).
+    static func skin(_ p: CraftPart, default d: Material) -> Material {
+        switch p.finish {
+        case .none: return d
+        case .some(.stainless): return p.kind == .tank && p.propellant.cryoFuel ? cryoSteel : stainless
+        case .some(.white): return whitePaint
+        case .some(.black): return blackPaint
+        case .some(.carbon): return carbon
+        }
+    }
     static let weld = F9Mesh.weld
     static let darkSteel = F9Mesh.stainlessDark
     /// Kerolox stages: white-painted (Falcon 9 / Saturn style).
@@ -22,7 +34,7 @@ enum CraftMesh {
     static func key(_ p: CraftPart, half: Int = 0) -> String {
         let d = Int((p.diameter * 100).rounded()), h = Int((p.height * 100).rounded())
         let a = Int((p.aftSkirt * 100).rounded()), f = Int((p.forwardSkirt * 100).rounded())
-        return "\(p.kind.rawValue)|\(d)|\(h)|\(a)|\(f)|\(p.propellant.rawValue)|\(p.engine?.rawValue ?? "-")|\(half)"
+        return "\(p.kind.rawValue)|\(d)|\(h)|\(a)|\(f)|\(p.propellant.rawValue)|\(p.engine?.rawValue ?? "-")|\(half)|\(p.finish?.rawValue ?? "auto")"
     }
 
     /// Parts built for `p`. `half` (fairings only): 1 = +X half, 2 = −X half (flight, after separation).
@@ -112,15 +124,16 @@ enum CraftMesh {
                                                  radius: 0.045 - Float(k) * 0.01, radialSegments: 10, samplesPerSpan: 4))
             }
         }
-        let skinMat: Material
+        let autoMat: Material
         switch p.propellant {
-        case .methalox: skinMat = cryoSteel
-        case .kerolox: skinMat = whitePaint
-        case .hydrolox: skinMat = sofi
+        case .methalox: autoMat = cryoSteel
+        case .kerolox: autoMat = whitePaint
+        case .hydrolox: autoMat = sofi
         }
+        let skinMat: Material = CraftMesh.skin(p, default: autoMat)
         return [
             MeshPart(name: "tankSkin", data: skin, material: skinMat),
-            MeshPart(name: "tankWelds", data: welds, material: p.propellant == .methalox ? weld : skinMat),
+            MeshPart(name: "tankWelds", data: welds, material: (p.finish ?? (p.propellant == .methalox ? .stainless : .white)) == .stainless ? weld : skinMat),
             MeshPart(name: "tankAft", data: dark, material: F9Mesh.heatShield),
             MeshPart(name: "tankFittings", data: fittings, material: darkSteel),
         ]
@@ -260,7 +273,7 @@ enum CraftMesh {
             }
         }
         return [
-            MeshPart(name: "noseSkin", data: skin, material: stainless),
+            MeshPart(name: "noseSkin", data: skin, material: CraftMesh.skin(p, default: stainless)),
             MeshPart(name: "noseWelds", data: welds, material: weld),
             MeshPart(name: "noseBase", data: dark, material: F9Mesh.heatShield),
         ]
@@ -293,7 +306,7 @@ enum CraftMesh {
             welds.append(F9Mesh.latheArc([SIMD2(R + 0.03, 0.16), SIMD2(R + 0.03, 0.0), SIMD2(R - 0.06, 0.0)], from: a0 + gap, to: a1 - gap, segments: segs))
         }
         return [
-            MeshPart(name: "fairingSkin", data: skin, material: stainless),
+            MeshPart(name: "fairingSkin", data: skin, material: CraftMesh.skin(p, default: stainless)),
             MeshPart(name: "fairingWelds", data: welds, material: weld),
         ]
     }
@@ -365,7 +378,7 @@ enum CraftMesh {
             }
         }
         return [
-            MeshPart(name: "interstageSkin", data: skin, material: stainless),
+            MeshPart(name: "interstageSkin", data: skin, material: CraftMesh.skin(p, default: stainless)),
             MeshPart(name: "interstageInner", data: dark, material: darkSteel),
             MeshPart(name: "interstageWelds", data: welds, material: weld),
             MeshPart(name: "gridFins", data: fins, material: Material(baseColor: Vec3(0.42, 0.41, 0.40), metallic: 1.0, roughness: 0.45, kind: .brushed)),

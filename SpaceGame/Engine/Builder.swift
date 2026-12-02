@@ -36,6 +36,13 @@ struct BuilderHandle: Equatable, Identifiable {
     var y: Double
 }
 
+/// Where the selection gizmo cluster sits (screen points): the selected part's centre and on-screen half height.
+struct BuilderGizmo: Equatable {
+    var x: Double
+    var y: Double
+    var halfH: Double
+}
+
 /// An attach point shown while dragging a part (screen points); `on` = the dragged part snaps here.
 struct BuilderNodeMarker: Equatable, Identifiable {
     var id: String
@@ -329,8 +336,19 @@ final class Builder {
                 m = m * float4x4(scaling: Vec3(s, 2 - s, s))
             }
             var d = CraftDraw(part: p, model: m)
-            if (p.id == selected || multi.contains(p.id)) && drag == nil { d.pulse = 0.15 + 0.85 * pulse }
+            let isSel = (p.id == selected || multi.contains(p.id)) && drag == nil
+            if isSel { d.pulse = 0.08 + 0.25 * pulse }          // gentle breathing; the shell carries the selection
             out.append(d)
+            if isSel {
+                // Juno selection: a translucent cyan shell a little larger than the part (the ghost pass)
+                let grow: Float = 1 + Float(0.12 / max(p.outerRadius, 0.3))
+                let mid: Float = Float((p.bottomY + p.topY) / 2)
+                let shell: float4x4 = m * float4x4(translation: Vec3(0, mid, 0)) * float4x4(scaling: Vec3(grow, 1 + 0.06 / max(Float(p.topY - p.bottomY), 0.5), grow))
+                    * float4x4(translation: Vec3(0, -mid, 0))
+                var sd = CraftDraw(part: p, model: shell)
+                sd.ghost = true
+                out.append(sd)
+            }
         }
         // dragged part(s): at the snap target (solid + rim) or floating under the finger (ghost)
         if let dr = drag {
@@ -563,7 +581,7 @@ final class Builder {
             return best
         }
         // 1. stack nodes (grid mode and free mode alike: nodes are what makes a rocket)
-        if hp.kind != .rcs {
+        if hp.kind != .rcs && hp.kind != .engine {
             var best: (Int, CraftAttach, Double)? = nil
             for node in craft.openNodes(poses, excluding: excluded) {
                 let parentPart = craft.part(node.part)
@@ -840,6 +858,50 @@ final class Builder {
             if let f = forward { p.forwardSkirt = max(0, min(f, 8)) }
         }
         commit()
+    }
+
+    /// Engines: gimbal range limit (deg; the engine's full range = no limit). Symmetry siblings follow.
+    func setGimbalLimit(_ deg: Double, live: Bool = false) {
+        guard let s = selected, let p = craft.part(s), let e = p.engine else { return }
+        let full: Double = e.def.maxGimbalDeg
+        let v: Double = (min(max(deg, 0), full) * 2).rounded() / 2
+        for id in siblings(s) { craft.edit(id) { $0.gimbalLimit = v >= full - 0.01 ? nil : v } }
+        if live { refresh(); CraftStore.saveCurrent(craft, source: sourceKey) } else { pushUndo(); commit() }
+    }
+
+    /// PART STYLE: skin finish (nil = automatic). Symmetry siblings follow.
+    func setFinish(_ f: PartFinish?) {
+        guard let s = selected else { return }
+        pushUndo()
+        for id in siblings(s) { craft.edit(id) { $0.finish = f } }
+        commit()
+    }
+
+    /// Engine type stepper (< Raptor 3 >): the next / previous model; the fuel rule switches the stage's tanks.
+    func stepEngine(_ dir: Int) {
+        guard let s = selected, let e = craft.part(s)?.engine else { return }
+        let all = EngineModel.allCases
+        let i = all.firstIndex(of: e) ?? 0
+        let n = all.count
+        setEngine(all[((i + dir) % n + n) % n])
+    }
+
+    /// Activation group stepper (< None >): the selection leaves every action, then joins `id` (nil = none).
+    func setActivation(_ id: Int?) {
+        let ids = selection
+        guard !ids.isEmpty else { return }
+        pushUndo()
+        for a in craft.actions { for pid in ids { craft.unassign(pid, fromAction: a.id) } }
+        if let aid = id, craft.actions.contains(where: { $0.id == aid }) {
+            for pid in ids where craft.part(pid).map({ Craft.actionable($0.kind) }) ?? false { craft.assign(pid, toAction: aid) }
+        }
+        commit(id == nil ? "No action group" : "Added to \(craft.actions.first { $0.id == id }?.name ?? "action")")
+    }
+
+    /// The part and its symmetry siblings.
+    private func siblings(_ id: Int) -> [Int] {
+        guard let g = craft.part(id)?.symmetryGroup else { return [id] }
+        return craft.parts.filter { $0.symmetryGroup == g }.map { $0.id }
     }
 
     func setPayloadMass(_ m: Double) {

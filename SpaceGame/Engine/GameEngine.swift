@@ -107,6 +107,7 @@ struct FrameState {
     var siteFade: Float = 1
     var orbitLine: [Vec4] = []                    // camera-relative points, w = colour index + 0.999 × fraction along
     var orbitLineRanges: [Range<Int>] = []        // one line strip per vehicle (empty = one strip over all points)
+    var ringCentre = Vec4.zero                    // steering-ring centre (camera-relative) + radius
     var steeringRings: [Vec4] = []                // manual flight rings: segment endpoint pairs, camera-relative, w = colour + 0.999 × alpha
     // tapped TSR part: capped cylinder a→b (camera-relative), selA.w radius, selB.w pulse 0…1 (0 = nothing selected)
     var selA = Vec4.zero
@@ -158,7 +159,12 @@ final class GameEngine {
     var ringDragging: SteeringRing? = nil
     var ringLastDetent = Int.min
     var ringLastLock: ManualLock = .none
+    /// Relative ring drag (Ren 13:08 "very touchy"): the finger's ring angle at the last move (unwrapped), and the
+    /// continuous value being dragged (heading deg, or θ on the pitch ring) = the target at touch-down + finger travel.
+    var ringLastFingerAngle = 0.0
+    var ringDragValue = 0.0
     var ringFrame: RingFrame? = nil
+    var ringCentre = Vec4.zero
     // BUILDER (Mega Bay)
     let builder = Builder()
     var builderMode = false
@@ -166,6 +172,9 @@ final class GameEngine {
     var builderFocusGoal: DVec3? = nil
     /// The two-finger pivot drag is resting against the craft's top / bottom (one detent tick per arrival).
     var builderFocusAtEnd = false
+    /// Bottom-right "hand" toggle (Juno move mode): on = a one-finger drag that starts on a part moves it; off = it
+    /// always orbits the camera (no accidental moves). Parts still move with the gizmo's hand handle.
+    var builderMoveMode = true
     var lastAttachSeen = 0
     var handleStart: (Double, Double) = (0, 0)
     /// Part tray frame (view points, set by the builder UI): dropping a dragged part on it deletes the part.
@@ -321,6 +330,8 @@ final class GameEngine {
         resetBuilderCameraLimits()
         if !ui.builderHandles.isEmpty { ui.builderHandles = [] }
         if !ui.builderNodes.isEmpty { ui.builderNodes = [] }
+        if ui.builderGizmo != nil { ui.builderGizmo = nil }
+        ui.builderStart = false
     }
 
     /// LAUNCH: open the world at `site` with `vehicle` (the TSR preset or the craft on the builder floor).
@@ -1844,6 +1855,7 @@ final class GameEngine {
             f.orbitLineRanges = lines.ranges
             tsrUpdateMarkers(fl, cam: cam, view: f.view)
             f.steeringRings = tsrSteeringRings(fl, cam: cam, view: f.view)
+            f.ringCentre = ringCentre
             let ab = tsrFocusBody(fl)
             f.altitude = ab.altitude
             f.vacuum = ab.altitude > 120_000

@@ -235,7 +235,7 @@ struct CraftFlightPlan {
                 let exit: DVec3 = mount + down * def.heightM
                 let off: Double = simd_length(SIMD2<Double>(mount.x, mount.z))
                 engines.append(F9Assembly.EngineSlot(id: "\(prefix).engine.\(engines.count)", pivot: pivot, exit: exit, ring: off > 0.2,
-                                                     maxGimbalDeg: def.maxGimbalDeg, def: def))
+                                                     maxGimbalDeg: min(def.maxGimbalDeg, max(p.gimbalLimit ?? def.maxGimbalDeg, 0)), def: def))
                 engineParts.append(id)
             case .rcs:
                 let ang: Double = atan2(pose.position.z, pose.position.x)

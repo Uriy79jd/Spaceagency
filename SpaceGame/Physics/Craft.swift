@@ -66,6 +66,20 @@ enum Propellant: String, Codable, CaseIterable, Identifiable {
     var insulationKgPerM2: Double { self == .hydrolox ? 1.6 : 0 }
 }
 
+/// Part style (PART STYLE section): the skin a stack part is drawn with. Visual only (mass unchanged).
+enum PartFinish: String, Codable, CaseIterable, Identifiable {
+    case stainless, white, black, carbon
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .stainless: return "Stainless"
+        case .white: return "White paint"
+        case .black: return "Black paint"
+        case .carbon: return "Carbon"
+        }
+    }
+}
+
 // MARK: engines
 
 /// Engine models the builder offers. Each family is one propellant; sea-level and vacuum variants.
@@ -239,6 +253,11 @@ struct CraftPart: Codable, Identifiable, Equatable {
     var symmetryGroup: Int? = nil     // parts placed together with symmetry share edits
     var fill: Double = 1              // tanks: propellant load fraction
     var payloadMass: Double = 5_000   // payload parts
+    // Part Properties (Juno-style customisation, build 190). Optionals so older saves decode unchanged.
+    /// Engines: gimbal range limit, degrees (nil = the engine's full range).
+    var gimbalLimit: Double? = nil
+    /// Skin finish of stack parts (nil = automatic: by propellant for tanks, stainless otherwise).
+    var finish: PartFinish? = nil
 
     var radius: Double { diameter / 2 }
 
