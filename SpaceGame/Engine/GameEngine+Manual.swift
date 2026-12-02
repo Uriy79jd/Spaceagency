@@ -68,6 +68,18 @@ extension GameEngine {
         return true
     }
 
+    /// Eye toggle: rings on screen with the autopilot flying too (manual flight always shows them).
+    func tsrToggleRings() {
+        ringsToggle.toggle()
+        if let f = tsr { pushTSR(f) }
+    }
+
+    /// Fine ring detents (1° instead of 5°, roll 5° steps).
+    func tsrToggleFine() {
+        ringFine.toggle()
+        if let f = tsr { pushTSR(f) }
+    }
+
     func tsrSetAutopilot(_ on: Bool) {
         guard let f = tsr else { return }
         f.setAutopilot(on)

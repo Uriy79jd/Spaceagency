@@ -32,6 +32,8 @@ struct ContentView: View {
                         .ignoresSafeArea()
                     TSRPartBubble(ui: ui, engine: controller.engine)
                         .ignoresSafeArea()
+                    SteeringMarkersLayer(ui: ui)
+                        .ignoresSafeArea()
                 }
                 if ui.menuStage == nil && ui.site == "builder" {
                     BuilderHandlesLayer(ui: ui, engine: controller.engine)

@@ -13,6 +13,7 @@ enum GameSettings {
         static let units = "set.units"                // "metric", "imperial"
         static let cameraSensitivity = "set.camSens"  // 0.5…2
         static let showFPS = "set.showFPS"            // Bool
+        static let joysticks = "set.joysticks"        // Bool: on-screen flight sticks (manual flight), off by default
         static let panelPrefix = "panel."             // + panel id → "x,y" (moved panels)
     }
 
@@ -45,6 +46,7 @@ enum GameSettings {
         return min(max(v, 0.4), 2.5)
     }
     static var showFPS: Bool { d.object(forKey: Key.showFPS) as? Bool ?? false }
+    static var joysticks: Bool { d.object(forKey: Key.joysticks) as? Bool ?? false }
 
     /// Forget every moved panel position (Settings → Reset panel layout).
     static func resetPanels() {

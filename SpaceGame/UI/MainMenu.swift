@@ -176,6 +176,7 @@ struct SettingsView: View {
     @AppStorage(GameSettings.Key.units) private var units = "metric"
     @AppStorage(GameSettings.Key.cameraSensitivity) private var camSens = 1.0
     @AppStorage(GameSettings.Key.showFPS) private var showFPS = false
+    @AppStorage(GameSettings.Key.joysticks) private var joysticks = false
     @AppStorage("soundEnabled") private var soundEnabled = true
 
     private let qualities = ["auto", "low", "mid", "high"]
@@ -202,6 +203,7 @@ struct SettingsView: View {
                             slider("Effects", $sfx) { engine.audio.setSFXVolume($0) }
                             section("Controls")
                             ToggleRow(title: "Haptics", isOn: $haptics)
+                            ToggleRow(title: "On-screen joysticks (manual flight)", isOn: $joysticks)
                             slider("Camera sensitivity", $camSens, range: 0.4...2.5) { _ in }
                             section("Interface")
                             SegmentedPills(options: ["Small", "Medium", "Large"], selected: scales.firstIndex(of: uiScaleName) ?? 1) { uiScaleName = scales[$0] }

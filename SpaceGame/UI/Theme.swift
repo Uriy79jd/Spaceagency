@@ -957,3 +957,116 @@ struct ModalCard<Content: View>: View {
         .transition(.scale.combined(with: .opacity))
     }
 }
+
+// MARK: flight controls (manual flight: control pod tiles, hold tiles, steering-ring markers)
+
+/// Compact square control tile (manual-flight pod: rings, RCS, translate, fine, roll). Icon + tiny label inside.
+struct ControlTile: View {
+    @Environment(\.uiScale) private var s
+    let symbol: String
+    let label: String
+    var active = false
+    var toggles = false
+    var enabled = true
+    let action: () -> Void
+    var body: some View {
+        Button {
+            if toggles { Haptics.toggle(!active) } else { Haptics.tap() }
+            action()
+        } label: {
+            tileFace(symbol: symbol, label: label, active: active, s: s)
+                .frame(minWidth: Theme.minTap, minHeight: Theme.minTap)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(BouncyStyle())
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : Theme.dimmed)
+    }
+}
+
+/// Same look, active while held (RCS translate fore / aft).
+struct HoldTile: View {
+    @Environment(\.uiScale) private var s
+    let symbol: String
+    let label: String
+    let onChange: (Bool) -> Void
+    @State private var pressed = false
+    var body: some View {
+        tileFace(symbol: symbol, label: label, active: pressed, s: s)
+            .scaleEffect(pressed ? 0.92 : 1)
+            .animation(Theme.spring, value: pressed)
+            .frame(minWidth: Theme.minTap, minHeight: Theme.minTap)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    if !pressed { pressed = true; Haptics.tap(); onChange(true) }
+                }
+                .onEnded { _ in
+                    pressed = false
+                    onChange(false)
+                })
+    }
+}
+
+private func tileFace(symbol: String, label: String, active: Bool, s: CGFloat) -> some View {
+    VStack(spacing: 1) {
+        Image(systemName: symbol).font(Theme.icon(13 * s))
+        Text(label.uppercased()).font(Theme.label(6.5 * s)).lineLimit(1).minimumScaleFactor(0.6)
+    }
+    .foregroundColor(active ? Theme.onAccent : Theme.accent)
+    .frame(width: 44 * s, height: 44 * s)
+    .background(
+        RoundedRectangle(cornerRadius: Theme.buttonRadius * s, style: .continuous)
+            .fill(active ? AnyShapeStyle(Theme.primaryGradient) : AnyShapeStyle(Theme.cardStrong))
+            .shadow(color: active ? Theme.glow : Theme.shadow, radius: 4 * s, x: 0, y: 2 * s)
+    )
+}
+
+/// Marker drawn on the steering rings (GameEngine projects them): "pitch" / "heading" = the draggable target knobs
+/// (ring colours), "nose" = where the craft points, "pro" / "retro" = prograde (green) / retrograde.
+struct SteeringMarker: View {
+    @Environment(\.uiScale) private var s
+    let kind: String
+    var body: some View {
+        switch kind {
+        case "pitch", "heading":
+            let tint: Color = kind == "pitch" ? Theme.accent : Theme.warn
+            Circle().fill(tint)
+                .overlay(Circle().stroke(Theme.onAccent, lineWidth: 2.5))
+                .frame(width: 22 * s, height: 22 * s)
+                .shadow(color: tint.opacity(0.8), radius: 6 * s)
+        case "nose":
+            ZStack {
+                Circle().stroke(Theme.onScene, lineWidth: 2).frame(width: 15 * s, height: 15 * s)
+                Circle().fill(Theme.onScene).frame(width: 4 * s, height: 4 * s)
+            }
+            .shadow(color: Theme.sceneShadow, radius: 2)
+        case "pro":
+            ZStack {
+                Circle().stroke(Theme.good, lineWidth: 2.5).frame(width: 16 * s, height: 16 * s)
+                Circle().fill(Theme.good).frame(width: 4 * s, height: 4 * s)
+                Path { p in
+                    let r: CGFloat = 8 * s, l: CGFloat = 6 * s, c: CGFloat = 14 * s
+                    p.move(to: CGPoint(x: c, y: c - r)); p.addLine(to: CGPoint(x: c, y: c - r - l))
+                    p.move(to: CGPoint(x: c - r, y: c)); p.addLine(to: CGPoint(x: c - r - l, y: c))
+                    p.move(to: CGPoint(x: c + r, y: c)); p.addLine(to: CGPoint(x: c + r + l, y: c))
+                }
+                .stroke(Theme.good, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .frame(width: 28 * s, height: 28 * s)
+            }
+            .shadow(color: Theme.good.opacity(0.7), radius: 4 * s)
+        default:
+            ZStack {
+                Circle().stroke(Theme.danger, lineWidth: 2.5).frame(width: 16 * s, height: 16 * s)
+                Path { p in
+                    let c: CGFloat = 8 * s, d: CGFloat = 4.5 * s
+                    p.move(to: CGPoint(x: c - d, y: c - d)); p.addLine(to: CGPoint(x: c + d, y: c + d))
+                    p.move(to: CGPoint(x: c + d, y: c - d)); p.addLine(to: CGPoint(x: c - d, y: c + d))
+                }
+                .stroke(Theme.danger, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .frame(width: 16 * s, height: 16 * s)
+            }
+            .shadow(color: Theme.danger.opacity(0.7), radius: 4 * s)
+        }
+    }
+}

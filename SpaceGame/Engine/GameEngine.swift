@@ -1010,6 +1010,8 @@ final class GameEngine {
         u.rcsOn = f.manual?.rcs ?? f.thrusters.contains { $0.enabled }
         u.lock = f.manual.map { $0.lock == .prograde ? "PROGRADE" : ($0.lock == .retrograde ? "RETROGRADE" : "") } ?? ""
         u.targetRollDeg = f.manual?.targetRollDeg ?? 0
+        u.targetPitchDeg = f.manual?.targetPitchDeg ?? f.noseAngles.pitchDeg
+        u.targetHeadingDeg = f.manual?.targetHeadingDeg ?? f.noseAngles.headingDeg
         u.nextStage = tsrNextStage(f)
         u.maxWarp = tsrMaxWarp(f)
         u.ringsShown = ringsShown

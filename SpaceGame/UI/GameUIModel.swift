@@ -154,6 +154,8 @@ struct TSRUIState: Equatable {
     var rcsOn = true
     var lock = ""                      // "PROGRADE" / "RETROGRADE" hold, "" = target
     var targetRollDeg: Double = 0
+    var targetPitchDeg: Double = 90
+    var targetHeadingDeg: Double = 90
     var nextStage: String? = nil       // STAGE button label, nil = nothing left
     var maxWarp: Double = 20
     var ringsShown = false
