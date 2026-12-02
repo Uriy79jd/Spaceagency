@@ -217,7 +217,7 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         m.emissive += blackbodyColor(tW) * glowIntensity(tW);
     } else if (kind == 4) {
         // ---- corrugated wall cladding: panel seams, laps, streaking ----
-        float x = uv.x, y = uv.y;
+        float x = uv.x, y = in.uv.w > 1.5 ? wpAbs.y : uv.y;     // Mega Bay cladding is drawn y-scaled: use world y
         float panel = abs(fract(x / 1.0) - 0.5);
         float seam = 1.0 - smoothstep(0.485, 0.5, panel);
         float lap = 1.0 - smoothstep(0.0, 0.015, abs(fract(y / 3.6) - 0.5) - 0.48);

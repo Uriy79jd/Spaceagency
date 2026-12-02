@@ -26,6 +26,8 @@ struct TreeInst {
 
 inline bool treeExcluded(float2 p) {
     if (length(p) < 85.0) return true;                                                        // test stand + apron
+    if (p.x > 40.0 && p.x < 190.0 && p.y > -85.0 && p.y < 45.0) return true;                  // Mega Bay (MegaBayMesh) + apron
+    if (p.x > 0.0 && p.x < 70.0 && abs(p.y) < 20.0) return true;                              // road bay → stand
     if (p.x > -470.0 && p.x < -330.0 && abs(p.y) < 55.0) return true;                         // TV-1 pad + trench
     if (length(p - float2(-400.0, -300.0)) < 48.0) return true;                               // landing zone
     if (abs(p.x + 400.0) < 9.0 && p.y < 0.0 && p.y > -300.0) return true;                     // pad → LZ crawler path

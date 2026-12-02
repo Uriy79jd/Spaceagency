@@ -178,6 +178,12 @@ final class GameUIModel: ObservableObject {
     @Published var tsrSelectedAnchor: CGPoint? = nil  // screen point (view points) of the tapped part, for its bubble
     @Published var tsrWarp: Double = 1
     @Published var cameraMode = 0                 // 0 = MAIN, then the vehicle's mounts
+    // BUILDER (Mega Bay)
+    @Published var builder = BuilderUIState()
+    @Published var builderHandles: [BuilderHandle] = []
+    /// Title flow: "welcome" (space backdrop + PLAY), "choice" (BUILDER / LAUNCH), "launch" (site + vehicle),
+    /// "settings"; nil = in game.
+    @Published var menuStage: String? = nil
     @Published var cameraNames: [String] = ["MAIN", "ENGINE"]
 
     /// Slider → altitude (m). Quadratic so low altitudes get resolution; last 3 % = vacuum.

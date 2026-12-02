@@ -123,3 +123,39 @@ func intersectAABB(ray: Ray, minB: DVec3, maxB: DVec3) -> Double? {
     if tmax < 0 { return nil }
     return max(tmin, 0)
 }
+
+/// Nearest hit distance of a ray (unit direction) with a capped cylinder a → b of radius r (nil = miss).
+func rayCappedCylinder(_ o: DVec3, _ d: DVec3, _ a: DVec3, _ b: DVec3, _ r: Double) -> Double? {
+    let ba: DVec3 = b - a
+    let L: Double = simd_length(ba)
+    guard L > 1e-9 else { return nil }
+    let ax: DVec3 = ba / L
+    let oc: DVec3 = o - a
+    let dPar: Double = simd_dot(d, ax)
+    let ocPar: Double = simd_dot(oc, ax)
+    let dp: DVec3 = d - ax * dPar
+    let op: DVec3 = oc - ax * ocPar
+    var best: Double? = nil
+    let qa: Double = simd_dot(dp, dp)
+    let qb: Double = simd_dot(op, dp)
+    let qc: Double = simd_dot(op, op) - r * r
+    if qa > 1e-12 {
+        let disc: Double = qb * qb - qa * qc
+        if disc >= 0 {
+            let t: Double = (-qb - disc.squareRoot()) / qa
+            let sAx: Double = ocPar + t * dPar
+            if t > 0 && sAx >= 0 && sAx <= L { best = t }
+        }
+    }
+    if abs(dPar) > 1e-9 {
+        for s0 in [0.0, L] {
+            let t: Double = (s0 - ocPar) / dPar
+            guard t > 0 else { continue }
+            let pr: DVec3 = op + dp * t
+            if simd_dot(pr, pr) <= r * r, best == nil || t < best! { best = t }
+        }
+    }
+    return best
+}
+
+/// Tap on the vehicle: the nearest part volume along the ray (nil = tapped empty space → deselect).

@@ -458,6 +458,43 @@ struct Craft: Codable, Equatable {
         parts.removeAll { ids.contains($0.id) }
     }
 
+    /// Copy `id` and everything below it; the copy hangs on `parent` with `attach`. Returns the copy's id.
+    @discardableResult
+    mutating func cloneSubtree(_ id: Int, parent: Int?, attach: CraftAttach, symmetryGroup: Int?) -> Int? {
+        guard part(id) != nil else { return nil }
+        let ids = subtree(id)
+        var map: [Int: Int] = [:]
+        for old in ids { map[old] = nextID; nextID += 1 }
+        var copies: [CraftPart] = []
+        for old in ids {
+            guard var p = part(old), let nid = map[old] else { continue }
+            p.id = nid
+            if old == id {
+                p.parent = parent
+                p.attach = parent == nil ? .root : attach
+                p.symmetryGroup = symmetryGroup
+            } else {
+                p.parent = p.parent.flatMap { map[$0] }
+                p.symmetryGroup = nil
+            }
+            copies.append(p)
+        }
+        parts += copies
+        return map[id]
+    }
+
+    /// `a` turned by `angle` about the parent's +Y axis (symmetry copies).
+    static func rotated(_ a: CraftAttach, by angle: Double) -> CraftAttach {
+        switch a {
+        case .surface(let th, let y): return .surface(theta: th + angle, y: y)
+        case .mount(let r, let th): return .mount(radius: r, theta: th + angle)
+        case .free(let p, let q):
+            let rq = simd_quatd(angle: -angle, axis: DVec3(0, 1, 0))
+            return .free(position: simd_act(rq, p), rotation: CraftPose.vec(rq * CraftPose.quat(q)))
+        default: return a
+        }
+    }
+
     // MARK: layout
 
     /// Local pose of a part in its parent's frame.

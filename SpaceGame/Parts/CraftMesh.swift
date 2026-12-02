@@ -153,6 +153,17 @@ enum CraftMesh {
         }
     }
 
+    /// Drawn throat radius (plume start) of each engine's bell.
+    static func throatRadius(_ e: EngineModel) -> Float {
+        switch e {
+        case .raptor3: return 0.125 * Float(e.def.exitDiameterM / 2) / RaptorMesh.exitRadius
+        case .raptor3Vac: return 0.2
+        case .merlin1D, .merlinVac: return 0.13
+        case .rs25: return 0.14
+        case .j2x: return 0.16
+        }
+    }
+
     /// Liner depth mapping (mesh-local exit y, throat-end y) for the PBR kind-9 glow (DrawUniforms.extra.zw).
     static func linerRange(_ e: EngineModel) -> SIMD2<Float> {
         let d = e.def

@@ -23,6 +23,8 @@ struct GrassOut {
 
 inline bool onConcrete(float2 p) {
     if (length(p) < 31.0) return true;                                            // stand apron + ploughed ring
+    if (p.x > 64.0 && p.x < 156.0 && p.y > -50.0 && p.y < 10.0) return true;      // Mega Bay + apron (MegaBayMesh)
+    if (p.x > 14.0 && p.x < 70.0 && abs(p.y) < 8.0) return true;                  // road bay → stand
     if (p.x > -421.0 && p.x < -369.0 && abs(p.y) < 21.0) return true;            // TV-1 pad + trench
     if (abs(p.x + 400.0) < 16.0 && abs(p.y + 300.0) < 16.0) return true;          // landing zone
     return false;

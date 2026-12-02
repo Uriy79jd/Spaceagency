@@ -82,6 +82,17 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var tv1SkirtMesh: GPUMesh?
     private var tv1SkirtBase: [Vertex] = []
     private var tv1LastDent: Float = 0
+    // BUILDER: procedural part meshes by CraftMesh.key (built on demand), the Mega Bay pieces, the weld ring
+    private var craftMeshes: [String: [(GPUMesh, Bool)]] = [:]     // (mesh, double-sided)
+    private var craftMeshLastUse: [String: Int] = [:]
+    private var bayGround: [GPUMesh] = []
+    private var bayWallsIn: [GPUMesh] = []
+    private var bayWallsOut: [GPUMesh] = []
+    private var bayDoors: [GPUMesh] = []
+    private var bayTopIn: [GPUMesh] = []
+    private var bayTopOut: [GPUMesh] = []
+    private var bayPlatform: [GPUMesh] = []
+    private var weldRing: GPUMesh?
 
     // targets
     private var hdrMSAA: MTLTexture?
@@ -497,6 +508,18 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
         }
         unitCylinder = GPUMesh(device: device, data: MeshBuilder.cylinder(radius: 1, height: 1, segments: 20), material: .polishedSteel)
+        func gpu(_ parts: [MeshPart], shadow: Bool = true) -> [GPUMesh] {
+            parts.compactMap { GPUMesh(device: device, data: $0.data, material: $0.material, castsShadow: shadow && $0.castsShadow) }
+        }
+        bayGround = gpu(MegaBayMesh.ground())
+        bayWallsIn = gpu(MegaBayMesh.walls(inner: true))
+        bayWallsOut = gpu(MegaBayMesh.walls(inner: false), shadow: false)
+        bayDoors = gpu(MegaBayMesh.doors())
+        bayTopIn = gpu(MegaBayMesh.top(inner: true))
+        bayTopOut = gpu(MegaBayMesh.top(inner: false))
+        bayPlatform = gpu(MegaBayMesh.platform())
+        weldRing = GPUMesh(device: device, data: MeshBuilder.torus(major: 1, minor: 0.018, majorSegments: 96, minorSegments: 6),
+                           material: Material(baseColor: Vec3(1, 0.7, 0.4), metallic: 0, roughness: 0.5, kind: .emissive), castsShadow: false)
         treeMesh = GPUMesh(device: device, data: TreeMesh.build(), material: .darkSteel, castsShadow: false)
     }
 
@@ -1336,7 +1359,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         if fs.outdoor && siteOn {
             let padModel = float4x4(translation: (F9PadSite.center - fs.cameraWorld).float)
             for m in f9PadMeshes where (!shadowPass || m.castsShadow) { drawMesh(enc, m, model: padModel, site: dither) }
+            if let bay = fs.bay { drawBay(enc, bay, fs: fs, shadowPass: shadowPass, dither: dither) }
         }
+        drawCraft(enc, fs: fs, shadowPass: shadowPass)
         let f9c = engine.tsrModel.config
         let nF9E = engine.tsrModel.engines.count
         let iF9Rvac = 1 + nF9E + 2
@@ -1395,6 +1420,87 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let eye = float4x4(translation: b) * rot * float4x4(scaling: Vec3(0.04, 0.06, 0.04))
                 drawMesh(enc, cyl, model: eye, materialOverride: .darkSteel)
             }
+        }
+    }
+
+    /// Mega Bay: static floor / mount / apron, unit-height walls and doors scaled to the current height, roof +
+    /// cranes riding on top, a work platform every 10 m. Cutaway (building inside): no outer cladding / roof.
+    private func drawBay(_ enc: MTLRenderCommandEncoder, _ bay: BayState, fs: FrameState, shadowPass: Bool, dither: Bool) {
+        let base = float4x4(translation: (bay.origin - fs.cameraWorld).float)
+        let H = bay.height
+        let doorH = max(H - MegaBayMesh.headerHeight, 1)
+        for m in bayGround where !shadowPass || m.castsShadow { drawMesh(enc, m, model: base, site: dither) }
+        let walls = base * float4x4(scaling: Vec3(1, H, 1))
+        for m in bayWallsIn where !shadowPass || m.castsShadow { drawMesh(enc, m, model: walls, site: dither) }
+        if !bay.cutaway { for m in bayWallsOut where !shadowPass || m.castsShadow { drawMesh(enc, m, model: walls, site: dither) } }
+        if !shadowPass { enc.setCullMode(.none) }
+        let doors = base * float4x4(scaling: Vec3(1, doorH, 1))
+        for m in bayDoors where !shadowPass || m.castsShadow { drawMesh(enc, m, model: doors, site: dither) }
+        if !shadowPass { enc.setCullMode(.back) }
+        let top = base * float4x4(translation: Vec3(0, H, 0))
+        for m in bayTopIn where !shadowPass || m.castsShadow { drawMesh(enc, m, model: top, site: dither) }
+        if !bay.cutaway { for m in bayTopOut where !shadowPass || m.castsShadow { drawMesh(enc, m, model: top, site: dither) } }
+        if !shadowPass {
+            var lv: Float = 10
+            while lv < H - 9 {
+                let pm = base * float4x4(translation: Vec3(0, lv, 0))
+                for m in bayPlatform { drawMesh(enc, m, model: pm, site: dither) }
+                lv += 10
+            }
+        }
+    }
+
+    /// Builder parts (in the bay, or a builder craft in flight) + the weld flash rings.
+    private func drawCraft(_ enc: MTLRenderCommandEncoder, fs: FrameState, shadowPass: Bool) {
+        guard !fs.craftDraws.isEmpty || !fs.welds.isEmpty else { return }
+        for d in fs.craftDraws {
+            if shadowPass && d.ghost { continue }
+            let key = CraftMesh.key(d.part, half: d.half)
+            var list = craftMeshes[key]
+            if list == nil {
+                var built: [(GPUMesh, Bool)] = []
+                for part in CraftMesh.build(d.part, half: d.half) {
+                    guard let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) else { continue }
+                    let twoSided = part.name.contains("Inner") || part.name.contains("Liner") || part.name.contains("fairing")
+                    built.append((m, twoSided))
+                }
+                craftMeshes[key] = built
+                list = built
+            }
+            craftMeshLastUse[key] = frameIndex
+            let liner: SIMD2<Float> = d.part.kind == .engine ? CraftMesh.linerRange(d.part.engine ?? .raptor3) : .zero
+            let hl: Float = d.pulse > 0 ? 2 + d.pulse : 0
+            for (m, twoSided) in list ?? [] where !shadowPass || m.castsShadow {
+                if twoSided && !shadowPass { enc.setCullMode(.none) }
+                if d.part.kind == .engine {
+                    drawMesh(enc, m, model: d.model, highlight: hl, ghost: d.ghost, wallTemp: d.glow.x, combustion: d.glow.y, extraZW: liner)
+                } else {
+                    drawMesh(enc, m, model: d.model, highlight: hl, ghost: d.ghost, combustion: d.frost)
+                }
+                if twoSided && !shadowPass { enc.setCullMode(.back) }
+            }
+        }
+        // weld flash: a white-hot ring at the seam that cools to orange and fades (~0.45 s)
+        if !shadowPass, let ring = weldRing {
+            for w in fs.welds {
+                let t = Float(w.age / WeldFX.life)
+                let heat: Float = (1 - t) * (1 - t)
+                let col: Vec3 = simd_mix(Vec3(1.0, 0.45, 0.12), Vec3(1.0, 0.92, 0.8), Vec3(repeating: heat)) * (60 * heat + 2)
+                let ax = simd_normalize(w.axis.float)
+                let up = Vec3(0, 1, 0)
+                let c = simd_cross(up, ax)
+                let sn = simd_length(c)
+                let rot: float4x4 = sn > 1e-5 ? float4x4(rotationAxis: c / sn, angle: atan2f(sn, simd_dot(up, ax))) : matrix_identity_float4x4
+                let r = Float(w.radius) * (1.0 + 0.04 * t) + 0.02
+                let model = float4x4(translation: (w.center - fs.cameraWorld).float) * rot * float4x4(scaling: Vec3(r, 1.5, r))
+                let mat = Material(baseColor: Vec3(1, 0.7, 0.4), metallic: 0, roughness: 0.5, kind: .emissive, emissive: col)
+                drawMesh(enc, ring, model: model, materialOverride: mat)
+            }
+        }
+        // evict meshes unused for ~10 s (resizing makes a new key per size)
+        if !shadowPass && craftMeshes.count > 40 {
+            let stale = craftMeshLastUse.filter { frameIndex - $0.value > 30 }.map { $0.key }
+            for k in stale { craftMeshes[k] = nil; craftMeshLastUse[k] = nil }
         }
     }
 

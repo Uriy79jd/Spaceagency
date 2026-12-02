@@ -30,6 +30,18 @@ final class SynthAudio {
     init() {
         dsp.startupSample = SynthAudio.loadSample("raptor_startup")
         dsp.loopSample = SynthAudio.loadSample("raptor_mainstage_loop")
+        let d = UserDefaults.standard
+        dsp.sfxVolume = Float(d.object(forKey: "sfxVolume") as? Double ?? 1.0)
+        dsp.musicVolume = Float(d.object(forKey: "musicVolume") as? Double ?? 0.6)
+    }
+
+    /// Settings sliders (0…1, persisted by the Settings screen).
+    func setSFXVolume(_ v: Double) { dsp.sfxVolume = Float(min(max(v, 0), 1)) }
+    func setMusicVolume(_ v: Double) { dsp.musicVolume = Float(min(max(v, 0), 1)) }
+    /// Ambient space music fades in on the welcome / menu screens and out in game.
+    func setMusicPlaying(_ on: Bool) {
+        if on && enabled { startIfNeeded() }
+        dsp.musicTarget = on ? 1 : 0
     }
 
     static func loadSample(_ name: String) -> [Float] {
@@ -72,6 +84,12 @@ final class SynthAudio {
         dsp.master = on ? 1 : 0
     }
 
+    /// Builder attach: short metallic click + clunk (one-shot, SFX volume).
+    func click() {
+        if enabled { startIfNeeded() }
+        dsp.triggerClick = true
+    }
+
     func update(_ p: SynthParams) {
         if enabled { startIfNeeded() }
         if p.ignitionEvents != lastIgnition {
@@ -92,7 +110,11 @@ final class SynthDSP {
     var target = SynthParams()
     var triggerIgnition = false
     var triggerPop = false
+    var triggerClick = false
     var master: Float = 1
+    var sfxVolume: Float = 1
+    var musicVolume: Float = 0.6
+    var musicTarget: Float = 0
     var sampleRate: Float = 48_000
     var startupSample: [Float] = []
     var loopSample: [Float] = []
@@ -110,7 +132,23 @@ final class SynthDSP {
     private var phase1: Float = 0, phase2: Float = 0, phase3: Float = 0, rumbleP1: Float = 0, rumbleP2: Float = 0
     private var crackle: Float = 0
     // one-shots
-    private var ignT: Float = 10, popT: Float = 10
+    private var ignT: Float = 10, popT: Float = 10, clickT: Float = 10
+    // ambient music (generative pad: two chord layers crossfading, sine-table oscillators, feedback echo)
+    private var musicGain: Float = 0
+    private var musicTime: Double = 0
+    private var padPhase = [Float](repeating: 0, count: 30)
+    private var echo = [Float](repeating: 0, count: 48_000)
+    private var echoIdx = 0
+    private var windLP: Float = 0
+    private static let sineTable: [Float] = (0..<4096).map { sinf(Float($0) / 4096 * 2 * .pi) }
+    /// Chord progression (Hz): Dm9, Bbmaj7, Fmaj7(add9), C6/9 — open voicings, low register; 14 s each.
+    private static let chords: [[Float]] = [
+        [73.42, 110.00, 174.61, 261.63, 329.63],
+        [58.27, 87.31, 146.83, 220.00, 293.66],
+        [87.31, 130.81, 164.81, 220.00, 392.00],
+        [65.41, 98.00, 146.83, 220.00, 293.66],
+    ]
+    private static let chordLength: Double = 14
     // samples
     private var startupPos: Double = -1
     private var loopPos: Double = 0
@@ -148,6 +186,10 @@ final class SynthDSP {
             startupGain = 1
         }
         if triggerPop { triggerPop = false; popT = 0 }
+        if triggerClick { triggerClick = false; clickT = 0 }
+        let table = SynthDSP.sineTable
+        let chords = SynthDSP.chords
+        let musicOn = musicGain > 0.0005 || musicTarget > 0
         let kSlow = 1 - expf(-dt / 0.06)
         let kFast = 1 - expf(-dt / 0.015)
         let sampleStep = Double(sampleSR / sr)
@@ -249,8 +291,60 @@ final class SynthDSP {
             delayIdx = (delayIdx + 1) % delay.count
             out += delayed * 0.32 * ground + lpRoar2 * 0.25 * ground * comb
 
-            // master, distance, soft clip
-            out = tanhf(out * dist * masterS * 1.1)
+            // master, distance, soft clip (rocket / site sounds scale with the SFX slider)
+            out = tanhf(out * dist * masterS * 1.1) * sfxVolume
+
+            // builder attach: metallic click (bright pings + noise tick) and a soft low clunk, second "clack" at 55 ms
+            if clickT < 0.35 {
+                let c1: Float = wn * expf(-clickT / 0.0025) * 0.6
+                let ping: Float = (sinf(2 * .pi * 2450 * clickT) * 0.5 + sinf(2 * .pi * 3720 * clickT) * 0.3) * expf(-clickT / 0.03)
+                let clunk: Float = sinf(2 * .pi * (120 - 60 * clickT) * clickT) * expf(-clickT / 0.07) * 0.55
+                let t2: Float = clickT - 0.055
+                let c2: Float = t2 > 0 ? (wn * expf(-t2 / 0.002) * 0.3 + sinf(2 * .pi * 1900 * t2) * expf(-t2 / 0.02) * 0.25) : 0
+                out += (c1 + ping * 0.35 + clunk + c2) * 0.5 * sfxVolume * masterS
+                clickT += dt
+            }
+
+            // ambient space pad (welcome / menu screens)
+            if musicOn {
+                musicGain += (musicTarget - musicGain) * (1 - expf(-dt / 1.2))
+                musicTime += Double(dt)
+                let cl = SynthDSP.chordLength
+                let pos: Double = musicTime / cl
+                let ci = Int(pos) % chords.count
+                let ni = (ci + 1) % chords.count
+                let frac = Float(pos - floor(pos))
+                // hold, then a 4 s cosine crossfade into the next chord
+                let xf: Float = frac < 0.72 ? 0 : (1 - cosf((frac - 0.72) / 0.28 * .pi)) * 0.5
+                var pad: Float = 0
+                for layer in 0..<2 {
+                    let chord = layer == 0 ? chords[ci] : chords[ni]
+                    let lg: Float = layer == 0 ? 1 - xf : xf
+                    if lg < 0.001 { continue }
+                    for (v, f0) in chord.enumerated() {
+                        // three slightly detuned voices per note, slow breathing amplitude
+                        let breath: Float = 0.75 + 0.25 * sinf(Float(musicTime) * (0.11 + 0.03 * Float(v)) + Float(v))
+                        let vg: Float = (v == 0 ? 0.9 : 0.55 / Float(v)) * breath
+                        for d in 0..<3 {
+                            let idx = layer * 15 + v * 3 + d
+                            let det: Float = 1 + (Float(d) - 1) * 0.0018
+                            padPhase[idx] += f0 * det * dt
+                            padPhase[idx] -= floorf(padPhase[idx])
+                            pad += table[Int(padPhase[idx] * 4095)] * vg * lg
+                        }
+                    }
+                }
+                pad *= 0.06
+                // faint solar-wind noise bed
+                windLP += (wn - windLP) * 0.004
+                pad += windLP * 0.6 * (0.6 + 0.4 * sinf(Float(musicTime) * 0.07))
+                // long feedback echo for space
+                let e = echo[echoIdx]
+                echo[echoIdx] = pad + e * 0.48
+                echoIdx = (echoIdx + 1) % min(echo.count, Int(0.43 * sr))
+                pad += e * 0.35
+                out += tanhf(pad * 1.4) * 0.5 * musicGain * musicVolume * masterS
+            }
             l[i] = out
             r?[i] = out
         }
