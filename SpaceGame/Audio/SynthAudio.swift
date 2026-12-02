@@ -38,7 +38,8 @@ final class SynthAudio {
     /// Settings sliders (0…1, persisted by the Settings screen).
     func setSFXVolume(_ v: Double) { dsp.sfxVolume = Float(min(max(v, 0), 1)) }
     func setMusicVolume(_ v: Double) { dsp.musicVolume = Float(min(max(v, 0), 1)) }
-    /// Ambient space music fades in on the welcome / menu screens and out in game.
+    /// Ambient space music: one generative pad in this one shared player, started once at launch and left running
+    /// through every scene (menu, builder, flight, test stand) so it never restarts; Settings music volume scales it.
     func setMusicPlaying(_ on: Bool) {
         if on && enabled { startIfNeeded() }
         dsp.musicTarget = on ? 1 : 0
@@ -74,6 +75,20 @@ final class SynthAudio {
         engine.connect(node, to: engine.mainMixerNode, format: fmt)
         engine.mainMixerNode.outputVolume = enabled ? 1 : 0
         do { try engine.start() } catch { started = false }
+        // a phone call / Siri interrupts the session: resume the same engine (the music carries on where it was)
+        let nc = NotificationCenter.default
+        let box = WeakSynthAudio(self)
+        let resume: @Sendable (Notification) -> Void = { _ in
+            DispatchQueue.main.async { box.audio?.resumeAfterInterruption() }
+        }
+        nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil, using: resume)
+        nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: nil, using: resume)
+    }
+
+    fileprivate func resumeAfterInterruption() {
+        guard started, enabled, !engine.isRunning else { return }
+        try? AVAudioSession.sharedInstance().setActive(true)
+        try? engine.start()
     }
 
     func setEnabled(_ on: Bool) {
@@ -90,6 +105,12 @@ final class SynthAudio {
         dsp.triggerClick = true
     }
 
+    /// UI one-shot (UIFeedback.play): queued to the render thread, mixed at the SFX volume.
+    func uiSound(_ s: UISound, pitch: Double = 1) {
+        if enabled { startIfNeeded() }
+        dsp.queueUI(s, pitch: Float(min(max(pitch, 0.5), 2)))
+    }
+
     func update(_ p: SynthParams) {
         if enabled { startIfNeeded() }
         if p.ignitionEvents != lastIgnition {
@@ -102,6 +123,12 @@ final class SynthAudio {
         }
         dsp.target = p
     }
+}
+
+/// Weak handle for notification callbacks (Sendable box; the callback hops to the main queue).
+private final class WeakSynthAudio: @unchecked Sendable {
+    weak var audio: SynthAudio?
+    init(_ a: SynthAudio) { audio = a }
 }
 
 /// Runs on the audio render thread. Parameter fields are written from the main thread; single-word
@@ -157,6 +184,75 @@ final class SynthDSP {
     // slapback delay (ground reflection)
     private var delay = [Float](repeating: 0, count: 4096)
     private var delayIdx = 0
+    // UI one-shots: a small lock-free queue (main thread writes, render thread reads; single-word races are benign)
+    // feeding four voices. Entry = kind | pitch × 1000 << 8.
+    private let uiQueue = UnsafeMutablePointer<Int32>.allocate(capacity: 16)
+    private var uiWrite = 0
+    private var uiRead = 0
+    private var uiKind = [Int32](repeating: -1, count: 4)
+    private var uiT = [Float](repeating: 0, count: 4)
+    private var uiPitch = [Float](repeating: 1, count: 4)
+    private var uiNext = 0
+    static let uiGain: Float = 0.42
+
+    func queueUI(_ s: UISound, pitch: Float) {
+        let p = Int32(min(max(pitch, 0.5), 2) * 1000)
+        uiQueue[uiWrite & 15] = s.rawValue | (p << 8)
+        uiWrite &+= 1
+    }
+
+    /// Seconds a UI voice lasts.
+    private static func uiDuration(_ k: Int32) -> Float {
+        switch k {
+        case 1: return 0.75          // primary chime
+        case 2, 3: return 0.16
+        case 5: return 0.03
+        case 6: return 0.12
+        default: return 0.09
+        }
+    }
+
+    /// One sample of a UI voice at time t (s). Short, punchy, game-like: tonal pops, two-note toggles, a chime.
+    private func uiSample(_ k: Int32, _ t: Float, _ pitch: Float, _ wn: Float) -> Float {
+        let tau: Float = 2 * .pi
+        switch k {
+        case 0:   // tap: soft pop, pitch dropping 900 → 520 Hz, tiny transient
+            let f: Float = (520 + 380 * expf(-t / 0.012)) * pitch
+            let ph: Float = tau * f * t
+            return (sinf(ph) + 0.25 * sinf(2 * ph)) * expf(-t / 0.028) * 0.55 + wn * expf(-t / 0.0015) * 0.15
+        case 1:   // primary: bright chime, G major arpeggio with a shimmer
+            let notes: [Float] = [783.99, 987.77, 1174.66, 1567.98]
+            var out: Float = 0
+            for (i, f0) in notes.enumerated() {
+                let t0: Float = t - Float(i) * 0.045
+                if t0 <= 0 { continue }
+                let f: Float = f0 * pitch
+                let env: Float = expf(-t0 / 0.22) * min(t0 / 0.004, 1)
+                out += (sinf(tau * f * t0) + 0.35 * sinf(tau * f * 2.003 * t0) + 0.12 * sinf(tau * f * 3.01 * t0)) * env
+            }
+            return out * 0.32 + wn * expf(-t / 0.002) * 0.12
+        case 2, 3: // toggle on (rising) / off (falling): two quick notes
+            let up = k == 2
+            let first: Float = up ? 660 : 880
+            let second: Float = up ? 990 : 587
+            let t2: Float = t - 0.05
+            var out: Float = sinf(tau * first * pitch * t) * expf(-t / 0.03)
+            if t2 > 0 { out += sinf(tau * second * pitch * t2) * expf(-t2 / 0.045) * min(t2 / 0.003, 1) }
+            return out * 0.42
+        case 4:   // back / close: rounder, lower pop
+            let f: Float = (300 + 260 * expf(-t / 0.015)) * pitch
+            return sinf(tau * f * t) * expf(-t / 0.035) * 0.6 + wn * expf(-t / 0.002) * 0.1
+        case 5:   // detent: tiny tick
+            let f: Float = 2300 * pitch
+            return sinf(tau * f * t) * expf(-t / 0.006) * 0.35 + wn * expf(-t / 0.0008) * 0.25
+        case 6:   // snap: stronger tick with tone
+            let f: Float = 1320 * pitch
+            return (sinf(tau * f * t) + 0.6 * sinf(tau * f * 1.335 * t)) * expf(-t / 0.03) * 0.42 + wn * expf(-t / 0.0015) * 0.3
+        default:  // select: bubbly upward blip 700 → 1050 Hz
+            let f: Float = (1050 - 350 * expf(-t / 0.02)) * pitch
+            return sinf(tau * f * t) * expf(-t / 0.035) * min(t / 0.003, 1) * 0.5
+        }
+    }
 
     @inline(__always) private func noise() -> Float {
         seed = seed &* 1664525 &+ 1013904223
@@ -187,6 +283,16 @@ final class SynthDSP {
         }
         if triggerPop { triggerPop = false; popT = 0 }
         if triggerClick { triggerClick = false; clickT = 0 }
+        while uiRead != uiWrite {
+            let e = uiQueue[uiRead & 15]
+            uiRead &+= 1
+            let v = uiNext & 3
+            uiNext &+= 1
+            uiKind[v] = e & 0xff
+            uiT[v] = 0
+            uiPitch[v] = Float(e >> 8) / 1000
+        }
+        let uiActive = uiKind.contains { $0 >= 0 }
         let table = SynthDSP.sineTable
         let chords = SynthDSP.chords
         let musicOn = musicGain > 0.0005 || musicTarget > 0
@@ -305,7 +411,18 @@ final class SynthDSP {
                 clickT += dt
             }
 
-            // ambient space pad (welcome / menu screens)
+            // UI one-shots (buttons, toggles, detents, part taps) at the SFX volume
+            if uiActive {
+                var ui: Float = 0
+                for v in 0..<4 where uiKind[v] >= 0 {
+                    ui += uiSample(uiKind[v], uiT[v], uiPitch[v], wn)
+                    uiT[v] += dt
+                    if uiT[v] > SynthDSP.uiDuration(uiKind[v]) { uiKind[v] = -1 }
+                }
+                out += ui * SynthDSP.uiGain * sfxVolume * masterS
+            }
+
+            // ambient space pad (one continuous player: menu, builder, flight, stand)
             if musicOn {
                 musicGain += (musicTarget - musicGain) * (1 - expf(-dt / 1.2))
                 musicTime += Double(dt)

@@ -15,11 +15,13 @@ enum Theme {
     static let ink = Color(red: 0.11, green: 0.14, blue: 0.20)
     static let inkSoft = Color(red: 0.11, green: 0.14, blue: 0.20).opacity(0.55)
     static let inkFaint = Color(red: 0.11, green: 0.14, blue: 0.20).opacity(0.12)
-    static let accent = Color(red: 0.12, green: 0.55, blue: 1.0)          // = the 3-D tap pulse blue
-    static let accentBright = Color(red: 0.10, green: 0.86, blue: 1.0)
-    static let warn = Color(red: 1.0, green: 0.55, blue: 0.10)
-    static let danger = Color(red: 0.92, green: 0.22, blue: 0.20)
-    static let good = Color(red: 0.16, green: 0.74, blue: 0.42)
+    /// RGB shared with the renderer (Engine/StyleTokens.swift: steering rings use the same blue / orange / green).
+    static func rgb(_ v: SIMD3<Double>) -> Color { Color(red: v.x, green: v.y, blue: v.z) }
+    static let accent = rgb(StyleTokens.accent)            // = the 3-D tap pulse blue, the pitch ring
+    static let accentBright = rgb(StyleTokens.accentBright)
+    static let warn = rgb(StyleTokens.warn)                // = the heading ring
+    static let danger = rgb(StyleTokens.danger)            // = retrograde
+    static let good = rgb(StyleTokens.good)                // = prograde
     static let shadow = Color.black.opacity(0.22)
     static let scrim = Color.black.opacity(0.25)
     static let primaryGradient = LinearGradient(colors: [accentBright, accent], startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -46,14 +48,15 @@ enum Theme {
     static let bevel = LinearGradient(colors: [Color.white.opacity(0.8), Color.white.opacity(0.0), Color.black.opacity(0.15)],
                                       startPoint: .top, endPoint: .bottom)
     /// Stainless part thumbnails (PartGlyph).
-    static let steel = Theme.steel
-    static let steelLine = Theme.steelLine
-    static let steelDark = Theme.steelDark
+    static let steel = LinearGradient(colors: [Color(white: 0.95), Color(white: 0.62), Color(white: 0.88)],
+                                      startPoint: .leading, endPoint: .trailing)
+    static let steelLine = Color(white: 0.5)
+    static let steelDark = Color(white: 0.35)
     static let glyphMid = Color(white: 0.42)
     static let glyphDeep = Color(white: 0.22)
     static let glyphLight = Color(white: 0.92)
-    static let payloadGold = Theme.payloadGold
-    static let payloadPanel = Theme.payloadPanel
+    static let payloadGold = Color(red: 0.86, green: 0.66, blue: 0.25)
+    static let payloadPanel = Color(red: 0.15, green: 0.2, blue: 0.4)
 
     /// Propellant colour (fuel bars, inspector pills).
     static func fuel(_ name: String) -> Color {
@@ -100,12 +103,54 @@ extension EnvironmentValues {
 
 // MARK: haptics
 
+/// UI feedback = a short game-style sound (SynthAudio via UIFeedback, Settings SFX volume) + a light haptic
+/// (Settings haptics). Every Theme widget calls this; screens never make their own clicks.
 enum Haptics {
     private static let light = UIImpactFeedbackGenerator(style: .light)
     private static let rigid = UIImpactFeedbackGenerator(style: .rigid)
-    static func tap() { if GameSettings.haptics { light.impactOccurred() } }
-    /// Part snapped / welded on.
+    private static let medium = UIImpactFeedbackGenerator(style: .medium)
+    private static let selection = UISelectionFeedbackGenerator()
+
+    /// Connect the UIKit generators to UIFeedback (ContentView calls it once; GameEngine's 3-D taps use it too).
+    static func install() {
+        UIFeedback.haptic = { s in fire(s) }
+    }
+
+    static func fire(_ s: UISound) {
+        switch s.hapticWeight {
+        case 0: selection.selectionChanged()
+        case 1: light.impactOccurred(intensity: 0.75)
+        case 2: rigid.impactOccurred(intensity: 0.9)
+        default: medium.impactOccurred()
+        }
+    }
+
+    /// Sound + haptic of a kind (pitch shifts detent ticks).
+    static func play(_ s: UISound, pitch: Double = 1) {
+        if UIFeedback.haptic == nil { install() }
+        UIFeedback.play(s, pitch: pitch)
+    }
+    /// Plain button / menu item / card / tab.
+    static func tap() { play(.tap) }
+    /// Back / close / dismiss.
+    static func back() { play(.back) }
+    /// LAUNCH / STAGE / PLAY.
+    static func primary() { play(.primary) }
+    /// Toggle switched to `on`.
+    static func toggle(_ on: Bool) { play(on ? .toggleOn : .toggleOff) }
+    /// Detent tick (slider / ring); `fraction` 0…1 raises the pitch a little.
+    static func detent(_ fraction: Double = 0.5) { play(.detent, pitch: 0.8 + 0.5 * min(max(fraction, 0), 1)) }
+    /// Strong detent (end stop, snap to prograde / retrograde).
+    static func lock() { play(.snap) }
+    /// Part snapped / welded on (the weld click itself is SynthAudio.click()).
     static func snap() { if GameSettings.haptics { rigid.impactOccurred(intensity: 0.9) } }
+}
+
+extension Theme {
+    /// Glyphs that mean back / close (their buttons get the back sound).
+    static func isBackSymbol(_ s: String) -> Bool {
+        s.contains("xmark") || s == "chevron.left" || s == "arrow.backward" || s.hasPrefix("arrow.uturn.backward")
+    }
 }
 
 // MARK: card
@@ -139,11 +184,13 @@ struct IconButton: View {
     var label: String? = nil
     var active = false
     var enabled = true
+    /// A switch (Events, Map, Rings…): toggle-on / toggle-off sounds instead of the plain tap.
+    var toggles = false
     let action: () -> Void
 
     var body: some View {
         Button {
-            Haptics.tap()
+            if toggles { Haptics.toggle(!active) } else if Theme.isBackSymbol(symbol) { Haptics.back() } else { Haptics.tap() }
             action()
         } label: {
             VStack(spacing: 2 * s) {
@@ -191,7 +238,7 @@ struct GlowButton: View {
 
     var body: some View {
         Button {
-            Haptics.tap()
+            Haptics.primary()
             action()
         } label: {
             HStack(spacing: 6 * s) {
@@ -231,7 +278,7 @@ struct SoftButton: View {
     let action: () -> Void
     var body: some View {
         Button {
-            Haptics.tap()
+            if let sy = symbol, Theme.isBackSymbol(sy) { Haptics.back() } else { Haptics.tap() }
             action()
         } label: {
             HStack(spacing: 4 * s) {
@@ -412,7 +459,7 @@ struct DraggablePanel<Content: View>: View {
                             drag = .zero
                             withAnimation(Theme.spring) { offset = clamp(total, snap: true) }
                             UserDefaults.standard.set("\(offset.width),\(offset.height)", forKey: key)
-                            Haptics.tap()
+                            Haptics.detent()
                         }
                 )
             content
@@ -569,7 +616,7 @@ struct SmallIconButton: View {
     let action: () -> Void
     var body: some View {
         Button {
-            Haptics.tap()
+            if Theme.isBackSymbol(symbol) { Haptics.back() } else { Haptics.tap() }
             action()
         } label: {
             Image(systemName: symbol).font(Theme.icon(11 * s)).foregroundColor(tint)
@@ -647,7 +694,10 @@ struct ToggleRow: View {
     let title: String
     @Binding var isOn: Bool
     var body: some View {
-        Toggle(isOn: $isOn) {
+        Toggle(isOn: Binding(get: { isOn }, set: { v in
+            if v != isOn { Haptics.toggle(v) }
+            isOn = v
+        })) {
             Text(title).font(Theme.label(9.5 * s)).foregroundColor(Theme.ink).lineLimit(1).minimumScaleFactor(0.7)
         }
         .tint(Theme.accent)
@@ -669,7 +719,13 @@ struct SliderRow: View {
                 Spacer()
                 Text(valueText).font(Theme.number(9.5 * s)).monospacedDigit().foregroundColor(Theme.accent)
             }
-            Slider(value: $value, in: range).tint(Theme.accent)
+            Slider(value: Binding(get: { value }, set: { v in
+                let span: Double = max(range.upperBound - range.lowerBound, 1e-9)
+                let a = Int(((value - range.lowerBound) / span * 10).rounded(.down))
+                let b = Int(((v - range.lowerBound) / span * 10).rounded(.down))
+                if a != b { Haptics.detent((v - range.lowerBound) / span) }
+                value = v
+            }), in: range).tint(Theme.accent)
         }
     }
 }
@@ -718,9 +774,13 @@ struct VerticalSlider: View {
                 .gesture(DragGesture(minimumDistance: 0).onChanged { d in
                     let v = Double(min(1, max(0, 1 - d.location.y / max(h, 1))))
                     value = v
-                    let tick = Int(v * 10)
-                    if tick != lastTick { lastTick = tick; Haptics.tap() }
-                })
+                    // a tick + click every 10 % (pitch rises with the value), a firmer one at the end stops
+                    let tick = Int((v * 10).rounded(.down))
+                    if tick != lastTick {
+                        if lastTick >= 0 { if tick == 0 || tick == 10 { Haptics.lock() } else { Haptics.detent(v) } }
+                        lastTick = tick
+                    }
+                }.onEnded { _ in lastTick = -1 })
             }
             .frame(width: 30 * s)
             .frame(height: height * s)
@@ -732,7 +792,7 @@ struct VerticalSlider: View {
     }
     private func quick(_ t: String, _ v: Double) -> some View {
         Button {
-            Haptics.tap()
+            Haptics.lock()
             value = v
         } label: {
             Text(t).font(Theme.label(8 * s)).foregroundColor(Theme.accent)
@@ -891,7 +951,7 @@ struct ModalCard<Content: View>: View {
     }
     var body: some View {
         ZStack {
-            Theme.scrim.ignoresSafeArea().onTapGesture { dismiss() }
+            Theme.scrim.ignoresSafeArea().onTapGesture { Haptics.back(); dismiss() }
             Card(padding: 12) { content }
         }
         .transition(.scale.combined(with: .opacity))

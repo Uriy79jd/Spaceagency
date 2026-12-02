@@ -108,11 +108,12 @@ struct BuilderUI: View {
                 engine.builderEdit { $0.symmetry = steps[(i + 1) % steps.count] }
             }
             if !tight || !trayOpen {
-                IconButton(symbol: "bolt.circle", label: "Actions", active: showActions) { showActions.toggle() }
-                IconButton(symbol: "square.stack.3d.up", label: "Stages", active: showStages) { showStages.toggle() }
+                IconButton(symbol: "bolt.circle", label: "Actions", active: showActions, toggles: true) { showActions.toggle() }
+                IconButton(symbol: "square.stack.3d.up", label: "Stages", active: showStages, toggles: true) { showStages.toggle() }
             }
             Spacer(minLength: 4)
             Button {
+                Haptics.tap()
                 nameDraft = b.craftName
                 renaming = true
             } label: {
@@ -369,7 +370,13 @@ struct BuilderUI: View {
                 Text(unit == "m" ? GameSettings.length(value) : String(format: "%.1f %@", value, unit))
                     .font(Theme.number(9.5 * s)).monospacedDigit().foregroundColor(Theme.accent)
             }
-            Slider(value: Binding(get: { min(max(value, range.lowerBound), range.upperBound) }, set: { set($0, 1) }),
+            Slider(value: Binding(get: { min(max(value, range.lowerBound), range.upperBound) }, set: { v in
+                       let span: Double = max(range.upperBound - range.lowerBound, 1e-9)
+                       if Int(((value - range.lowerBound) / span * 10).rounded(.down)) != Int(((v - range.lowerBound) / span * 10).rounded(.down)) {
+                           Haptics.detent((v - range.lowerBound) / span)
+                       }
+                       set(v, 1)
+                   }),
                    in: range, onEditingChanged: { editing in set(value, editing ? 0 : 2) })
                 .tint(Theme.accent)
         }
@@ -445,6 +452,7 @@ struct BuilderUI: View {
                                 HStack(spacing: 2) {
                                     NumberBadge(number: i + 1)
                                     Button {
+                                        Haptics.tap()
                                         actionDraft = a.name
                                         renameActionID = a.id
                                     } label: {

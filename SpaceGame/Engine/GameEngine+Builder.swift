@@ -90,7 +90,9 @@ extension GameEngine {
                 builder.select(h.id)
                 builderFocusOn(h.id)
             }
+            UIFeedback.play(.select)                // the shared UI click + light haptic (blue pulse on the part)
         } else {
+            if builder.selected != nil { UIFeedback.play(.back) }
             builder.select(nil)
         }
         pushBuilderUI(force: true)

@@ -67,6 +67,7 @@ struct ContentView: View {
             .frame(width: outer.size.width, height: outer.size.height)
             .environment(\.uiScale, sc)
         }
+        .onAppear { Haptics.install() }
         .onChange(of: ui.altitudeSlider) { _, _ in controller.engine.applyAltitude() }
         .onChange(of: soundEnabled) { _, on in controller.engine.audio.setEnabled(on) }
         .statusBarHidden(true)
@@ -169,8 +170,8 @@ struct ContentView: View {
                 // the engine owns the site (and persists it); the UI only asks for the next one
                 controller.engine.cycleSite()
             }
-            IconButton(symbol: ui.uiHidden ? "eye" : "eye.slash", label: ui.uiHidden ? "Show UI" : "Hide UI") { ui.uiHidden.toggle() }
-            IconButton(symbol: soundEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill", label: "Sound") { soundEnabled.toggle() }
+            IconButton(symbol: ui.uiHidden ? "eye" : "eye.slash", label: ui.uiHidden ? "Show UI" : "Hide UI", active: ui.uiHidden, toggles: true) { ui.uiHidden.toggle() }
+            IconButton(symbol: soundEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill", label: "Sound", active: !soundEnabled, toggles: true) { soundEnabled.toggle() }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 0) {
                 SceneText(text: "SPACE AGENCY", size: 11)
