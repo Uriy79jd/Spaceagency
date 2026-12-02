@@ -337,18 +337,9 @@ final class Builder {
             }
             var d = CraftDraw(part: p, model: m)
             let isSel = (p.id == selected || multi.contains(p.id)) && drag == nil
-            if isSel { d.pulse = 0.08 + 0.25 * pulse }          // gentle breathing; the shell carries the selection
+            // Juno selection shell: a steady translucent cyan fresnel shell with a slow, subtle breath (PBR.metal)
+            if isSel { d.pulse = 0.55 + 0.25 * pulse }
             out.append(d)
-            if isSel {
-                // Juno selection: a translucent cyan shell a little larger than the part (the ghost pass)
-                let grow: Float = 1 + Float(0.12 / max(p.outerRadius, 0.3))
-                let mid: Float = Float((p.bottomY + p.topY) / 2)
-                let shell: float4x4 = m * float4x4(translation: Vec3(0, mid, 0)) * float4x4(scaling: Vec3(grow, 1 + 0.06 / max(Float(p.topY - p.bottomY), 0.5), grow))
-                    * float4x4(translation: Vec3(0, -mid, 0))
-                var sd = CraftDraw(part: p, model: shell)
-                sd.ghost = true
-                out.append(sd)
-            }
         }
         // dragged part(s): at the snap target (solid + rim) or floating under the finger (ghost)
         if let dr = drag {

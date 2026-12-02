@@ -485,16 +485,23 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
     // selection highlight: thin fresnel rim (0 < w ≤ 1); builder tap pulse (w = 2 + pulse 0..1): the whole part
     // fades in and out blue with a bright rim, readable in the bay light and outdoors
     if (d.params.w > 1.5) {
+        // Juno-style selection shell: the part reads through a cyan (StyleTokens accent #18B4E8) glassy layer,
+        // clear in the middle, bright at the silhouette, a fine edge line where the surface turns away
         float pz = clamp(d.params.w - 2.0, 0.0, 1.0);
-        float rimS = pow(1.0 - NoV, 2.0);
-        float3 blue = float3(0.12, 0.45, 1.0) * (0.45 + 1.6 * rimS) * max(f.sky.w, 0.35) * 1.4;
-        color = mix(color, color * 0.45 + blue, pz * 0.7);
+        float rimS = pow(1.0 - NoV, 1.6);
+        float edge = smoothstep(0.82, 0.97, 1.0 - NoV);
+        float3 cyan = float3(0.094, 0.706, 0.910);
+        float lit = max(f.sky.w, 0.35);
+        float3 shell = cyan * (0.25 + 1.5 * rimS + 1.2 * edge) * lit;
+        color = mix(color, color * 0.6 + shell, pz * (0.35 + 0.45 * rimS));
     } else if (d.params.w > 0.0) {
         float rim = pow(1.0 - NoV, 3.0);
         color += float3(0.25, 0.55, 1.0) * rim * d.params.w * 1.2;
     }
     if (d.extra.x > 0.5) {
-        color = mix(color, float3(0.3, 0.6, 1.0) * 0.6, 0.35);
+        // dragged part not attached yet: cyan ghost
+        float rimG = pow(1.0 - NoV, 2.0);
+        color = mix(color, float3(0.094, 0.706, 0.910) * (0.45 + 0.8 * rimG), 0.45);
     }
     // tapped TSR part: everything inside its capped cylinder pulses blue (+ a brighter fresnel rim)
     if (f.selB.w > 0.0) {
@@ -508,7 +515,7 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         float outAx = max(-sAx, sAx - L);
         float inside = (1.0 - smoothstep(rr + 0.02, rr + 0.08, rad)) * (1.0 - smoothstep(0.0, 0.06, outAx));
         float rimS = pow(1.0 - NoV, 2.0);
-        float3 blue = float3(0.15, 0.45, 1.0) * (0.5 + 0.9 * rimS) * max(f.sky.w, 0.3);
+        float3 blue = float3(0.094, 0.706, 0.910) * (0.5 + 0.9 * rimS) * max(f.sky.w, 0.3);   // accent cyan
         color = mix(color, color * 0.55 + blue, inside * f.selB.w * 0.6);
     }
     // light haze in the hangar air
