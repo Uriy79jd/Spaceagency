@@ -66,14 +66,37 @@ struct RingUniforms {
     float4 centre;           // xyz ring centre (camera-relative), w radius: the half behind the craft fades
 };
 
-// Reentry plasma sheath + ionised wake around one vehicle body (Plasma.metal). Mirrors PlasmaUniforms in
-// Renderer/ShaderTypes.swift (5 × float4 = 80 B, same order).
+// Reentry bow shock (windward only, thin, analytic) around one vehicle body (Plasma.metal plasmaFragment). Mirrors
+// PlasmaUniforms in Renderer/ShaderTypes.swift (5 × float4 = 80 B, same order).
 struct PlasmaUniforms {
     float4 a;                // xyz camera-relative body base (engine end), w hull radius (m)
     float4 b;                // xyz camera-relative body top (nose), w glow strength 0..1 (F9Body.plasma)
     float4 flow;             // xyz unit direction the air streams past the body (= −air-relative velocity), w speed km/s
-    float4 boundsMin;        // camera-relative AABB of the proxy box, w march steps
+    float4 boundsMin;        // camera-relative AABB of the proxy box, w noise octaves (quality tier 1..3)
     float4 boundsMax;        // w time (s, wrapped)
+};
+
+// Reentry heating ON the vehicle's own surfaces (ReentryHeat.metal: additive pass over the hull meshes, one per
+// glowing body, shared by every draw of that body). Mirrors HeatUniforms in Renderer/ShaderTypes.swift (5 × float4 = 80 B).
+struct HeatUniforms {
+    float4 flow;             // xyz unit direction the air streams past the body (= −air-relative velocity), w speed km/s
+    float4 centre;           // xyz camera-relative hull centre, w hull half extent along the flow (m)
+    float4 heat;             // x plasma 0..1 (F9Body.plasma), y peak skin temperature K, z dynamic pressure 0..1 (log), w time (s, wrapped)
+    float4 shape;            // x hull radius (m), y hull length (m), z noise octaves (quality 1..3), w per-body seed
+    float4 axis;             // xyz hull axis (engine end → nose), w stagnation heat flux 0..1 (log, 20 kW/m² → 3 MW/m²)
+};
+
+// Plasma trail / ionised wake ribbon (Plasma.metal trailVertex/trailFragment). One point of a body's position history,
+// camera-relative (double-precision history on the CPU, floating-origin safe). Mirrors TrailPoint (2 × float4 = 32 B).
+struct TrailPoint {
+    float4 pos;              // xyz camera-relative centre, w trail radius here (m)
+    float4 info;             // x distance from the head along the trail (m), y glow 0..1, z age (s), w smoke 0..1
+};
+// Per-trail parameters. Mirrors TrailUniforms (3 × float4 = 48 B).
+struct TrailUniforms {
+    float4 p;                // x point count, y speed km/s (now), z time (s, wrapped), w seed
+    float4 q;                // x ionisation 0..1 (speed → pink/violet), y noise octaves 1..3, z head glow 0..1, w total length (m)
+    float4 r;                // x minimum on-screen half width (px), yzw unused
 };
 
 // GPU particle state (one slot of the fixed-size ring buffer). Mirrors GPUParticle in Engine/Particles.swift.
