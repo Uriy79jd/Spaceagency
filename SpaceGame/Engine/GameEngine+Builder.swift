@@ -84,8 +84,12 @@ extension GameEngine {
     func builderTap(at p: CGPoint) {
         let ray = camera.ray(at: p, viewSize: viewSize)
         if let h = builder.pick(ray) {
-            builder.select(h.id)
-            builderFocusOn(h.id)
+            if builder.multiSelect && builder.selected != nil {
+                builder.toggleMulti(h.id)          // multi-select: add / remove, inspector stays on its part
+            } else {
+                builder.select(h.id)
+                builderFocusOn(h.id)
+            }
         } else {
             builder.select(nil)
         }

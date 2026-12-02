@@ -64,6 +64,8 @@ struct BuilderUIState: Equatable {
     var actions: [BuilderActionRow] = []
     var selectedActions: [Int] = []        // action ids the selected part belongs to
     var selectedActionable = false
+    var selectionCount = 0                 // inspector part + multi-selected parts
+    var multiSelect = false
     var toast: String? = nil
     var attachCount = 0               // bumps on every attach (haptic + click in the UI)
     var preflight: CraftFlightPlan.Preflight? = nil
@@ -73,6 +75,7 @@ struct BuilderActionRow: Equatable, Identifiable {
     var id: Int
     var name: String
     var parts: [BuilderActionPart]
+    var count: Int = 0                     // parts in the action (symmetry siblings counted)
 }
 
 struct BuilderActionPart: Equatable, Identifiable {
@@ -257,7 +260,7 @@ final class Builder {
                 m = m * float4x4(scaling: Vec3(s, 2 - s, s))
             }
             var d = CraftDraw(part: p, model: m)
-            if p.id == selected && drag == nil { d.pulse = 0.15 + 0.85 * pulse }
+            if (p.id == selected || multi.contains(p.id)) && drag == nil { d.pulse = 0.15 + 0.85 * pulse }
             out.append(d)
         }
         // dragged part(s): at the snap target (solid + rim) or floating under the finger (ghost)
@@ -307,6 +310,17 @@ final class Builder {
 
     func select(_ id: Int?) {
         selected = id
+        if id == nil { multi = [] } else { multi.removeAll { $0 == id } }
+    }
+
+    /// Multi-select (inspector toggle): taps add / remove parts to `multi` while the inspector keeps `selected`.
+    /// "Add to action" applies to the whole selection (each part with its symmetry siblings).
+    private(set) var multi: [Int] = []
+    var multiSelect = false { didSet { if !multiSelect { multi = [] } } }
+    var selection: [Int] { (selected.map { [$0] } ?? []) + multi.filter { $0 != selected } }
+    func toggleMulti(_ id: Int) {
+        if id == selected { return }
+        if let i = multi.firstIndex(of: id) { multi.remove(at: i) } else { multi.append(id) }
     }
 
     // MARK: tray: add a part (tap = auto-place, drag = carry in)
@@ -710,6 +724,7 @@ final class Builder {
         pushUndo()
         craft.remove(s)
         selected = nil
+        multi = []
         commit("Deleted")
     }
 
@@ -756,17 +771,34 @@ final class Builder {
         craft.actions.swapAt(i, j)
         commit()
     }
-    /// Inspector → "Add to action": the selected part (and its symmetry siblings) joins action `id`.
+    /// Actionable parts of the selection (the inspector's part + multi-selected ones).
+    private var actionableSelection: [Int] {
+        selection.filter { craft.part($0).map { Craft.actionable($0.kind) } ?? false }
+    }
+    /// Inspector → "Add to action": every selected part (with its symmetry siblings) joins action `id`
+    /// (grouping: two engines in "Engine 1" fire together).
     func assignSelected(toAction id: Int) {
-        guard let s = selected, let p = craft.part(s), Craft.actionable(p.kind) else { return }
+        let ids = actionableSelection
+        guard !ids.isEmpty, craft.actions.contains(where: { $0.id == id }) else { return }
         pushUndo()
-        craft.assign(s, toAction: id)
+        for pid in ids { craft.assign(pid, toAction: id) }
         commit("Added to \(craft.actions.first { $0.id == id }?.name ?? "action")")
     }
-    func unassignSelected(fromAction id: Int) {
-        guard let s = selected else { return }
+    /// "New action" row: an existing name joins that group (no duplicates), otherwise a new action with the name.
+    func assignSelected(toActionNamed name: String) {
+        let ids = actionableSelection
+        guard !ids.isEmpty else { return }
         pushUndo()
-        craft.unassign(s, fromAction: id)
+        let trimmed = String(name.trimmingCharacters(in: .whitespaces).prefix(24))
+        let aid: Int = craft.action(named: trimmed)?.id ?? craft.addAction(trimmed.isEmpty ? nil : trimmed)
+        for pid in ids { craft.assign(pid, toAction: aid) }
+        commit("Added to \(craft.actions.first { $0.id == aid }?.name ?? "action")")
+    }
+    func unassignSelected(fromAction id: Int) {
+        let ids = selection
+        guard !ids.isEmpty else { return }
+        pushUndo()
+        for pid in ids { craft.unassign(pid, fromAction: id) }
         commit("Removed from action")
     }
     func unassign(_ part: Int, fromAction id: Int) {
@@ -822,16 +854,19 @@ final class Builder {
                 guard let p = craft.part(pid) else { continue }
                 if let g = p.symmetryGroup { if seenGroups.contains(g) { continue }; seenGroups.insert(g) }
                 let n = craft.parts.filter { p.symmetryGroup != nil && $0.symmetryGroup == p.symmetryGroup }.count
-                let base: String = p.kind == .engine ? (p.engine?.name ?? "Engine") : p.kind.name
+                let base: String = p.displayName
                 rows.append(BuilderActionPart(id: pid, name: n > 1 ? "\(base) ×\(n)" : base))
             }
-            u.actions.append(BuilderActionRow(id: a.id, name: a.name, parts: rows))
+            u.actions.append(BuilderActionRow(id: a.id, name: a.name, parts: rows, count: a.parts.count))
         }
         if let s = selected, let p = craft.part(s) {
             u.selected = p
             u.selectedActionable = Craft.actionable(p.kind)
-            u.selectedActions = craft.actions.filter { $0.parts.contains(s) }.map { $0.id }
-            u.selectedName = p.kind == .engine ? (p.engine?.name ?? "Engine") : p.kind.name
+            let sel = Set(selection)
+            u.selectedActions = craft.actions.filter { a in a.parts.contains { sel.contains($0) } }.map { $0.id }
+            u.selectedName = p.displayName
+            u.selectionCount = selection.count
+            u.multiSelect = multiSelect
             u.selectedMass = p.wetMass
             u.selectedProp = p.propellantMass
             if let e = p.engine {

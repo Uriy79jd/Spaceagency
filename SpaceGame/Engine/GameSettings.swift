@@ -62,6 +62,11 @@ enum GameSettings {
         }
         return m >= 10_000 ? String(format: "%.0f km", m / 1000) : (m >= 1000 ? String(format: "%.1f km", m / 1000) : String(format: "%.1f m", m))
     }
+    /// Altitude readout (km / mi, one decimal below 10).
+    static func altitude(_ m: Double) -> String {
+        let v: Double = imperial ? m / 1609.344 : m / 1000
+        return String(format: v < 10 ? "%.1f %@" : "%.0f %@", v, imperial ? "mi" : "km")
+    }
     static func length(_ m: Double) -> String {
         imperial ? String(format: "%.1f ft", m * 3.28084) : String(format: "%.2f m", m)
     }

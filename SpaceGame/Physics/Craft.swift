@@ -221,6 +221,9 @@ enum CraftAttach: Codable, Equatable {
 }
 
 struct CraftPart: Codable, Identifiable, Equatable {
+    /// The name the player sees for this part everywhere (builder inspector, action rows, the flight part card).
+    var displayName: String { kind == .engine ? (engine?.name ?? "Engine") : kind.name }
+
     var id: Int
     var kind: CraftPartKind
     var parent: Int? = nil
@@ -466,6 +469,12 @@ struct Craft: Codable, Equatable {
         actions[i].parts.removeAll { ids.contains($0) }
     }
     /// Drop deleted parts from every action.
+    /// Action whose name matches (trimmed, case-insensitive): typing an existing name joins that group.
+    func action(named name: String) -> CraftAction? {
+        let key = name.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !key.isEmpty else { return nil }
+        return actions.first { $0.name.trimmingCharacters(in: .whitespaces).lowercased() == key }
+    }
     mutating func pruneActions() {
         let live = Set(parts.map { $0.id })
         for i in actions.indices { actions[i].parts.removeAll { !live.contains($0) } }

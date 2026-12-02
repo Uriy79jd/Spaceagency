@@ -995,8 +995,47 @@ final class GameEngine {
             u.boosterFuel = st.stages.first?.propellantType?.name ?? "Methalox"
             u.upperFuel = st.stages.count > 1 ? (st.stages[1].propellantType?.name ?? "Methalox") : "Methalox"
             u.actions = plan.craft.actions.map { flightActionState($0, plan, f) }
+            u.parts = craftPartInfos(u.parts, plan, st)
         }
         if u != ui.tsr { ui.tsr = u }
+    }
+
+    /// Flight part-card names for a builder craft: the craft's own parts (CraftPart.displayName, the builder's names),
+    /// never the TSR preset's. Ids stay the sim's; only the names change.
+    private func craftPartInfos(_ parts: [F9PartInfo], _ plan: CraftFlightPlan, _ st: CraftStats) -> [F9PartInfo] {
+        var names: [String: String] = [:]
+        for (pid, ids) in plan.flightIDs {
+            guard let p = plan.craft.part(pid) else { continue }
+            for (j, id) in ids.enumerated() {
+                names[id] = p.kind == .rcs ? "RCS thruster \(j + 1)" : p.displayName
+            }
+        }
+        func fuel(_ stage: Int) -> String {
+            let pt: Propellant? = stage < st.stages.count ? st.stages[stage].propellantType : nil
+            switch pt ?? .methalox {
+            case .kerolox: return "RP-1"
+            case .hydrolox: return "LH2"
+            case .methalox: return "CH4"
+            }
+        }
+        return parts.map { info in
+            var q = info
+            let stage: Int = info.id.hasPrefix("upper") ? 1 : 0
+            let stageName = "Stage \(stage + 1)"
+            switch info.kind {
+            case "engine", "rcs":
+                q.name = (names[info.id] ?? (info.kind == "rcs" ? "RCS thruster" : "Engine")) + " · " + stageName
+            case "skirt":
+                q.name = stageName + " engines"
+            case "tank":
+                q.name = stageName + (info.id.hasSuffix(".lox") ? " LOX tank" : " " + fuel(stage) + " tank")
+            case "interstage":
+                q.name = names[info.id] ?? "Stage separation"
+            default:
+                q.name = names[info.id] ?? info.name
+            }
+            return q
+        }
     }
 
 

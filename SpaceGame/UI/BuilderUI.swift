@@ -36,6 +36,8 @@ struct BuilderUI: View {
     @State private var renameActionID: Int? = nil
     @State private var actionDraft = ""
     @State private var preflightShown = false
+    @State private var actionSheet = false
+    @State private var newActionName = ""
 
     private var b: BuilderUIState { ui.builder }
     /// Small screens: the tray and inspector collapse to icons when both would crowd the rocket.
@@ -71,6 +73,7 @@ struct BuilderUI: View {
                     .allowsHitTesting(false)
             }
             if preflightShown { preflightCard }
+            if actionSheet && b.selected != nil { actionSheetCard }
         }
         .animation(Theme.spring, value: b.selected?.id)
         .animation(Theme.spring, value: b.toast)
@@ -113,8 +116,7 @@ struct BuilderUI: View {
                 nameDraft = b.craftName
                 renaming = true
             } label: {
-                Text(b.craftName).font(Theme.title(12 * s)).foregroundColor(.white).lineLimit(1)
-                    .shadow(color: .black.opacity(0.6), radius: 2)
+                SceneText(text: b.craftName, size: 12)
                     .frame(maxWidth: 140 * s)
                     .frame(minHeight: Theme.minTap)
             }
@@ -166,7 +168,7 @@ struct BuilderUI: View {
                         trayOpen.toggle()
                     } label: {
                         Image(systemName: trayOpen ? "chevron.left" : "square.grid.2x2.fill")
-                            .font(.system(size: 13 * s, weight: .bold)).foregroundColor(Theme.accent)
+                            .font(Theme.icon(13 * s)).foregroundColor(Theme.accent)
                             .frame(width: 30 * s, height: 30 * s)
                             .frame(minWidth: 36, minHeight: 36)
                             .contentShape(Rectangle())
@@ -207,7 +209,7 @@ struct BuilderUI: View {
         }
         .frame(width: 60 * s, height: 60 * s)
         .background(RoundedRectangle(cornerRadius: Theme.tileRadius * s, style: .continuous)
-            .fill(carrying == it.id ? Theme.accent.opacity(0.15) : Theme.cardStrong)
+            .fill(carrying == it.id ? Theme.accentWash : Theme.cardStrong)
             .shadow(color: Theme.shadow, radius: 3 * s, x: 0, y: 1.5 * s))
         .overlay(RoundedRectangle(cornerRadius: Theme.tileRadius * s, style: .continuous)
             .stroke(carrying == it.id ? Theme.accent : Color.clear, lineWidth: 2))
@@ -254,30 +256,9 @@ struct BuilderUI: View {
         Card(padding: 9) {
             if let p = b.selected {
                 VStack(alignment: .leading, spacing: 7 * s) {
-                    HStack(spacing: 6 * s) {
-                        PartGlyph(kind: p.kind, engine: p.engine)
-                            .frame(width: 34 * s, height: 34 * s)
-                            .background(RoundedRectangle(cornerRadius: 10 * s).fill(Theme.accent.opacity(0.12)))
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(b.selectedName.uppercased()).font(Theme.display(11.5 * s)).foregroundColor(Theme.ink).lineLimit(1).minimumScaleFactor(0.6)
-                            Text("Stage \(b.selectedStage) · \(GameSettings.mass(b.selectedMass))").font(Theme.body(8.5 * s)).foregroundColor(Theme.inkSoft)
-                        }
-                        Spacer(minLength: 2)
-                        Button {
-                            Haptics.tap()
-                            inspectorOpen.toggle()
-                        } label: {
-                            Image(systemName: inspectorOpen ? "chevron.up" : "chevron.down").font(.system(size: 11 * s, weight: .bold))
-                                .foregroundColor(Theme.inkSoft).frame(width: 36, height: 36).contentShape(Rectangle())
-                        }
-                        Button {
-                            Haptics.tap()
-                            engine.builderEdit { $0.select(nil) }
-                        } label: {
-                            Image(systemName: "xmark").font(.system(size: 11 * s, weight: .bold))
-                                .foregroundColor(Theme.inkSoft).frame(width: 36, height: 36).contentShape(Rectangle())
-                        }
-                    }
+                    PartCardHeader(kind: p.kind, engine: p.engine, title: b.selectedName,
+                                   subtitle: "Stage \(b.selectedStage) · \(GameSettings.mass(b.selectedMass))",
+                                   open: $inspectorOpen) { engine.builderEdit { $0.select(nil) } }
                     if inspectorOpen {
                         ScrollView(.vertical, showsIndicators: false) {
                             VStack(alignment: .leading, spacing: 8 * s) { details(p) }
@@ -329,19 +310,24 @@ struct BuilderUI: View {
         }
         // actions (optional assignment)
         if b.selectedActionable {
-            Text("ACTION GROUPS").font(Theme.label(7.5 * s)).foregroundColor(Theme.inkSoft)
-            ForEach(b.actions) { a in
-                let inIt = b.selectedActions.contains(a.id)
-                SoftButton(title: (inIt ? "✓ " : "+ ") + a.name, tint: inIt ? Theme.good : Theme.accent, filled: inIt) {
-                    engine.builderEdit { inIt ? $0.unassignSelected(fromAction: a.id) : $0.assignSelected(toAction: a.id) }
-                }
+            SectionLabel(text: "Action groups")
+            let names: [String] = b.actions.filter { b.selectedActions.contains($0.id) }.map { $0.name }
+            if !names.isEmpty {
+                Text("In " + names.joined(separator: ", ")).font(Theme.body(8 * s)).foregroundColor(Theme.good)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            SoftButton(title: "Add to new action", symbol: "plus") {
-                engine.builderEdit { b in
-                    let id = b.addAction()
-                    b.assignSelected(toAction: id)
-                }
-                showActions = true
+            SoftButton(title: b.selectionCount > 1 ? "Add \(b.selectionCount) parts to action…" : "Add to action…", symbol: "bolt.circle",
+                       filled: true) {
+                newActionName = ""
+                actionSheet = true
+            }
+            SoftButton(title: b.multiSelect ? "Done selecting (\(b.selectionCount))" : "Select more parts", symbol: "checklist",
+                       tint: b.multiSelect ? Theme.good : Theme.accent, filled: b.multiSelect) {
+                engine.builderEdit { $0.multiSelect.toggle() }
+            }
+            if b.multiSelect {
+                Text("Tap more parts in the bay to add them (tap again to drop one).").font(Theme.body(7.5 * s))
+                    .foregroundColor(Theme.inkSoft).fixedSize(horizontal: false, vertical: true)
             }
         }
         HStack(spacing: 6 * s) {
@@ -397,10 +383,10 @@ struct BuilderUI: View {
                 Text(String(format: "%.1f", v)).font(Theme.number(9 * s)).monospacedDigit().foregroundColor(Theme.ink).frame(minWidth: 24)
                 Button { Haptics.tap(); change(0.5) } label: { Image(systemName: "plus").frame(width: 30, height: 30).contentShape(Rectangle()) }
             }
-            .font(.system(size: 10 * s, weight: .bold)).foregroundColor(Theme.accent)
+            .font(Theme.icon(10 * s)).foregroundColor(Theme.accent)
         }
         .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 10 * s).fill(Theme.inkFaint.opacity(0.5)))
+        .background(RoundedRectangle(cornerRadius: 10 * s, style: .continuous).fill(Theme.inkFaint.opacity(0.5)))
     }
 
     // MARK: stats
@@ -413,7 +399,7 @@ struct BuilderUI: View {
                      tint: (b.preflight?.shortfall ?? 0) > 0 ? Theme.warn : Theme.ink)
             if !tight { StatPill(title: "Height", value: GameSettings.length(b.heightM)) }
             if let p = b.launchProblem {
-                Text(p).font(Theme.label(8.5 * s)).foregroundColor(.white).lineLimit(2).minimumScaleFactor(0.7)
+                Text(p).font(Theme.label(8.5 * s)).foregroundColor(Theme.onAccent).lineLimit(2).minimumScaleFactor(0.7)
                     .padding(.horizontal, 10 * s).frame(maxWidth: 220 * s).frame(height: 36 * s)
                     .background(Capsule().fill(Theme.warn))
             }
@@ -424,11 +410,10 @@ struct BuilderUI: View {
     private var stagesCard: some View {
         Card(padding: 8) {
             VStack(alignment: .leading, spacing: 5 * s) {
-                Text("STAGES").font(Theme.display(10 * s)).foregroundColor(Theme.ink)
+                CardTitle(text: "Stages")
                 ForEach(b.stages.reversed()) { st in
                     HStack(spacing: 6 * s) {
-                        Text("\(st.id + 1)").font(Theme.display(12 * s)).foregroundColor(.white)
-                            .frame(width: 22 * s, height: 22 * s).background(Circle().fill(Theme.fuel(st.propellant)))
+                        NumberBadge(number: st.id + 1, tint: Theme.fuel(st.propellant), size: 22)
                         VStack(alignment: .leading, spacing: 0) {
                             Text("\(st.engines)× \(st.engineName)").font(Theme.label(8.5 * s)).foregroundColor(Theme.ink).lineLimit(1)
                             Text(String(format: "%@ · TWR %.2f · %.0f s", GameSettings.deltaV(st.deltaV), st.twr, st.burn))
@@ -445,15 +430,9 @@ struct BuilderUI: View {
         Card(padding: 8) {
             VStack(alignment: .leading, spacing: 5 * s) {
                 HStack {
-                    Text("ACTIONS").font(Theme.display(10 * s)).foregroundColor(Theme.ink)
+                    CardTitle(text: "Actions")
                     Spacer()
-                    Button {
-                        Haptics.tap()
-                        engine.builderEdit { _ = $0.addAction() }
-                    } label: {
-                        Image(systemName: "plus.circle.fill").font(.system(size: 16 * s)).foregroundColor(Theme.accent)
-                            .frame(width: 36, height: 36).contentShape(Rectangle())
-                    }
+                    SmallIconButton(symbol: "plus.circle.fill", tint: Theme.accent) { engine.builderEdit { _ = $0.addAction() } }
                 }
                 if b.actions.isEmpty {
                     Text("Tap a part, then “Add to action” in its card.").font(Theme.body(8 * s)).foregroundColor(Theme.inkSoft)
@@ -464,14 +443,14 @@ struct BuilderUI: View {
                         ForEach(Array(b.actions.enumerated()), id: \.element.id) { i, a in
                             VStack(alignment: .leading, spacing: 2 * s) {
                                 HStack(spacing: 2) {
-                                    Text("\(i + 1)").font(Theme.display(10 * s)).foregroundColor(.white)
-                                        .frame(width: 18 * s, height: 18 * s).background(Circle().fill(Theme.accent))
+                                    NumberBadge(number: i + 1)
                                     Button {
                                         actionDraft = a.name
                                         renameActionID = a.id
                                     } label: {
                                         Text(a.name).font(Theme.title(9.5 * s)).foregroundColor(Theme.ink).lineLimit(1)
                                     }
+                                    Text("\(a.count)").font(Theme.number(8 * s)).foregroundColor(Theme.inkSoft)
                                     Spacer(minLength: 2)
                                     smallIcon("chevron.up") { engine.builderEdit { $0.moveAction(a.id, by: -1) } }
                                     smallIcon("chevron.down") { engine.builderEdit { $0.moveAction(a.id, by: 1) } }
@@ -495,23 +474,110 @@ struct BuilderUI: View {
     }
 
     private func smallIcon(_ name: String, _ action: @escaping () -> Void) -> some View {
-        Button {
-            Haptics.tap()
-            action()
-        } label: {
-            Image(systemName: name).font(.system(size: 10 * s, weight: .bold)).foregroundColor(Theme.inkSoft)
-                .frame(width: 30, height: 30).contentShape(Rectangle())
+        SmallIconButton(symbol: name, action: action)
+    }
+
+    // MARK: add-to-action sheet (Ren 02:37): existing actions first (tap = add the selection to that group, tap again
+    // = remove it), then "New action" with name suggestions; typing an existing name joins that group.
+
+    private var nameMatch: BuilderActionRow? {
+        let key = newActionName.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !key.isEmpty else { return nil }
+        return b.actions.first { $0.name.trimmingCharacters(in: .whitespaces).lowercased() == key }
+    }
+
+    private var suggestions: [BuilderActionRow] {
+        let key = newActionName.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !key.isEmpty else { return [] }
+        return b.actions.filter { $0.name.lowercased().hasPrefix(key) && $0.name.lowercased() != key }
+    }
+
+    private var actionSheetCard: some View {
+        ModalCard(dismiss: { actionSheet = false }) {
+            VStack(alignment: .leading, spacing: 7 * s) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 0) {
+                        CardTitle(text: "Add to action")
+                        SectionLabel(text: b.selectionCount > 1 ? "\(b.selectionCount) parts selected (+ symmetry)" : b.selectedName + " (+ symmetry)")
+                    }
+                    Spacer()
+                    SmallIconButton(symbol: "xmark") { actionSheet = false }
+                }
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 5 * s) {
+                        ForEach(Array(b.actions.enumerated()), id: \.element.id) { i, a in
+                            actionRow(i, a)
+                        }
+                        if b.actions.isEmpty {
+                            Text("No actions yet: name one below.").font(Theme.body(8.5 * s)).foregroundColor(Theme.inkSoft)
+                        }
+                    }
+                }
+                .frame(maxHeight: max(size.height * 0.34, 70))
+                SectionLabel(text: "New action")
+                InputField(placeholder: "Name, e.g. Engine 1", text: $newActionName) { addNamed() }
+                if !suggestions.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4 * s) {
+                            ForEach(suggestions) { a in
+                                Button {
+                                    Haptics.tap()
+                                    newActionName = a.name
+                                } label: {
+                                    Text(a.name).font(Theme.label(9 * s)).foregroundColor(Theme.accent)
+                                        .padding(.horizontal, 10 * s).frame(height: 26 * s)
+                                        .background(Capsule().fill(Theme.accentWash))
+                                        .frame(minHeight: 34).contentShape(Rectangle())
+                                }
+                                .buttonStyle(BouncyStyle())
+                            }
+                        }
+                    }
+                }
+                SoftButton(title: nameMatch.map { "Add to “\($0.name)”" } ?? (newActionName.isEmpty ? "New action" : "Create “\(newActionName)”"),
+                           symbol: nameMatch == nil ? "plus" : "arrow.turn.down.right", filled: true) { addNamed() }
+            }
+            .frame(width: min(300 * s, size.width - 40))
         }
+    }
+
+    private func actionRow(_ i: Int, _ a: BuilderActionRow) -> some View {
+        let inIt = b.selectedActions.contains(a.id)
+        return Button {
+            Haptics.tap()
+            engine.builderEdit { inIt ? $0.unassignSelected(fromAction: a.id) : $0.assignSelected(toAction: a.id) }
+        } label: {
+            HStack(spacing: 6 * s) {
+                NumberBadge(number: i + 1)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(a.name).font(Theme.title(10 * s)).foregroundColor(Theme.ink).lineLimit(1)
+                    Text(a.count == 1 ? "1 part" : "\(a.count) parts").font(Theme.body(8 * s)).foregroundColor(Theme.inkSoft)
+                }
+                Spacer(minLength: 4)
+                Text(inIt ? "REMOVE" : "ADD").font(Theme.label(8 * s)).foregroundColor(inIt ? Theme.danger : Theme.accent)
+                Image(systemName: inIt ? "checkmark.circle.fill" : "plus.circle").font(Theme.icon(15 * s, .semibold))
+                    .foregroundColor(inIt ? Theme.good : Theme.accent)
+            }
+            .padding(.horizontal, 8 * s).frame(minHeight: Theme.minTap)
+            .background(RoundedRectangle(cornerRadius: 10 * s, style: .continuous).fill(inIt ? Theme.accentWash : Theme.inkFaint.opacity(0.4)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(BouncyStyle())
+    }
+
+    private func addNamed() {
+        let name = newActionName
+        engine.builderEdit { $0.assignSelected(toActionNamed: name) }
+        newActionName = ""
+        Haptics.snap()
     }
 
     // MARK: pre-launch check
 
     private var preflightCard: some View {
-        ZStack {
-            Theme.scrim.ignoresSafeArea().onTapGesture { preflightShown = false }
-            Card(padding: 14) {
+        ModalCard(dismiss: { preflightShown = false }) {
                 VStack(spacing: 8 * s) {
-                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 22 * s)).foregroundColor(Theme.warn)
+                    Image(systemName: "exclamationmark.triangle.fill").font(Theme.icon(22 * s)).foregroundColor(Theme.warn)
                     if let pf = b.preflight {
                         if pf.tooHeavy {
                             Text("Too heavy to lift off").font(Theme.display(15 * s)).foregroundColor(Theme.ink)
@@ -533,9 +599,7 @@ struct BuilderUI: View {
                     }
                 }
                 .frame(width: min(320 * s, size.width - 40))
-            }
         }
-        .transition(.scale.combined(with: .opacity))
     }
 }
 
@@ -549,9 +613,9 @@ struct BuilderHandlesLayer: View {
         ZStack(alignment: .topLeading) {
             ForEach(ui.builderHandles) { h in
                 Image(systemName: h.id == "height" ? "arrow.up.and.down" : "arrow.left.and.right")
-                    .font(.system(size: 11 * s, weight: .heavy)).foregroundColor(.white)
+                    .font(Theme.icon(11 * s, .heavy)).foregroundColor(Theme.onAccent)
                     .frame(width: 26 * s, height: 26 * s)
-                    .background(Circle().fill(Theme.primaryGradient).shadow(color: Theme.accentBright.opacity(0.8), radius: 6))
+                    .background(Circle().fill(Theme.primaryGradient).shadow(color: Theme.glow, radius: 6))
                     .frame(width: 48, height: 48)
                     .contentShape(Circle())
                     .gesture(

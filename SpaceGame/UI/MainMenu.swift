@@ -16,7 +16,7 @@ struct MainMenuView: View {
         GeometryReader { geo in
             ZStack {
                 // readability: a soft dark wash on the menu side only, the Earth stays clear
-                LinearGradient(colors: [Color.black.opacity(0.55), Color.black.opacity(0.0)], startPoint: .leading, endPoint: .trailing)
+                Theme.menuScrim
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
                 Group {
@@ -44,11 +44,11 @@ struct MainMenuView: View {
 
     private var title: some View {
         VStack(alignment: .leading, spacing: 2 * s) {
-            Text("WELCOME TO").font(Theme.label(11 * s)).tracking(3).foregroundColor(.white.opacity(0.75))
-            Text("SPACE AGENCY").font(Theme.display(34 * s)).tracking(2).foregroundColor(.white)
-                .shadow(color: Theme.accentBright.opacity(0.6), radius: 12)
+            Text("WELCOME TO").font(Theme.label(11 * s)).tracking(3).foregroundColor(Theme.onSceneSoft)
+            Text("SPACE AGENCY").font(Theme.display(34 * s)).tracking(2).foregroundColor(Theme.onScene)
+                .shadow(color: Theme.glow, radius: 12)
                 .lineLimit(1).minimumScaleFactor(0.6)
-            Text("Build it. Light it. Fly it.").font(Theme.body(11 * s)).foregroundColor(.white.opacity(0.7))
+            Text("Build it. Light it. Fly it.").font(Theme.body(11 * s)).foregroundColor(Theme.onSceneSoft)
         }
         .offset(y: floatUp ? -3 : 3)
         .onAppear { withAnimation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true)) { floatUp = true } }
@@ -91,14 +91,14 @@ struct MainMenuView: View {
         } label: {
             VStack(spacing: 4 * s) {
                 PartGlyph(kind: kind).frame(width: 40 * s, height: 40 * s)
-                Text(title).font(Theme.display(15 * s)).foregroundColor(primary ? .white : Theme.ink)
-                Text(sub).font(Theme.body(8.5 * s)).foregroundColor(primary ? .white.opacity(0.85) : Theme.inkSoft).lineLimit(1)
+                Text(title).font(Theme.display(15 * s)).foregroundColor(primary ? Theme.onAccent : Theme.ink)
+                Text(sub).font(Theme.body(8.5 * s)).foregroundColor(primary ? Theme.onAccent : Theme.inkSoft).lineLimit(1)
             }
             .frame(width: 150 * s, height: 110 * s)
             .background(
                 RoundedRectangle(cornerRadius: Theme.cardRadius * s, style: .continuous)
                     .fill(primary ? AnyShapeStyle(Theme.primaryGradient) : AnyShapeStyle(Theme.card))
-                    .shadow(color: primary ? Theme.accentBright.opacity(0.6) : Theme.shadow, radius: 10 * s, x: 0, y: 3 * s)
+                    .shadow(color: primary ? Theme.glow : Theme.shadow, radius: 10 * s, x: 0, y: 3 * s)
             )
             .contentShape(Rectangle())
         }
@@ -116,11 +116,11 @@ struct MainMenuView: View {
             Card(padding: 10) {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 6 * s) {
-                        Text("LAUNCH SITE").font(Theme.label(8 * s)).foregroundColor(Theme.inkSoft)
+                        SectionLabel(text: "Launch site")
                         ForEach(LaunchSite.all) { st in
                             row(st.name, st.detail, selected: st == site) { site = st }
                         }
-                        Text("VEHICLE").font(Theme.label(8 * s)).foregroundColor(Theme.inkSoft)
+                        SectionLabel(text: "Vehicle")
                         ForEach(vehicles) { v in
                             row(v.name, v.detail, selected: v.id == vehicleID, enabled: v.siteIDs.contains(site.id)) { vehicleID = v.id }
                         }
@@ -148,15 +148,15 @@ struct MainMenuView: View {
                     Text(sub).font(Theme.body(8 * s)).foregroundColor(enabled ? Theme.inkSoft : Theme.warn).lineLimit(2)
                 }
                 Spacer(minLength: 4)
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle").font(.system(size: 14 * s))
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle").font(Theme.icon(14 * s, .semibold))
                     .foregroundColor(selected ? Theme.accent : Theme.inkSoft)
             }
             .padding(.horizontal, 8 * s).frame(minHeight: Theme.minTap)
-            .background(RoundedRectangle(cornerRadius: 10 * s).fill(selected ? Theme.accent.opacity(0.12) : Color.clear))
+            .background(RoundedRectangle(cornerRadius: 10 * s, style: .continuous).fill(selected ? Theme.accentWash : Color.clear))
             .contentShape(Rectangle())
         }
         .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.6)
+        .opacity(enabled ? 1 : Theme.dimmed)
     }
 }
 
@@ -188,13 +188,7 @@ struct SettingsView: View {
                     HStack {
                         Text("SETTINGS").font(Theme.display(14 * s)).foregroundColor(Theme.ink)
                         Spacer()
-                        Button {
-                            Haptics.tap()
-                            withAnimation(Theme.spring) { ui.menuStage = "choice" }
-                        } label: {
-                            Image(systemName: "xmark").font(.system(size: 12 * s, weight: .bold)).foregroundColor(Theme.inkSoft)
-                                .frame(width: 40, height: 40).contentShape(Rectangle())
-                        }
+                        SmallIconButton(symbol: "xmark") { withAnimation(Theme.spring) { ui.menuStage = "choice" } }
                     }
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 9 * s) {
@@ -203,17 +197,16 @@ struct SettingsView: View {
                             section("Frame rate cap")
                             SegmentedPills(options: ["30 fps", "60 fps"], selected: fpsCap == 30 ? 0 : 1) { fpsCap = $0 == 0 ? 30 : 60 }
                             section("Sound")
-                            Toggle(isOn: $soundEnabled) { Text("Sound on").font(Theme.label(10 * s)).foregroundColor(Theme.ink) }
-                                .tint(Theme.accent)
+                            ToggleRow(title: "Sound on", isOn: $soundEnabled)
                             slider("Music", $music) { engine.audio.setMusicVolume($0) }
                             slider("Effects", $sfx) { engine.audio.setSFXVolume($0) }
                             section("Controls")
-                            Toggle(isOn: $haptics) { Text("Haptics").font(Theme.label(10 * s)).foregroundColor(Theme.ink) }.tint(Theme.accent)
+                            ToggleRow(title: "Haptics", isOn: $haptics)
                             slider("Camera sensitivity", $camSens, range: 0.4...2.5) { _ in }
                             section("Interface")
                             SegmentedPills(options: ["Small", "Medium", "Large"], selected: scales.firstIndex(of: uiScaleName) ?? 1) { uiScaleName = scales[$0] }
                             SegmentedPills(options: ["Metric", "Imperial"], selected: units == "imperial" ? 1 : 0) { units = $0 == 1 ? "imperial" : "metric" }
-                            Toggle(isOn: $showFPS) { Text("Show FPS counter").font(Theme.label(10 * s)).foregroundColor(Theme.ink) }.tint(Theme.accent)
+                            ToggleRow(title: "Show FPS counter", isOn: $showFPS)
                             SoftButton(title: "Reset moved panels", symbol: "rectangle.3.group") { GameSettings.resetPanels() }
                         }
                         .padding(.bottom, 6)
@@ -227,19 +220,11 @@ struct SettingsView: View {
         .onChange(of: soundEnabled) { _, on in engine.audio.setEnabled(on) }
     }
 
-    private func section(_ t: String) -> some View {
-        Text(t.uppercased()).font(Theme.label(8 * s)).foregroundColor(Theme.inkSoft)
-    }
+    private func section(_ t: String) -> some View { SectionLabel(text: t) }
 
     private func slider(_ title: String, _ v: Binding<Double>, range: ClosedRange<Double> = 0...1, apply: @escaping (Double) -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(title).font(Theme.label(10 * s)).foregroundColor(Theme.ink)
-                Spacer()
-                Text(range.upperBound > 1 ? String(format: "%.1f×", v.wrappedValue) : String(format: "%.0f%%", v.wrappedValue * 100))
-                    .font(Theme.number(9.5 * s)).monospacedDigit().foregroundColor(Theme.accent)
-            }
-            Slider(value: Binding(get: { v.wrappedValue }, set: { v.wrappedValue = $0; apply($0) }), in: range).tint(Theme.accent)
-        }
+        SliderRow(title: title,
+                  valueText: range.upperBound > 1 ? String(format: "%.1f×", v.wrappedValue) : String(format: "%.0f%%", v.wrappedValue * 100),
+                  value: Binding(get: { v.wrappedValue }, set: { v.wrappedValue = $0; apply($0) }), range: range)
     }
 }

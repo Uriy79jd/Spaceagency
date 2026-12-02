@@ -46,7 +46,7 @@ struct FlightHUD: View {
                             engine.tsrSetWarp(w)
                         } label: {
                             Text(String(format: "%.0f×", w)).font(Theme.number(10 * s))
-                                .foregroundColor(ui.tsrWarp == w ? .white : Theme.ink)
+                                .foregroundColor(ui.tsrWarp == w ? Theme.onAccent : Theme.ink)
                                 .frame(width: 34 * s, height: 26 * s)
                                 .background(Capsule().fill(ui.tsrWarp == w ? Theme.accent : Color.clear))
                                 .frame(minHeight: Theme.minTap)
@@ -59,10 +59,9 @@ struct FlightHUD: View {
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 0) {
-                Text(t.clock).font(Theme.number(13 * s)).monospacedDigit().foregroundColor(.white)
-                Text(t.phase).font(Theme.label(8 * s)).foregroundColor(.white.opacity(0.8)).lineLimit(1)
+                SceneText(text: t.clock, size: 13, numeric: true)
+                SceneText(text: t.phase, size: 8, soft: true)
             }
-            .shadow(color: .black.opacity(0.7), radius: 2)
             if t.idle {
                 GlowButton(title: "LAUNCH", symbol: "flame.fill") { engine.tsrLaunch() }
             } else if !flying || t.orbit {
@@ -87,7 +86,7 @@ struct FlightHUD: View {
                     StatRow(k: "Accel", v: String(format: "%.2f g", t.accelG), tint: t.accelG > 4 ? Theme.warn : Theme.ink)
                 }
                 if t.orbit {
-                    Text("ORBIT!").font(Theme.display(12 * s)).foregroundColor(.white)
+                    Text("ORBIT!").font(Theme.display(12 * s)).foregroundColor(Theme.onAccent)
                         .padding(.horizontal, 12 * s).frame(height: 22 * s).background(Capsule().fill(Theme.good))
                 }
                 ForEach(t.payloadFlags, id: \.self) { f in
@@ -116,7 +115,7 @@ struct FlightHUD: View {
                 Text(t.vehicleName.uppercased()).font(Theme.display(10 * s)).foregroundColor(Theme.ink).lineLimit(1)
                 FuelBar(title: "Stage 1 · " + t.boosterFuel, fraction: t.boosterPropFrac,
                         detail: String(format: "%.0f%%", t.boosterPropFrac * 100), tint: Theme.fuel(t.boosterFuel))
-                    .opacity(t.staged ? 0.45 : 1)
+                    .opacity(t.staged ? Theme.dimmed : 1)
                 FuelBar(title: "Stage 2 · " + t.upperFuel, fraction: t.upperPropFrac,
                         detail: String(format: "%.0f%%", t.upperPropFrac * 100), tint: Theme.fuel(t.upperFuel))
                 HStack(spacing: 8 * s) {
@@ -129,7 +128,7 @@ struct FlightHUD: View {
                                     engine.tsrSelect(id)
                                 }
                                 .frame(width: 60 * s, height: 60 * s)
-                                .opacity(st == 1 && t.staged ? 0.45 : 1)
+                                .opacity(st == 1 && t.staged ? Theme.dimmed : 1)
                                 Text("STAGE \(st)").font(Theme.label(7 * s)).foregroundColor(Theme.inkSoft)
                             }
                         }
@@ -175,26 +174,26 @@ struct FlightHUD: View {
         } label: {
             HStack(spacing: 5 * s) {
                 if let n = number {
-                    Text("\(n)").font(Theme.display(11 * s)).foregroundColor(on ? Theme.accent : .white)
+                    Text("\(n)").font(Theme.display(11 * s)).foregroundColor(on ? Theme.accent : Theme.onAccent)
                         .frame(width: 20 * s, height: 20 * s)
-                        .background(Circle().fill(on ? Color.white : Theme.accent))
+                        .background(Circle().fill(on ? Theme.cardStrong : Theme.accent))
                 } else if let sy = symbol {
-                    Image(systemName: sy).font(.system(size: 11 * s, weight: .bold))
+                    Image(systemName: sy).font(Theme.icon(11 * s))
                 }
                 Text(name).font(Theme.title(11 * s)).lineLimit(1)
                 if toggle {
                     Text(on ? "ON" : "OFF").font(Theme.label(7.5 * s))
                         .padding(.horizontal, 5 * s).frame(height: 14 * s)
-                        .background(Capsule().fill(on ? Color.white.opacity(0.3) : Theme.inkFaint))
+                        .background(Capsule().fill(on ? Theme.onAccentWash : Theme.inkFaint))
                 }
             }
-            .foregroundColor(on ? .white : Theme.ink)
+            .foregroundColor(on ? Theme.onAccent : Theme.ink)
             .padding(.horizontal, 12 * s)
             .frame(height: 38 * s)
             .background(
                 RoundedRectangle(cornerRadius: 14 * s, style: .continuous)
                     .fill(on ? AnyShapeStyle(Theme.primaryGradient) : AnyShapeStyle(Theme.card))
-                    .shadow(color: on ? Theme.accentBright.opacity(0.6) : Theme.shadow, radius: 6 * s, x: 0, y: 2 * s)
+                    .shadow(color: on ? Theme.glow : Theme.shadow, radius: 6 * s, x: 0, y: 2 * s)
             )
             .frame(minHeight: Theme.minTap)
             .contentShape(Rectangle())
@@ -202,7 +201,7 @@ struct FlightHUD: View {
         .buttonStyle(BouncyStyle())
         .disabled(used)
         .saturation(used ? 0 : 1)
-        .opacity(used ? 0.5 : 1)
+        .opacity(used ? Theme.dimmed : 1)
     }
 
     // MARK: events
@@ -210,7 +209,7 @@ struct FlightHUD: View {
     private var eventsCard: some View {
         Card(padding: 8) {
             VStack(alignment: .leading, spacing: 3 * s) {
-                Text("EVENTS").font(Theme.display(9.5 * s)).foregroundColor(Theme.ink)
+                CardTitle(text: "Events")
                 ForEach(Array(t.events.suffix(5).enumerated()), id: \.offset) { _, e in
                     Text(e).font(Theme.body(8 * s)).monospacedDigit().foregroundColor(Theme.inkSoft)
                         .lineLimit(2).fixedSize(horizontal: false, vertical: true)
@@ -239,7 +238,7 @@ struct EngineDiagram: View {
                     Button { tap(d.id) } label: {
                         ZStack {
                             Circle().fill(color(d)).frame(width: 2 * r, height: 2 * r)
-                                .shadow(color: d.state == 2 ? Theme.accentBright.opacity(0.8) : .clear, radius: 3)
+                                .shadow(color: d.state == 2 ? Theme.glow : .clear, radius: 3)
                             if d.state == 4 {
                                 Rectangle().fill(Theme.danger).frame(width: 2 * r, height: 1.5).rotationEffect(.degrees(45))
                             }
@@ -261,8 +260,8 @@ struct EngineDiagram: View {
         case 1: return Theme.warn
         case 2: return Theme.accent.opacity(0.45 + 0.55 * min(max(d.throttle, 0), 1))
         case 3: return Theme.danger
-        case 4: return Color.gray.opacity(0.5)
-        default: return Color.white
+        case 4: return Theme.inactive
+        default: return Theme.idle
         }
     }
 }

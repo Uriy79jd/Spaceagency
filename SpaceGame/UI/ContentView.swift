@@ -17,57 +17,55 @@ struct ContentView: View {
     @AppStorage(GameSettings.Key.showFPS) private var showFPS = false
 
     var body: some View {
-        // Full-screen layers (same coordinates as the Metal view): the 3-D view, the tap-a-part bubble / map markers in
+        // Full-screen layers (same coordinates as the Metal view): the 3-D view, the tap-a-part card / map markers in
         // flight, the resize handles in the builder. Everything else is laid out INSIDE the safe area (Dynamic Island
-        // side, home indicator), scaled to the screen (Theme.scale) and to the Settings UI size.
-        ZStack {
-            MetalView(engine: controller.engine)
-                .ignoresSafeArea()
+        // side, home indicator), scaled to the screen (Theme.scale) and to the Settings UI size. Every layer gets the
+        // same uiScale, so overlays and panels always match.
+        GeometryReader { outer in
+            let sc = Theme.scale(for: outer.size)
+            ZStack {
+                MetalView(engine: controller.engine)
+                    .ignoresSafeArea()
 
-            if ui.menuStage == nil && !ui.uiHidden && ui.site == "tsr" {
-                TSRMapOverlay(ui: ui, engine: controller.engine)
-                    .ignoresSafeArea()
-                TSRPartBubble(ui: ui, engine: controller.engine)
-                    .ignoresSafeArea()
-            }
-            if ui.menuStage == nil && ui.site == "builder" {
-                BuilderHandlesLayer(ui: ui, engine: controller.engine)
-                    .ignoresSafeArea()
-            }
-            if ui.menuStage == nil && !ui.uiHidden && ui.site != "tsr" && ui.site != "builder" {
-                WebcastHUD(ui: ui)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .ignoresSafeArea()
-            }
-
-            GeometryReader { geo in
-                let sc = Theme.scale(for: geo.size)
-                ZStack {
-                    if ui.menuStage != nil {
-                        MainMenuView(ui: ui, engine: controller.engine)
-                            .transition(.opacity)
-                    } else if ui.site == "builder" {
-                        BuilderUI(ui: ui, engine: controller.engine, size: geo.size)
-                            .transition(.opacity)
-                    } else if ui.site == "tsr" {
-                        FlightHUD(ui: ui, engine: controller.engine, size: geo.size)
-                            .transition(.opacity)
-                    } else {
-                        legacyStandUI(geo)
-                    }
-                    if showFPS {
-                        Text(String(format: "%3.0f FPS · %4.1f MS · %@ · %@", ui.fps, ui.gpuMs, ui.qualityName.uppercased(), ui.thermalName))
-                            .font(.system(size: 8, weight: .medium)).monospacedDigit().foregroundColor(.white.opacity(0.7))
-                            .shadow(color: .black, radius: 1)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                            .allowsHitTesting(false)
-                    }
+                if ui.menuStage == nil && !ui.uiHidden && ui.site == "tsr" {
+                    TSRMapOverlay(ui: ui, engine: controller.engine)
+                        .ignoresSafeArea()
+                    TSRPartBubble(ui: ui, engine: controller.engine)
+                        .ignoresSafeArea()
                 }
-                .frame(width: geo.size.width, height: geo.size.height)
-                .environment(\.uiScale, sc)
-                .animation(Theme.spring, value: ui.menuStage)
-                .animation(Theme.spring, value: ui.site)
+                if ui.menuStage == nil && ui.site == "builder" {
+                    BuilderHandlesLayer(ui: ui, engine: controller.engine)
+                        .ignoresSafeArea()
+                }
+
+                GeometryReader { geo in
+                    ZStack {
+                        if ui.menuStage != nil {
+                            MainMenuView(ui: ui, engine: controller.engine)
+                                .transition(.opacity)
+                        } else if ui.site == "builder" {
+                            BuilderUI(ui: ui, engine: controller.engine, size: geo.size)
+                                .transition(.opacity)
+                        } else if ui.site == "tsr" {
+                            FlightHUD(ui: ui, engine: controller.engine, size: geo.size)
+                                .transition(.opacity)
+                        } else {
+                            standUI(geo.size, sc)
+                        }
+                        if showFPS {
+                            SceneText(text: String(format: "%3.0f FPS · %4.1f MS · %@ · %@", ui.fps, ui.gpuMs, ui.qualityName.uppercased(), ui.thermalName),
+                                      size: 8, soft: true, numeric: true)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .animation(Theme.spring, value: ui.menuStage)
+                    .animation(Theme.spring, value: ui.site)
+                }
             }
+            .frame(width: outer.size.width, height: outer.size.height)
+            .environment(\.uiScale, sc)
         }
         .onChange(of: ui.altitudeSlider) { _, _ in controller.engine.applyAltitude() }
         .onChange(of: soundEnabled) { _, on in controller.engine.audio.setEnabled(on) }
@@ -76,70 +74,70 @@ struct ContentView: View {
         .preferredColorScheme(.dark)
     }
 
-    /// Test stand / TV-1 pad / hangar: the existing panels, now inside the safe area with the game top bar.
-    @ViewBuilder private func legacyStandUI(_ geo: GeometryProxy) -> some View {
+    /// Test stand / TV-1 pad / hangar: the same top bar, cards and telemetry strip as the rest of the game, inside the
+    /// safe area. Panels get the height left between the top bar and the strip and collapse when it is tight.
+    @ViewBuilder private func standUI(_ size: CGSize, _ s: CGFloat) -> some View {
+        let topH: CGFloat = 52 * s
+        let hudH: CGFloat = ui.uiHidden ? 0 : 74 * s
+        let midH: CGFloat = max(size.height - topH - hudH - 8, 100)
         ZStack {
-            topBar
+            topBar(s)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
             if !ui.uiHidden {
+                StandHUD(ui: ui, width: size.width)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+
                 if ui.showHint && !ui.enginePlaced {
-                    Text("Drag the Raptor 3 from the tray onto the test stand")
-                        .font(.system(size: 10, weight: .medium)).foregroundColor(.white)
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(Capsule().fill(Color.black.opacity(0.5)))
-                        .padding(.top, 52)
+                    Toast(text: "Drag the Raptor 3 from the tray onto the test stand")
+                        .padding(.top, topH)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .allowsHitTesting(false)
                 }
 
-                // right side: parts tray or engine panel, movable, height capped above the HUD strip
-                DraggablePanel(id: "stand.right", alignment: .topTrailing, bounds: CGSize(width: geo.size.width, height: max(geo.size.height - 60, 120))) {
-                    rightPanel
-                        .frame(width: UIMetrics.panelWidth, alignment: .topTrailing)
-                        .frame(maxHeight: max(geo.size.height - 52 - 84, 120), alignment: .top)
+                // right side: parts tray / engine card / TV-1 controls, movable, between the top bar and the strip
+                DraggablePanel(id: "stand.right", alignment: .topTrailing, bounds: CGSize(width: size.width, height: midH)) {
+                    rightPanel(maxHeight: midH - 70 * s)
                 }
-                .padding(.top, 50)
+                .padding(.top, topH)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                 CameraBar(ui: ui)
-                    .padding(.top, 50)
+                    .padding(.top, topH)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                 if let b = ui.buildingFocus {
                     BuildingCard(id: b, engine: controller.engine)
-                        .padding(.bottom, 8)
+                        .padding(.bottom, hudH + 6)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
-                // left side: altitude slider + gimbal joystick (stand) / TV-1 telemetry + manual stick (pad)
-                HStack(alignment: .bottom, spacing: 10) {
+                // left side: altitude slider + gimbal stick (stand) / TV-1 telemetry + manual stick (pad)
+                HStack(alignment: .bottom, spacing: 8 * s) {
                     if ui.site == "pad" {
-                        TV1LeftPanel(ui: ui)
+                        TV1LeftPanel(ui: ui, maxHeight: midH - 60 * s)
                         if !ui.tv1Autopilot {
                             GimbalJoystick { v in controller.engine.joystick = v }
                         }
                     } else {
-                        AltitudeSlider(value: $ui.altitudeSlider)
-                            .frame(height: 124)
+                        AltitudeSlider(value: $ui.altitudeSlider, height: min(96, max(midH / s - 110, 40)))
                         if ui.gimbalMode && ui.enginePlaced {
                             GimbalJoystick { v in controller.engine.joystick = v }
                         }
                     }
                 }
-                .padding(.bottom, 70)
+                .padding(.bottom, hudH + 6)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             }
         }
     }
 
-    @ViewBuilder private var rightPanel: some View {
-        if ui.site == "tsr" {
-            TSRPanel(ui: ui, engine: controller.engine)
-        } else if ui.site == "pad" {
-            TV1Panel(ui: ui, engine: controller.engine)
+    @ViewBuilder private func rightPanel(maxHeight: CGFloat) -> some View {
+        if ui.site == "pad" {
+            TV1Panel(ui: ui, engine: controller.engine, maxHeight: maxHeight)
         } else if ui.engineSelected && ui.enginePlaced {
-            EnginePanel(ui: ui, engine: controller.engine)
+            EnginePanel(ui: ui, engine: controller.engine, maxHeight: maxHeight)
         } else {
             PartsTray(ui: ui, engine: controller.engine)
         }
@@ -164,8 +162,8 @@ struct ContentView: View {
         }
     }
 
-    private var topBar: some View {
-        HStack(spacing: 4) {
+    private func topBar(_ s: CGFloat) -> some View {
+        HStack(spacing: 4 * s) {
             IconButton(symbol: "line.3.horizontal", label: "Menu", enabled: !(ui.running || ui.starting)) { controller.engine.showMenu() }
             IconButton(symbol: "arrow.triangle.swap", label: nextSiteName, enabled: !(ui.running || ui.starting)) {
                 // the engine owns the site (and persists it); the UI only asks for the next one
@@ -175,19 +173,16 @@ struct ContentView: View {
             IconButton(symbol: soundEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill", label: "Sound") { soundEnabled.toggle() }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 0) {
-                Text("SPACE AGENCY").font(Theme.title(11)).foregroundColor(.white)
-                Text(siteLabel).font(Theme.body(8)).foregroundColor(.white.opacity(0.75))
+                SceneText(text: "SPACE AGENCY", size: 11)
+                SceneText(text: siteLabel, size: 8, soft: true)
             }
-            .shadow(color: .black.opacity(0.7), radius: 2)
         }
     }
 }
 
-/// Shared HUD sizing (UI scaled ~27 % down from build 179; tap targets stay ≥ 36 pt).
+/// Shared panel width (× uiScale) for the stand / pad side cards.
 enum UIMetrics {
     static let panelWidth: CGFloat = 180
-    static let gauge: CGFloat = 48
-    static let minTap: CGFloat = 36
 }
 
 /// Context card for a tapped building on the site (camera glides to it).
@@ -210,13 +205,7 @@ struct BuildingCard: View {
                     Text(info.1).font(Theme.body(9 * s)).foregroundColor(Theme.inkSoft)
                 }
                 GlowButton(title: info.2, symbol: info.3, height: 38) { engine.buildingAction(id) }
-                Button {
-                    Haptics.tap()
-                    engine.clearBuildingFocus()
-                } label: {
-                    Image(systemName: "xmark").font(.system(size: 12 * s, weight: .bold)).foregroundColor(Theme.inkSoft)
-                        .frame(width: 40, height: 40).contentShape(Rectangle())
-                }
+                SmallIconButton(symbol: "xmark") { engine.clearBuildingFocus() }
             }
         }
     }
