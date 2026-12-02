@@ -432,7 +432,8 @@ inline float psPadDist2(float3 n) { return n.y > 0.0 ? fma(n.x, n.x, n.z * n.z) 
 
 /// Signed continent value (> 0 land), PlanetSurface.landValue.
 inline float psLandValue(float3 n) {
-    const float landThreshold = 0.524, coastX = 0.00157;
+    const float landThreshold = 0.524, coastD = 6.5924e-05;
+    const float2 coastDir = float2(0.45, 0.893);
     float c = psFbm(fma(n, float3(2.6), float3(11.3, 4.7, 2.9)), 5, 0x1234567u);
     float det = psFbm(fma(n, float3(11.0), float3(3.1, 3.1, 3.1)), 3, 0x2345678u);
     float v = fma(0.18, det - 0.5, c);
@@ -441,7 +442,7 @@ inline float psLandValue(float3 n) {
     float near = q * q * q;
     float wob = psFbm(fma(n, float3(60.0), float3(7.7, 7.7, 7.7)), 4, 0x3456789u) - 0.5;
     float wamt = psSmooth(9e-6, 2564.1025, d2);
-    float x = fma(0.03 * wob, wamt, coastX - n.x);
+    float x = fma(0.03 * wob, wamt, coastD - fma(coastDir.x, n.x, coastDir.y * n.z));
     float bias = min(max(x * 14.0, -0.35), 0.35);
     v = fma(near, bias, v);
     float core = 1.0 - psSmooth(0.0016, 500.0, d2);
@@ -451,6 +452,65 @@ inline float psLandValue(float3 n) {
 
 /// 0..1 land mask (1 = land), PlanetSurface.landMask.
 inline float psLandMask(float3 n) { return psSmooth(-0.01, 50.0, psLandValue(n)); }
+
+/// Great mountain ranges, PlanetSurface.rangeMask / rangeHeight (0 within 150 km of the pad).
+inline float psRangeMask(float3 n, float s) {
+    float far = psSmooth(5.543e-04, 508.0, psPadDist2(n));
+    if (far <= 0.0) return 0.0;
+    float inland = psSmooth(0.005, 25.0, s);
+    if (inland <= 0.0) return 0.0;
+    float bn = psFbm(fma(n, float3(3.2), float3(4.1, 7.3, 1.9)), 3, 0x789abcdu);
+    float belt = 1.0 - psSmooth(0.012, 33.333332, abs(bn - 0.5));
+    if (belt <= 0.0) return 0.0;
+    float iv = psSmooth(0.25, 4.0, psFbm(fma(n, float3(9.0), float3(8.8, 2.4, 5.6)), 2, 0x89abcdeu));
+    return far * inland * belt * fma(0.65, iv, 0.35);
+}
+
+inline float psRangeHeight(float3 n) {
+    float wx = psFbm(fma(n, float3(40.0), float3(1.1, 5.5, 3.3)), 2, 0x9abcdefu) - 0.5;
+    float wz = psFbm(fma(n, float3(40.0), float3(6.2, 0.4, 7.9)), 2, 0xabcdef1u) - 0.5;
+    float3 p = fma(n, float3(140.0), float3(wx * 2.6, 0.0, wz * 2.6));
+    float sum = 0.0, amp = 1.0, weight = 1.0;
+    for (int i = 0; i < 6; i++) {
+        float v = psNoise(p, 0xbcdef12u + uint(i) * 0x9e3779b9u);
+        float sig = 1.0 - abs(fma(2.0, v, -1.0));
+        sig = sig * sig * weight;
+        weight = min(max(sig * 2.0, 0.0), 1.0);
+        sum = fma(sig, amp, sum);
+        p = fma(p, float3(2.03), float3(3.7, 1.9, 6.1));
+        amp *= 0.5;
+    }
+    float r = sum * 0.5;
+    return fma(r, fma(6400.0, r, 2200.0), 700.0);
+}
+
+/// Pad-side beach + dunes, PlanetSurface.coastProfile (xd ≥ 230 m toward bearing ~153°, waterline ~420 m).
+inline float psCoastProfile(float3 n, float xd, float hPad) {
+    const float R = 6371000.0;
+    float ux = n.x * R, uz = n.z * R;
+    float al = fma(0.893, ux, -0.45 * uz);
+    float dn = psFbm(float3(ux * 0.011, 0.5, uz * 0.011), 3, 0xcdef123u);
+    float hum = psNoise(float3(ux * 0.045, 1.5, uz * 0.045), 0xdef1234u);
+    float cusp = (psNoise(float3(al * 0.02, 2.5, 0.5), 0xef12345u) - 0.5) * 24.0;
+    float x = xd - cusp * psSmooth(300.0, 0.016666668, xd);
+    float crest = min(max(fma(8.0, dn - 0.5, 3.6) + 1.2 * hum, 2.0), 6.0);
+    float xc = fma(30.0, dn - 0.5, 272.0);
+    float berm = 1.2;
+    float h;
+    if (x < xc) {
+        float t = psSmooth(230.0, precise::divide(1.0, xc - 230.0), x);
+        h = fma(t, crest - hPad, hPad);
+    } else if (x < 330.0) {
+        float t = psSmooth(xc, precise::divide(1.0, 330.0 - xc), x);
+        h = fma(t, berm - crest, crest);
+    } else {
+        h = fma(-0.013333, x - 330.0, berm);
+        if (h < -1.6) h = fma(-0.0045, x - 540.0, -1.6);
+    }
+    float rip = psSmooth(320.0, 0.025, x) * (1.0 - psSmooth(470.0, 0.025, x));
+    if (rip > 0.0) h = fma(rip * 0.08, psNoise(float3(ux * 0.4, 3.5, uz * 0.4), 0xf123456u) - 0.5, h);
+    return h;
+}
 
 /// Terrain height above the datum (m), PlanetSurface.height. R = 6,371,000 m.
 inline float psHeight(float3 n) {
@@ -463,6 +523,8 @@ inline float psHeight(float3 n) {
         float mtn = psSmooth(0.60, 5.5555553, psFbm(fma(n, float3(7.0), float3(2.2, 6.6, 4.4)), 4, 0x56789abu));
         float r = 1.0 - abs(fma(2.0, psFbm(fma(n, float3(48.0), float3(0.7, 3.3, 9.9)), 6, 0x6789abcu), -1.0));
         h = a * fma(1400.0 * mtn, r * r, hills);
+        float m = psRangeMask(n, s);
+        if (m > 0.0) h = fma(m, psRangeHeight(n), h);
     } else {
         float b = psSmooth(0.0, 12.5, -s);
         float shelf = 120.0 * psSmooth(0.0, 4.0, b);
@@ -473,56 +535,159 @@ inline float psHeight(float3 n) {
     float w = 1.0 - psSmooth(8.869e-07, 253685.25, d2);
     if (w > 0.0) {
         float hPad = precise::divide(6371000.0 * d2, n.y * (1.0 + n.y)) - 0.05;   // R/n.y - R - 0.05, no cancellation
-        h = fma(w, hPad - h, h);
+        float xd = fma(0.45, n.x, 0.893 * n.z) * 6371000.0;                       // m toward the beach
+        float hNear = xd < 230.0 ? hPad : psCoastProfile(n, xd, hPad);
+        h = fma(w, hNear - h, h);
     }
     return h;
 }
 
 inline bool psIsOcean(float3 n) { return psHeight(n) < -0.1; }
 
-/// Gerstner swell, PlanetSurface.waves: k = 2π(a,b)/1024 (tiles every 1024 m), westward, steepness 0.8 total.
-/// p = horizontal pad-frame (x, z) in metres, t in seconds. Returns displacement (x, y = height, z).
-inline float3 psWaveDisplacement(float2 p, float t) {
-    const float3 spec[6] = { float3(-9, 2, 0.55), float3(-12, -5, 0.40), float3(-17, 6, 0.30),
-                             float3(-25, -9, 0.20), float3(-34, 14, 0.12), float3(-47, -20, 0.08) };
+/// Gerstner swell, PlanetSurface.waves (Renderer passes PlanetSurface.gpuWaves at buffer 4): 2 float4 per wave,
+/// a = (kx, kz, phase at the camera mod 2pi, amp), b = (q, wavelength, 0, 0). Non-commensurate wavelengths and
+/// directions: the sea never tiles. Phase = dot(k, camera-relative world xz) + a.z (the Double part is on the CPU,
+/// so it is continuous and precise anywhere). Displacement / normal axes: (world x, up, world z).
+#define PS_MAX_WAVES 16
+
+/// Geometric displacement at camera-relative xz; waves shorter than ~4 vertex spacings are left to the normals
+/// (spacing = local mesh spacing in m), so the mesh never aliases into chop.
+inline float3 psWaveDisplacement(float2 xz, constant float4* wv, int count, float spacing) {
     float3 d = float3(0.0);
-    for (int i = 0; i < 6; i++) {
-        float2 k = spec[i].xy * (2.0 * M_PI_F / 1024.0);
-        float kl = length(k);
-        float amp = spec[i].z;
-        float q = 0.8 / (kl * amp * 6.0);
-        float omega = sqrt(9.81 * kl);
-        float2 dir = k / kl;
-        float th = dot(k, p) - omega * t;
-        float c = cos(th), s = sin(th);
-        d.x += q * amp * dir.x * c;
-        d.z += q * amp * dir.y * c;
-        d.y += amp * s;
+    for (int i = 0; i < min(count, PS_MAX_WAVES); i++) {
+        float4 a = wv[2 * i], b = wv[2 * i + 1];
+        float g = smoothstep(3.0, 6.0, b.y / max(spacing, 1e-3));
+        if (g <= 0.0) continue;
+        float kl = 6.2831853 / b.y;
+        float th = dot(a.xy, xz) + a.z;
+        float amp = a.w * g;
+        float c = cos(th), sn = sin(th);
+        float qa = b.x * amp * c / kl;
+        d.x += qa * a.x;
+        d.z += qa * a.y;
+        d.y += amp * sn;
     }
     return d;
 }
 
-inline float psWaveHeight(float2 p, float t) { return psWaveDisplacement(p, t).y; }
-
-inline float3 psWaveNormal(float2 p, float t) {
-    const float3 spec[6] = { float3(-9, 2, 0.55), float3(-12, -5, 0.40), float3(-17, 6, 0.30),
-                             float3(-25, -9, 0.20), float3(-34, 14, 0.12), float3(-47, -20, 0.08) };
+/// Per-pixel swell: x,y,z = normal (world x, up, world z), w = height (m). `footprint` = metres per pixel at the
+/// point: each wave fades out below ~2 px per wavelength (no sparkle / aliasing). `extra` returns
+/// x = lost slope fraction (0..1, widens the glint), y = crest folding (Σ q k a sin, foam > ~0.45), z = foam breakup 0..1.
+inline float4 psWaveNormalHeight(float2 xz, constant float4* wv, int count, float footprint, thread float3& extra) {
     float3 nrm = float3(0.0, 1.0, 0.0);
-    for (int i = 0; i < 6; i++) {
-        float2 k = spec[i].xy * (2.0 * M_PI_F / 1024.0);
-        float kl = length(k);
-        float amp = spec[i].z;
-        float q = 0.8 / (kl * amp * 6.0);
-        float omega = sqrt(9.81 * kl);
-        float2 dir = k / kl;
-        float th = dot(k, p) - omega * t;
+    float hgt = 0.0, fold = 0.0, slopeAll = 0.0, slopeKept = 0.0;
+    float th3 = 0.0, th5 = 0.0, th7 = 0.0, th9 = 0.0;
+    for (int i = 0; i < min(count, PS_MAX_WAVES); i++) {
+        float4 a = wv[2 * i], b = wv[2 * i + 1];
+        float kl = 6.2831853 / b.y;
+        float th = dot(a.xy, xz) + a.z;
+        if (i == 3) th3 = th;
+        if (i == 5) th5 = th;
+        if (i == 7) th7 = th;
+        if (i == 9) th9 = th;
+        float f = smoothstep(2.0, 6.0, b.y / max(footprint, 1e-4));
+        float ka = kl * a.w;
+        slopeAll += ka;
+        if (f <= 0.0) continue;
+        slopeKept += ka * f;
+        float amp = a.w * f;
         float wa = kl * amp;
-        float c = cos(th), s = sin(th);
+        float c = cos(th), sn = sin(th);
+        float2 dir = a.xy / kl;
         nrm.x -= dir.x * wa * c;
         nrm.z -= dir.y * wa * c;
-        nrm.y -= q * wa * s;
+        nrm.y -= b.x * wa * sn;
+        fold += b.x * wa * sn;
+        hgt += amp * sn;
     }
-    return normalize(nrm);
+    float br = 0.5 + 0.55 * sin(th3 - th7 + 1.3) * sin(th9 + 2.0 * th5) + 0.35 * sin(th7 + th9 * 1.0 - 0.7);
+    extra = float3(1.0 - slopeKept / max(slopeAll, 1e-6), fold, clamp(br, 0.0, 1.0));
+    return float4(normalize(nrm), hgt);
+}
+
+// ---------- nature ground: one height source for trees / grass (mirrors NatureGround in ShaderTypes.swift) ----------
+// natureGroundKernel (Trees.metal) fills a camera-centred lattice from psHeight (= PlanetSurface.height, the function
+// the terrain mesh, contact physics and the ocean use). Per node float4: x ground world y (curvature included),
+// y terrain height above the datum h, z metres toward the pad's beach (PlanetSurface.coastDir), w pad-plane weight.
+// The terrain's finest relief is ~0.5 km noise, so bilinear over 32 m nodes stays within centimetres of the mesh.
+struct NatureGround {
+    float4 grid;    // xy world xz of node (0,0), z node spacing (m), w nodes per side (0 = flat site, no planet)
+    float4 earth;   // xy Earth centre world (x, z), z world y of the datum under the pad (Earth centre y + R), w R
+};
+
+struct NatureSample {
+    float y;        // ground world y
+    float h;        // terrain height above sea level (m)
+    float xd;       // m toward the beach (pad coast)
+    float padW;     // 1 on the pad plane (inside 6 km)
+    float slope;    // |gradient| (rise / run)
+    bool inside;    // inside the lattice
+};
+
+inline NatureSample natureSample(float2 xz, const device float4* g, constant NatureGround& p) {
+    NatureSample o;
+    if (p.grid.w < 1.5) {                                  // flat test site (no planet): ground plane y = 0, dry
+        o.y = 0.0; o.h = 10.0; o.xd = -1.0e4; o.padW = 1.0; o.slope = 0.0; o.inside = true;
+        return o;
+    }
+    int N = int(p.grid.w);
+    float sp = p.grid.z;
+    float2 u = (xz - p.grid.xy) / sp;
+    o.inside = u.x >= 0.0 && u.y >= 0.0 && u.x <= float(N - 1) - 0.001 && u.y <= float(N - 1) - 0.001;
+    u = clamp(u, float2(0.0), float2(float(N - 1) - 0.001));
+    int2 i = int2(floor(u));
+    float2 f = u - float2(i);
+    float4 v00 = g[i.y * N + i.x], v10 = g[i.y * N + i.x + 1];
+    float4 v01 = g[(i.y + 1) * N + i.x], v11 = g[(i.y + 1) * N + i.x + 1];
+    float4 v = mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
+    float gx = mix(v10.x - v00.x, v11.x - v01.x, f.y) / sp;
+    float gz = mix(v01.x - v00.x, v11.x - v10.x, f.x) / sp;
+    o.y = v.x; o.h = v.y; o.xd = v.z; o.padW = v.w;
+    o.slope = sqrt(gx * gx + gz * gz);
+    return o;
+}
+
+// ---------- terrain patch edge stitching (PlanetTerrain.swift; Terrain.metal + Ocean.metal) ----------
+// A patch next to a COARSER neighbour (edges.{x,y,z,w} = 2^levelDifference for edges j=0, j=G-1, i=0, i=G-1; 1 = same
+// level) moves its in-between edge vertices (and their skirt) onto the straight line between the coarse vertices, so
+// both sides share exactly the same edge: no T-junction cracks, no height / colour / water-depth step at tile borders.
+// Vertex layout = TerrainVertex (2 float4: pos, nrm); grid G = 33, then 4 skirts of G.
+inline uint psEdgeVid(uint e, uint k, bool skirt) {
+    const uint G = 33u;
+    if (skirt) return G * G + e * G + k;
+    if (e == 0u) return k;
+    if (e == 1u) return (G - 1u) * G + k;
+    if (e == 2u) return k * G;
+    return k * G + (G - 1u);
+}
+
+inline void psStitch(uint vid, const device float4* raw, float4 edges, thread float4& pos, thread float4& nrm) {
+    const uint G = 33u;
+    uint e = 4u, k = 0u;
+    bool skirt = false;
+    if (vid < G * G) {
+        uint i = vid % G, j = vid / G;
+        if (j == 0u && edges.x > 1.5) { e = 0u; k = i; }
+        else if (j == G - 1u && edges.y > 1.5) { e = 1u; k = i; }
+        else if (i == 0u && edges.z > 1.5) { e = 2u; k = j; }
+        else if (i == G - 1u && edges.w > 1.5) { e = 3u; k = j; }
+    } else {
+        uint s2 = vid - G * G;
+        e = min(s2 / G, 3u); k = s2 % G; skirt = true;
+        float st = e == 0u ? edges.x : (e == 1u ? edges.y : (e == 2u ? edges.z : edges.w));
+        if (st < 1.5) e = 4u;
+    }
+    if (e > 3u) return;
+    float stF = e == 0u ? edges.x : (e == 1u ? edges.y : (e == 2u ? edges.z : edges.w));
+    uint stp = min(uint(stF + 0.5), 32u);
+    uint k0 = (k / stp) * stp;
+    if (k0 == k) return;
+    uint k1 = min(k0 + stp, G - 1u);
+    float t = float(k - k0) / float(stp);
+    uint a = psEdgeVid(e, k0, skirt), b = psEdgeVid(e, k1, skirt);
+    pos = mix(raw[2u * a], raw[2u * b], t);
+    float4 n4 = mix(raw[2u * a + 1u], raw[2u * b + 1u], t);
+    nrm = float4(normalize(n4.xyz), n4.w);
 }
 
 // ---------- BRDF (shared by PBR.metal and Terrain.metal) ----------

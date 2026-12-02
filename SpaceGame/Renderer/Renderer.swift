@@ -45,6 +45,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var cloudPipeline: MTLRenderPipelineState!
     private var particleSpawnPipeline: MTLComputePipelineState!
     private var particleUpdatePipeline: MTLComputePipelineState!
+    private var natureGroundPipeline: MTLComputePipelineState?
+    private var natureGroundBuffer: MTLBuffer?
+    /// Nature ground lattice: 72 × 72 nodes, 32 m apart (2.3 km, covers the largest tree impostor grid).
+    static let natureNodes = 72
+    static let natureSpacing: Float = 32
     private var noiseBasePipeline: MTLComputePipelineState!
     private var noiseDetailPipeline: MTLComputePipelineState!
     private var materialDetailPipeline: MTLComputePipelineState!
@@ -462,6 +467,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         compositeDrawablePipeline = makeRender("fullscreenVertex", "compositeFragment", colors: [.bgra8Unorm], depth: .invalid)
         particleSpawnPipeline = makeCompute("particleSpawn")
         particleUpdatePipeline = makeCompute("particleUpdate")
+        natureGroundPipeline = makeCompute("natureGroundKernel")
+        natureGroundBuffer = device.makeBuffer(length: Renderer.natureNodes * Renderer.natureNodes * MemoryLayout<SIMD4<Float>>.stride,
+                                               options: .storageModePrivate)
         noiseBasePipeline = makeCompute("noiseBaseKernel")
         noiseDetailPipeline = makeCompute("noiseDetailKernel")
         materialDetailPipeline = makeCompute("materialDetailKernel")
@@ -834,6 +842,27 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.endEncoding()
         }
 
+        // ---------- nature ground lattice (trees / grass sit on PlanetSurface.height, the terrain's own function) ----------
+        var natureG = NatureGround()                       // grid.w = 0: flat site, ground y = 0
+        if outdoor, let ec = fs.earthCentre, fs.cameraAltitude < 2_500, fs.siteFade > 0.99,
+           let np = natureGroundPipeline, let nb = natureGroundBuffer, let cenc = cb.makeComputeCommandEncoder() {
+            let N = Renderer.natureNodes
+            let sp = Renderer.natureSpacing
+            let camXZ = SIMD2<Float>(Float(fs.cameraWorld.x), Float(fs.cameraWorld.z))
+            let snapped = (camXZ / sp).rounded(.toNearestOrAwayFromZero) * sp
+            let origin = snapped - SIMD2<Float>(repeating: Float(N / 2) * sp)
+            let R = PlanetSurface.radius
+            natureG = NatureGround(grid: Vec4(origin.x, origin.y, sp, Float(N)),
+                                   earth: Vec4(Float(ec.x), Float(ec.z), Float(ec.y + R), Float(R)))
+            cenc.setComputePipelineState(np)
+            cenc.setBuffer(nb, offset: 0, index: 0)
+            cenc.setBytes(&natureG, length: MemoryLayout<NatureGround>.stride, index: 1)
+            let tg = MTLSize(width: 8, height: 8, depth: 1)
+            let groups = MTLSize(width: (N + 7) / 8, height: (N + 7) / 8, depth: 1)
+            cenc.dispatchThreadgroups(groups, threadsPerThreadgroup: tg)
+            cenc.endEncoding()
+        }
+
         // ---------- main HDR pass ----------
         let msaa = isSimulator ? 1 : q.msaa
         let mp = MTLRenderPassDescriptor()
@@ -892,7 +921,11 @@ final class Renderer: NSObject, MTKViewDelegate {
                 // depth also keeps the sky pass's analytic ocean (drawn last, depth ≥ test) from showing through.
                 let wet = items.filter { $0.wet }
                 if !wet.isEmpty, let oc = ocean, let ppso = oceanPipeline(grid: false, samples: msaa) {
-                    var op = PlanetOcean.params(camera: fs.cameraWorld, earthCentre: ec, time: fs.oceanTime, quality: quality)
+                    let pixAng = 2 / max(proj.columns.1.y * Float(hdr.height), 1)
+                    var op = PlanetOcean.params(camera: fs.cameraWorld, earthCentre: ec, time: fs.oceanTime, quality: quality,
+                                                pixelAngle: pixAng)
+                    var waveTable = PlanetOcean.waves(camera: fs.cameraWorld, time: fs.oceanTime)
+                    let waveBytes = waveTable.count * MemoryLayout<SIMD4<Float>>.stride
                     oceanFrame = op
                     enc.setRenderPipelineState(ppso)
                     enc.setCullMode(.none)                       // seen from below when the camera is under water
@@ -900,11 +933,13 @@ final class Renderer: NSObject, MTKViewDelegate {
                     enc.setVertexBytes(&op, length: MemoryLayout<OceanParams>.stride, index: 3)
                     enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                     enc.setFragmentBytes(&op, length: MemoryLayout<OceanParams>.stride, index: 3)
+                    enc.setVertexBytes(&waveTable, length: waveBytes, index: 4)
+                    enc.setFragmentBytes(&waveTable, length: waveBytes, index: 4)
                     for it in wet {
-                        var od = OceanDraw(offset: it.draw.offset, centre: SIMD4<Float>(it.centre, 0))
+                        var od = OceanDraw(offset: it.draw.offset, centre: SIMD4<Float>(it.centre, 0), edges: it.draw.edges)
                         enc.setVertexBuffer(it.buffer, offset: 0, index: 0)
                         enc.setVertexBytes(&od, length: MemoryLayout<OceanDraw>.stride, index: 2)
-                        enc.drawIndexedPrimitives(type: .triangle, indexCount: tr.indexCount, indexType: .uint16,
+                        enc.drawIndexedPrimitives(type: .triangle, indexCount: PlanetTerrain.gridIndexCount, indexType: .uint16,
                                                   indexBuffer: tr.indexBuffer, indexBufferOffset: 0)
                     }
                     if op.grid.x > 0, let g = oc.gridIndices(quality: quality), let gpso = oceanPipeline(grid: true, samples: msaa) {
@@ -935,6 +970,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setCullMode(.none)
                 enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setVertexBytes(&gpar, length: MemoryLayout<GrassParams>.stride, index: 2)
+                enc.setVertexBuffer(natureGroundBuffer, offset: 0, index: 3)
+                enc.setVertexBytes(&natureG, length: MemoryLayout<NatureGround>.stride, index: 4)
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setFragmentTexture(shadowMap, index: 0)
                 enc.setFragmentTexture(envSpec, index: 1)          // image-based irradiance, as on the ground
@@ -958,6 +995,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setVertexBuffer(tm.vertexBuffer, offset: 0, index: 0)
                 enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setVertexBytes(&near, length: MemoryLayout<TreeParams>.stride, index: 2)
+                enc.setVertexBuffer(natureGroundBuffer, offset: 0, index: 3)
+                enc.setVertexBytes(&natureG, length: MemoryLayout<NatureGround>.stride, index: 4)
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setFragmentTexture(shadowMap, index: 0)
                 enc.setFragmentTexture(envSpec, index: 1)
@@ -1571,8 +1610,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         let pit = box(F9PadSite.center + DVec3(-oh, -pd, -oh), F9PadSite.center + DVec3(oh, 0.5, oh))
         let tc = TV1Site.trenchCenter, th = TV1Site.trenchHalf
         let tr = box(DVec3(tc.x - th.x - 0.02, tc.y - th.y - 1, tc.z - th.z - 0.02), DVec3(tc.x + th.x + 0.02, 0.5, tc.z + th.z + 0.02))
+        // detail-noise origin: camera world mod 4096 m (Double), so the close-range detail stays precise anywhere
+        func wrap(_ x: Double) -> Float { let m = x.truncatingRemainder(dividingBy: 4096); return Float(m < 0 ? m + 4096 : m) }
+        let octaves: Float = quality <= 0 ? 3 : (quality == 1 ? 4 : 5)
         return TerrainParams(cut0Min: pit.0, cut0Max: pit.1, cut1Min: tr.0, cut1Max: tr.1,
-                             earth: SIMD4<Float>((earthCentre - cam).float, Float(PlanetSurface.radius)))
+                             earth: SIMD4<Float>((earthCentre - cam).float, Float(PlanetSurface.radius)),
+                             detail: SIMD4<Float>(wrap(cam.x), wrap(cam.y), wrap(cam.z), octaves))
     }
 
     private func plumeUniforms(_ fs: FrameState, _ inst: PlumeInstance, mode: Int, steps: Int) -> PlumeUniforms {
