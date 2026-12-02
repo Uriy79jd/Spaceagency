@@ -37,7 +37,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// layer. One plume (test stand) = identical to before (max(0, src) = src); a cluster (TSR, up to 10 jets)
     /// shows each engine exactly as the stand draws it instead of summing overlapping jets into a white blob.
     private var plumeJetPipeline: MTLRenderPipelineState?
-    private var plasmaPipeline: MTLRenderPipelineState?      // reentry plasma sheath + wake (half res, premultiplied OVER)
+    private var plasmaPipeline: MTLRenderPipelineState?      // reentry bow shock (half res, premultiplied OVER)
+    private var trailPipeline: MTLRenderPipelineState?       // reentry plasma trail ribbons (half res, premultiplied OVER)
+    private var heatPipelines: [Int: MTLRenderPipelineState] = [:]   // reentry glow on the hull meshes (additive, per MSAA count)
+    private var trailBuffers: [MTLBuffer] = []
+    private static let trailMaxTrails = 6
+    private static let trailMaxPoints = 256
     private var particlePipeline: MTLRenderPipelineState!
     private var compositePipeline: MTLRenderPipelineState!
     private var compositeDrawablePipeline: MTLRenderPipelineState!
@@ -282,6 +287,22 @@ final class Renderer: NSObject, MTKViewDelegate {
         return p
     }
 
+    /// Reentry heating on the vehicle's own meshes (ReentryHeat.metal): same vertex layout as the PBR pass, additive
+    /// HDR (rgb only), depth-tested ≥ against the opaque pass (depthLine), no depth write.
+    private func heatPipeline(samples: Int) -> MTLRenderPipelineState? {
+        if let p = heatPipelines[samples] { return p }
+        let p = makeRender("heatVertex", "heatFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples,
+                           vertexDesc: true) { d in
+            let c = d.colorAttachments[0]!
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        }
+        heatPipelines[samples] = p
+        return p
+    }
+
     private func grassPipeline(samples: Int) -> MTLRenderPipelineState? {
         if let p = grassPipelines[samples] { return p }
         let p = makeRender("grassVertex", "grassFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
@@ -426,6 +447,18 @@ final class Renderer: NSObject, MTKViewDelegate {
             h.sourceAlphaBlendFactor = .zero; h.destinationAlphaBlendFactor = .one
         }
         plasmaPipeline = makeRender("plasmaVertex", "plasmaFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
+            let c = d.colorAttachments[0]!
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            let h = d.colorAttachments[1]!
+            h.isBlendingEnabled = true
+            h.rgbBlendOperation = .add; h.alphaBlendOperation = .add
+            h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
+            h.sourceAlphaBlendFactor = .zero; h.destinationAlphaBlendFactor = .one
+        }
+        trailPipeline = makeRender("trailVertex", "trailFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
             let c = d.colorAttachments[0]!
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
@@ -993,6 +1026,11 @@ final class Renderer: NSObject, MTKViewDelegate {
                     }
                 }
             }
+            // reentry heating ON the vehicle meshes (after every opaque draw, before the sky): additive, depth ≥
+            if !fs.plasmas.isEmpty {
+                let octaves: Int = max(1, min(3, q.plasmaSteps / 8))
+                drawReentryHeat(enc, fs: fs, fu: &fu, samples: msaa, octaves: octaves)
+            }
             if let sky = skyPipeline(samples: msaa) {
                 enc.setRenderPipelineState(sky)
                 enc.setDepthStencilState(depthSky)
@@ -1164,11 +1202,19 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setFragmentTexture(depth, index: 0)
                 enc.setFragmentTexture(noiseBaseTex, index: 1)
-                var pls: [PlasmaUniforms] = fs.plasmas.prefix(6).map { plasmaUniforms(fs, $0, steps: q.plasmaSteps) }
-                let plsLen: Int = MemoryLayout<PlasmaUniforms>.stride * pls.count
-                enc.setVertexBytes(&pls, length: plsLen, index: 2)
-                enc.setFragmentBytes(&pls, length: plsLen, index: 2)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36, instanceCount: pls.count)
+                let octaves: Int = max(1, min(3, q.plasmaSteps / 8))
+                let shocked: [PlasmaInstance] = fs.plasmas.filter { $0.strength > 0.005 }
+                var pls: [PlasmaUniforms] = shocked.prefix(6).map { plasmaUniforms(fs, $0, octaves: octaves) }
+                if !pls.isEmpty {
+                    let plsLen: Int = MemoryLayout<PlasmaUniforms>.stride * pls.count
+                    enc.setVertexBytes(&pls, length: plsLen, index: 2)
+                    enc.setFragmentBytes(&pls, length: plsLen, index: 2)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36, instanceCount: pls.count)
+                }
+            }
+            // plasma trails (ionised wakes) streaming behind the bodies: one triangle strip each
+            if !fs.trails.isEmpty, let tpso = trailPipeline {
+                drawPlasmaTrails(enc, fs: fs, fu: &fu, pso: tpso, budget: q.trailPoints, octaves: max(1, min(3, q.plasmaSteps / 8)))
             }
             if let state = particleState, let pso = particlePipeline, pcap > 0 {
                 enc.setRenderPipelineState(pso)
@@ -1657,29 +1703,142 @@ final class Renderer: NSObject, MTKViewDelegate {
         return u
     }
 
-    /// Proxy box + parameters of one reentry plasma (Plasma.metal: same wake length / radius formulas).
-    private func plasmaUniforms(_ fs: FrameState, _ p: PlasmaInstance, steps: Int) -> PlasmaUniforms {
+    /// Proxy box + parameters of one body's bow shock (Plasma.metal: same stand-off formulas: shock capsule shifted
+    /// upstream by 0.65 δ, radius R + 0.35 δ, δ ≤ 0.28 R).
+    private func plasmaUniforms(_ fs: FrameState, _ p: PlasmaInstance, octaves: Int) -> PlasmaUniforms {
         var u = PlasmaUniforms()
         let I: Float = min(max(p.strength, 0), 1)
         u.a = Vec4(p.base, p.radius)
         u.b = Vec4(p.top, I)
         u.flow = Vec4(p.flow, p.speedKms)
+        let R: Float = max(p.radius, 0.1)
+        let shift: Vec3 = p.flow * (-0.65 * 0.28 * R)                       // upstream = −flow
+        let a2: Vec3 = p.base + shift
+        let b2: Vec3 = p.top + shift
+        let pad = Vec3(repeating: R * 1.35 + 0.5)
+        let lo: Vec3 = simd_min(simd_min(p.base, p.top), simd_min(a2, b2)) - pad
+        let hi: Vec3 = simd_max(simd_max(p.base, p.top), simd_max(a2, b2)) + pad
+        u.boundsMin = Vec4(lo, Float(octaves))
+        u.boundsMax = Vec4(hi, Float(fs.time.truncatingRemainder(dividingBy: 1000)))
+        return u
+    }
+
+    /// Per-body parameters of the hull heating pass (ReentryHeat.metal).
+    private func heatUniforms(_ fs: FrameState, _ p: PlasmaInstance, octaves: Int) -> HeatUniforms {
+        var u = HeatUniforms()
         let ax: Vec3 = p.top - p.base
         let L: Float = max(simd_length(ax), 0.1)
         let ua: Vec3 = ax / L
         let cw: Float = simd_dot(ua, p.flow)
         let sw: Float = sqrtf(max(1 - cw * cw, 0))
-        let Lw: Float = (30 + 25 * p.speedKms) * (0.5 + 0.5 * I)          // plasmaWakeLength
-        let wb: Float = 0.3 * L * sw + p.radius
-        let wakeR: Float = wb * (1 + 0.025 * Lw) * 1.6
-        let pad: Float = max(p.radius * 2.2, wakeR)
-        let tailA: Vec3 = p.base + p.flow * Lw
-        let tailB: Vec3 = p.top + p.flow * Lw
-        let lo: Vec3 = simd_min(simd_min(p.base, p.top), simd_min(tailA, tailB)) - Vec3(repeating: pad)
-        let hi: Vec3 = simd_max(simd_max(p.base, p.top), simd_max(tailA, tailB)) + Vec3(repeating: pad)
-        u.boundsMin = Vec4(lo, Float(steps))
-        u.boundsMax = Vec4(hi, Float(fs.time.truncatingRemainder(dividingBy: 1000)))
+        let R: Float = max(p.radius, 0.1)
+        let hAlong: Float = 0.5 * L * abs(cw) + R * sw
+        let centre: Vec3 = (p.base + p.top) * 0.5
+        u.flow = Vec4(p.flow, p.speedKms)
+        u.centre = Vec4(centre, hAlong)
+        u.heat = Vec4(min(max(p.strength, 0), 1), p.skinTemp, p.qNorm, Float(fs.time.truncatingRemainder(dividingBy: 1000)))
+        u.shape = Vec4(R, L, Float(octaves), p.seed)
+        u.axis = Vec4(ua, p.fluxNorm)
         return u
+    }
+
+    /// Reentry glow ON the vehicle: re-draws every mesh of each hot body (TSR preset components and builder-craft parts
+    /// alike, mapped through FrameState.f9DrawHeat / craftDrawHeat) with the additive heat shader. Meshes come from the
+    /// same caches the opaque pass just used (drawScene / drawCraft), so the glow sits exactly on the hull.
+    private func drawReentryHeat(_ enc: MTLRenderCommandEncoder, fs: FrameState, fu: inout FrameUniforms, samples: Int, octaves: Int) {
+        guard noiseReady, let noise = noiseBaseTex, let pso = heatPipeline(samples: samples) else { return }
+        let hus: [HeatUniforms] = fs.plasmas.map { heatUniforms(fs, $0, octaves: octaves) }
+        enc.setRenderPipelineState(pso)
+        enc.setDepthStencilState(depthLine)
+        enc.setCullMode(.back)
+        enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+        enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+        enc.setFragmentTexture(noise, index: 0)
+        var lastBody: Int = -1
+        func draw(_ m: GPUMesh, _ model: float4x4, _ k: Int, _ twoSided: Bool) {
+            var du = DrawUniforms()
+            du.model = model
+            du.normalMatrix = model.upperLeftNormalMatrix
+            if k != lastBody {
+                var hu: HeatUniforms = hus[k]
+                enc.setFragmentBytes(&hu, length: MemoryLayout<HeatUniforms>.stride, index: 3)
+                lastBody = k
+            }
+            if twoSided { enc.setCullMode(.none) }
+            enc.setVertexBuffer(m.vertexBuffer, offset: 0, index: 0)
+            enc.setVertexBytes(&du, length: MemoryLayout<DrawUniforms>.stride, index: 2)
+            enc.drawIndexedPrimitives(type: .triangle, indexCount: m.indexCount, indexType: .uint32, indexBuffer: m.indexBuffer, indexBufferOffset: 0)
+            if twoSided { enc.setCullMode(.back) }
+        }
+        for (i, entry) in fs.f9Draws.enumerated() {
+            let idx: Int = entry.0
+            let k: Int = i < fs.f9DrawHeat.count ? fs.f9DrawHeat[i] : -1
+            guard k >= 0, k < hus.count, idx < f9ComponentMeshes.count else { continue }
+            let (ms, twoSided) = f9ComponentMeshes[idx]
+            for m in ms { draw(m, entry.1, k, twoSided) }
+        }
+        for (i, d) in fs.craftDraws.enumerated() where !d.ghost {
+            let k: Int = i < fs.craftDrawHeat.count ? fs.craftDrawHeat[i] : -1
+            guard k >= 0, k < hus.count else { continue }
+            guard let list = craftMeshes[CraftMesh.key(d.part, half: d.half)] else { continue }
+            for (m, twoSided) in list { draw(m, d.model, k, twoSided) }
+        }
+        enc.setCullMode(.back)
+    }
+
+    /// Decimate a trail to the tier's point budget, denser near the head (where it is brightest and most detailed).
+    static func trailIndices(count n: Int, budget: Int) -> [Int] {
+        if n <= budget { return Array(0..<n) }
+        var out: [Int] = []
+        out.reserveCapacity(budget)
+        let last: Double = Double(n - 1)
+        var prev = -1
+        for k in 0..<budget {
+            let fr: Double = Double(k) / Double(budget - 1)
+            var idx = Int((pow(fr, 1.6) * last).rounded())
+            idx = max(idx, prev + 1)
+            if idx > n - 1 { break }
+            out.append(idx)
+            prev = idx
+        }
+        if out.last != n - 1 { out[out.count - 1] = n - 1 }
+        return out
+    }
+
+    /// Plasma trail ribbons into the half-res translucent layer (Plasma.metal trailVertex / trailFragment).
+    private func drawPlasmaTrails(_ enc: MTLRenderCommandEncoder, fs: FrameState, fu: inout FrameUniforms, pso: MTLRenderPipelineState,
+                                  budget: Int, octaves: Int) {
+        guard noiseReady, let noise = noiseBaseTex else { return }
+        let perTrail: Int = min(max(budget, 8), Renderer.trailMaxPoints)
+        let stride: Int = MemoryLayout<TrailPoint>.stride
+        let len: Int = stride * Renderer.trailMaxPoints * Renderer.trailMaxTrails
+        if trailBuffers.isEmpty {
+            for _ in 0..<3 { if let b = device.makeBuffer(length: len, options: .storageModeShared) { trailBuffers.append(b) } }
+        }
+        guard !trailBuffers.isEmpty else { return }
+        let buf = trailBuffers[frameIndex % trailBuffers.count]
+        let base = buf.contents().bindMemory(to: TrailPoint.self, capacity: Renderer.trailMaxPoints * Renderer.trailMaxTrails)
+        enc.setRenderPipelineState(pso)
+        enc.setCullMode(.none)
+        enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+        enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+        enc.setFragmentTexture(depth, index: 0)
+        enc.setFragmentTexture(noise, index: 1)
+        let time: Float = Float(fs.time.truncatingRemainder(dividingBy: 1000))
+        for (t, tr) in fs.trails.prefix(Renderer.trailMaxTrails).enumerated() {
+            let ids = Renderer.trailIndices(count: tr.points.count, budget: perTrail)
+            if ids.count < 2 { continue }
+            let slot: Int = t * Renderer.trailMaxPoints
+            for (j, id) in ids.enumerated() { base[slot + j] = tr.points[id] }
+            var tu = TrailUniforms()
+            tu.p = Vec4(Float(ids.count), tr.speedKms, time, tr.seed)
+            tu.q = Vec4(tr.ion, Float(octaves), tr.headGlow, tr.headArc)
+            tu.r = Vec4(1.6, 0, 0, 0)
+            enc.setVertexBuffer(buf, offset: slot * stride, index: 2)
+            enc.setVertexBytes(&tu, length: MemoryLayout<TrailUniforms>.stride, index: 3)
+            enc.setFragmentBytes(&tu, length: MemoryLayout<TrailUniforms>.stride, index: 3)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 2 * ids.count)
+        }
     }
 
     static func matricesClose(_ a: float4x4, _ b: float4x4) -> Bool {

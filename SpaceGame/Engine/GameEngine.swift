@@ -16,13 +16,50 @@ final class Entity {
     }
 }
 
-/// One reentry plasma sheath + wake around a vehicle body (Plasma.metal). Camera-relative positions.
+/// Reentry heating of one vehicle body: surface glow on its own meshes (ReentryHeat.metal, every draw of the body)
+/// + the thin windward bow shock (Plasma.metal). Camera-relative positions.
 struct PlasmaInstance {
     var base = Vec3.zero                        // hull axis at the engine end
     var top = Vec3.zero                         // hull axis at the nose
     var radius: Float = 2.9
     var strength: Float = 0                     // F9Body.plasma (0..1, smoothed in the sim)
     var flow = Vec3(0, 1, 0)                    // unit direction the air streams past the body (−air velocity)
+    var speedKms: Float = 0
+    var skinTemp: Float = 290                   // peak skin temperature (K): leading-end temperature / radiative equilibrium
+    var qNorm: Float = 0                        // dynamic pressure 0..1 (log, 500 Pa → 40 kPa)
+    var fluxNorm: Float = 0                     // stagnation heat flux 0..1 (log, 20 kW/m² → 3 MW/m²)
+    var seed: Float = 0                         // per-body noise seed (stable)
+}
+
+/// One plasma trail (ionised wake ribbon): the body's position history, camera-relative, head (the body's trailing
+/// end) first. Built from a double-precision pad-frame history every frame (floating-origin safe).
+struct TrailInstance {
+    var points: [TrailPoint] = []               // info.x = arc length from the trail start (m), so noise sticks to the gas
+    var speedKms: Float = 0
+    var ion: Float = 0                          // ionisation colour (speed): orange-pink → pink-violet
+    var headGlow: Float = 0
+    var headArc: Float = 0                      // arc length at the head (m)
+    var seed: Float = 0
+}
+
+/// Pad-frame history of one glowing body (GameEngine.updatePlasmaTrails).
+struct PlasmaTrailHistory {
+    struct Sample {
+        var pos: DVec3                          // pad frame (Earth-fixed: the ionised gas stays in the air)
+        var time: Double                        // sim time at birth
+        var heat: Float                         // F9Body.plasma at birth
+        var radius: Float                       // cross-flow half width at birth (m)
+        var smoke: Float                        // smoke density factor at birth (thicker air → more smoke)
+        var arc: Double                         // arc length from the trail start (m)
+    }
+    var samples: [Sample] = []                  // oldest first
+    var arc: Double = 0
+    var seed: Float = 0
+    // live head (the body's trailing end this frame; nil once the body is gone / cold)
+    var head: DVec3? = nil
+    var headHeat: Float = 0
+    var headRadius: Float = 1
+    var headSmoke: Float = 0
     var speedKms: Float = 0
 }
 
@@ -73,8 +110,13 @@ struct FrameState {
     var plumes: [PlumeInstance] = []
     /// Per F9 component index: (nozzle wall temperature K, combustion brightness) for the bell-liner glow.
     var f9Glow: [Int: SIMD2<Float>] = [:]
-    /// Reentry plasma around each body the sim says is glowing (F9Body.plasma > 0.01), camera-relative.
+    /// Reentry heating per hot body (F9Body.plasma > 0.01 or a hot skin), camera-relative.
     var plasmas: [PlasmaInstance] = []
+    /// Per f9Draws / craftDraws entry: index into `plasmas` of the body it belongs to (−1 = not heated). Same order.
+    var f9DrawHeat: [Int] = []
+    var craftDrawHeat: [Int] = []
+    /// Plasma trails (ionised wakes) streaming behind the bodies, camera-relative.
+    var trails: [TrailInstance] = []
     var impingement = Vec3.zero                   // camera-relative point on pad
     var exitRadius: Float = 0.665
     var wallTemp: Float = 293
@@ -150,6 +192,11 @@ final class GameEngine {
     /// Builder craft flying instead of the preset TSR (nil = the TSR and its own model).
     private(set) var tsrPlan: CraftFlightPlan? = nil
     private var craftGlow: [Int: SIMD2<Float>] = [:]
+    /// Reentry plasma trails per body name (pad-frame history), and the segment name of each f9Draws / craftDraws entry.
+    private var plasmaTrails: [String: PlasmaTrailHistory] = [:]
+    private var plasmaTrailTime: Double = -1
+    private var tsrComponentSegs: [String] = []
+    private var tsrCraftSegs: [String] = []
     /// RCS jet level per thruster id (0…1): the PWM on/off with ~50 ms ramps (emitTSRRCS), drawn by tsrRCSJets.
     private var rcsJetLevel: [String: Double] = [:]
     // MANUAL FLIGHT (GameEngine+Manual.swift): ring eye toggle, fine detents, ring drag, this frame's ring geometry
@@ -536,10 +583,12 @@ final class GameEngine {
         if boosterBurning > 1 { f.plume.wallJetRadius *= min(Double(boosterBurning).squareRoot(), 3) }
     }
 
-    /// Reentry plasma per glowing body (sim F9Body.plasma from the stagnation heat flux): hull axis from the body
-    /// origin (engine end) to its top, the relative airflow direction and speed, all in the pad frame.
+    /// Reentry heating per hot body (sim F9Body.plasma / leadingTemp / heatFlux / dynamicPressure, visual only): hull
+    /// axis from the body origin (engine end) to its top, the relative airflow, skin temperature; then which draws belong
+    /// to which body (segment names) and the plasma trails. All in the pad frame, camera-relative at the end.
     private func tsrPlasmas(_ fl: F9Flight, cam: DVec3, into f: inout FrameState) {
-        for b in fl.bodies where b.plasma > 0.01 && !b.landed {
+        var segHeat: [String: Int] = [:]
+        for b in fl.bodies where !b.landed && (b.plasma > 0.01 || b.leadingTemp > 650) {
             let q = F9Frames.padOrientation(b.orientation, time: fl.time)
             let p = F9Frames.padPosition(b.position, time: fl.time)
             let len: Double = b.length
@@ -557,8 +606,146 @@ final class GameEngine {
             inst.strength = Float(min(b.plasma, 1))
             inst.flow = flowPad.float
             inst.speedKms = Float(vl / 1000)
+            // peak skin temperature: the sim's lumped leading-end temperature, or (while the plasma is up) the radiative
+            // equilibrium of the stagnation flux (εσT⁴ = q, ε 0.85) so the windward skin glows with the shock layer
+            let flux: Double = max(b.heatFlux, 0)
+            let tEq: Double = pow(flux / (0.85 * 5.670374e-8), 0.25)
+            let gate: Double = smoothstepd(0.05, 0.5, b.plasma)
+            inst.skinTemp = Float(min(max(b.leadingTemp, 0.85 * tEq * gate), 2300))
+            let lq: Double = log10(max(b.dynamicPressure, 1))
+            inst.qNorm = Float(smoothstepd(2.7, 4.6, lq))
+            inst.fluxNorm = Float(smoothstepd(4.3, 6.48, log10(max(flux, 1))))
+            inst.seed = GameEngine.plasmaSeed(b.name)
+            let k = f.plasmas.count
             f.plasmas.append(inst)
+            for sg in b.segments { segHeat[sg.name] = k }
         }
+        f.f9DrawHeat = f.f9Draws.indices.map { i in
+            i < tsrComponentSegs.count ? (segHeat[tsrComponentSegs[i]] ?? -1) : -1
+        }
+        updatePlasmaTrails(fl)
+        f.trails = plasmaTrailInstances(cam: cam)
+        // craft draws are built after this call (tsrCraftDraws): their mapping is set there via plasmaSegHeat
+        plasmaSegHeat = segHeat
+    }
+
+    private var plasmaSegHeat: [String: Int] = [:]
+
+    /// Stable 0…~10 noise seed per body name (no per-launch randomness: same look every replay).
+    static func plasmaSeed(_ name: String) -> Float {
+        var h: UInt32 = 2166136261
+        for c in name.utf8 { h = (h ^ UInt32(c)) &* 16777619 }
+        return Float(h % 1000) * 0.0101
+    }
+
+    /// Trail glow of a sample of age `age` (s) born at heating `heat`: the ionised gas recombines within a few seconds
+    /// (longer when hotter), so the bright trail length scales with heating and speed.
+    static func trailGlow(heat: Float, age: Float) -> Float {
+        let tau: Float = 0.6 + 1.9 * heat
+        return heat * expf(-age / tau)
+    }
+    /// Faint smoke / hot-air haze left behind (lingers, only in thicker air).
+    static func trailSmoke(smoke: Float, age: Float) -> Float {
+        let rise: Float = min(age / 0.8, 1)
+        return smoke * rise * expf(-age / 11)
+    }
+
+    /// Plasma trail histories: a sample of each glowing body's trailing end every 0.05 s of sim time (pad frame,
+    /// double precision), aged out when its glow and smoke are gone. Trails outlive their body (the gas stays in the air).
+    private func updatePlasmaTrails(_ fl: F9Flight) {
+        let now: Double = fl.time
+        if now < plasmaTrailTime - 0.5 { plasmaTrails.removeAll() }      // sim reset / new flight
+        plasmaTrailTime = now
+        var seen = Set<String>()
+        for b in fl.bodies where !b.landed {
+            let vb: DVec3 = b.vRelBody
+            let vl = simd_length(vb)
+            let heat = Float(min(max(b.plasma, 0), 1))
+            guard vl > 1 else { continue }
+            if heat < 0.02 && plasmaTrails[b.name] == nil { continue }
+            let q = F9Frames.padOrientation(b.orientation, time: now)
+            let p = F9Frames.padPosition(b.position, time: now)
+            let len: Double = b.length
+            let ua: DVec3 = simd_act(q, DVec3(0, 1, 0))
+            let travel: DVec3 = simd_act(q, vb / vl)
+            let R: Double = b.segments.first?.name == "payload" ? 0.3 : (b.segments.first?.spec.radius ?? F9Assembly.radius)
+            let cw: Double = simd_dot(ua, travel)
+            let sw: Double = (max(1 - cw * cw, 0)).squareRoot()
+            let hAlong: Double = 0.5 * len * abs(cw) + R * sw
+            let centre: DVec3 = p + ua * (0.5 * len)
+            let rear: DVec3 = centre - travel * hAlong
+            let crossHalf: Double = max(0.5 * len * sw, R)
+            let smoke = Float(smoothstepd(82_000, 45_000, b.altitude)) * heat
+            var tr = plasmaTrails[b.name] ?? PlasmaTrailHistory()
+            if tr.samples.isEmpty && tr.head == nil { tr.seed = GameEngine.plasmaSeed(b.name) }
+            seen.insert(b.name)
+            let hot = heat >= 0.02
+            if hot {
+                let last = tr.samples.last
+                let step: Double = last.map { simd_length(rear - $0.pos) } ?? 0
+                if last == nil || (now - (last?.time ?? 0) >= 0.05 && step > 1) {
+                    tr.arc += step
+                    tr.samples.append(.init(pos: rear, time: now, heat: heat, radius: Float(crossHalf * 0.8),
+                                            smoke: smoke, arc: tr.arc))
+                }
+                tr.head = rear
+                tr.headHeat = heat
+                tr.headRadius = Float(crossHalf * 0.8)
+                tr.headSmoke = smoke
+                tr.speedKms = Float(vl / 1000)
+            } else {
+                tr.head = nil
+            }
+            plasmaTrails[b.name] = tr
+        }
+        // bodies gone (landed / removed): their trails keep ageing without a live head
+        for k in Array(plasmaTrails.keys) where !seen.contains(k) { plasmaTrails[k]?.head = nil }
+        for (k, var tr) in plasmaTrails {
+            while let s0 = tr.samples.first {
+                let age = Float(now - s0.time)
+                let alive = GameEngine.trailGlow(heat: s0.heat, age: age) > 0.004 || GameEngine.trailSmoke(smoke: s0.smoke, age: age) > 0.01
+                if alive && age < 45 && tr.samples.count <= 900 { break }
+                tr.samples.removeFirst()
+            }
+            if tr.samples.isEmpty && tr.head == nil { plasmaTrails[k] = nil } else { plasmaTrails[k] = tr }
+        }
+    }
+
+    /// Camera-relative trail ribbons, head first (the renderer decimates them to the quality tier's point budget).
+    private func plasmaTrailInstances(cam: DVec3) -> [TrailInstance] {
+        var out: [TrailInstance] = []
+        let now: Double = plasmaTrailTime
+        for name in plasmaTrails.keys.sorted() {
+            guard let tr = plasmaTrails[name], tr.samples.count + (tr.head == nil ? 0 : 1) >= 2 else { continue }
+            var inst = TrailInstance()
+            inst.seed = tr.seed
+            inst.speedKms = tr.speedKms
+            inst.ion = Float(smoothstepd(1.8, 3.8, Double(tr.speedKms)))
+            var pts: [TrailPoint] = []
+            pts.reserveCapacity(tr.samples.count + 1)
+            var headArc: Double = tr.arc
+            if let h = tr.head, let last = tr.samples.last {
+                headArc = tr.arc + simd_length(h - last.pos)
+                let rel: Vec3 = (tsrWorld(h) - cam).float
+                let r: Float = tr.headRadius * (1 + 0.25 * tr.headHeat)
+                pts.append(TrailPoint(pos: Vec4(rel, r), info: Vec4(Float(headArc), tr.headHeat, 0, 0)))
+                inst.headGlow = tr.headHeat
+            }
+            for s in tr.samples.reversed() {
+                let age = Float(now - s.time)
+                let rel: Vec3 = (tsrWorld(s.pos) - cam).float
+                let spread: Float = (2.0 + 5.0 * (1 - s.smoke)) * age.squareRoot()      // thinner air diffuses faster
+                let r: Float = s.radius * (1 + 0.25 * s.heat) + spread
+                let g: Float = GameEngine.trailGlow(heat: s.heat, age: age)
+                let sm: Float = GameEngine.trailSmoke(smoke: s.smoke, age: age)
+                pts.append(TrailPoint(pos: Vec4(rel, r), info: Vec4(Float(s.arc), g, age, sm)))
+            }
+            inst.headArc = Float(headArc)
+            inst.points = pts
+            out.append(inst)
+            if out.count >= 6 { break }
+        }
+        return out
     }
 
     /// Every tappable physical part of the TSR as a capped cylinder in its segment frame: each engine (exit → just
@@ -671,12 +858,15 @@ final class GameEngine {
             return float4x4(translation: cp.position.float) * float4x4(qf)
         }
         let seg: [String: F9Segment] = ["booster": f.segB, "upper": f.segU, "payload": f.segP]
+        var segs: [String] = []
+        defer { tsrCraftSegs = segs }
         for (id, pl) in plan.placements {
             guard let part = plan.craft.part(id) else { continue }
             if part.kind == .fairing {
                 for (h, name) in [(1, "fairing.plusX"), (2, "fairing.minusX")] {
                     guard let m = segMatrix(name) else { continue }
                     out.append(CraftDraw(part: part, half: h, model: m * local(pl.pose)))
+                    segs.append(name)
                 }
                 continue
             }
@@ -698,6 +888,7 @@ final class GameEngine {
                 d.frost = cap > 1 ? Float(min(max(have / cap, 0), 1)) * 0.85 : 0
             }
             out.append(d)
+            segs.append(pl.segment)
         }
         return out
     }
@@ -774,6 +965,14 @@ final class GameEngine {
         if let a = segModel("fairing.plusX", meshOrigin: cfg.s2Top) { out.append((iFA, a * m.fairingA.restTransform)) }
         if let bb = segModel("fairing.minusX", meshOrigin: cfg.s2Top) { out.append((iFB, bb * m.fairingB.restTransform)) }
         if let p = segModel("payload", meshOrigin: cfg.s2Top + cfg.adapterHeight) { out.append((iBan, p * m.banana.restTransform)) }
+        // segment of each draw (reentry heating: which body's glow it takes)
+        tsrComponentSegs = out.map { (idx, _) -> String in
+            if idx == iS2 || idx == iRvac || idx == iAd { return "upper" }
+            if idx == iFA { return "fairing.plusX" }
+            if idx == iFB { return "fairing.minusX" }
+            if idx == iBan { return "payload" }
+            return "booster"                                   // booster, its engines, the interstage
+        }
         return out
     }
 
@@ -1872,7 +2071,12 @@ final class GameEngine {
             tsrPlumes(fl, cam: cam, into: &f)
             tsrRCSJets(fl, cam: cam, into: &f)
             tsrPlasmas(fl, cam: cam, into: &f)
-            if let plan = tsrPlan { f.craftDraws = tsrCraftDraws(fl, plan, cam: cam) }
+            if let plan = tsrPlan {
+                f.craftDraws = tsrCraftDraws(fl, plan, cam: cam)
+                f.craftDrawHeat = f.craftDraws.indices.map { i in
+                    i < tsrCraftSegs.count ? (plasmaSegHeat[tsrCraftSegs[i]] ?? -1) : -1
+                }
+            }
             return f
         }
         if let e = engineEntity, let s = sim {

@@ -74,13 +74,35 @@ struct RingUniforms {
     }
 }
 
-/// Reentry plasma around one body (Plasma.metal). Must match `PlasmaUniforms` in ShaderCommon.h (5 × float4, 80 B).
+/// Reentry bow shock around one body (Plasma.metal). Must match `PlasmaUniforms` in ShaderCommon.h (5 × float4, 80 B).
 struct PlasmaUniforms {
     var a = Vec4.zero         // xyz camera-relative base (engine end), w hull radius
     var b = Vec4.zero         // xyz camera-relative top (nose), w strength 0..1
     var flow = Vec4.zero      // xyz unit direction the air streams past the body, w speed km/s
-    var boundsMin = Vec4.zero // w steps
+    var boundsMin = Vec4.zero // w noise octaves (1..3)
     var boundsMax = Vec4.zero // w time
+}
+
+/// Reentry heating on the hull meshes (ReentryHeat.metal). Must match `HeatUniforms` in ShaderCommon.h (5 × float4, 80 B).
+struct HeatUniforms {
+    var flow = Vec4.zero      // xyz unit air-flow direction (−air-relative velocity), w speed km/s
+    var centre = Vec4.zero    // xyz camera-relative hull centre, w half extent along the flow
+    var heat = Vec4.zero      // x plasma, y peak skin K, z dynamic pressure 0..1, w time
+    var shape = Vec4.zero     // x radius, y length, z noise octaves, w seed
+    var axis = Vec4.zero      // xyz hull axis, w heat flux 0..1
+}
+
+/// One plasma-trail point (Plasma.metal trail). Must match `TrailPoint` in ShaderCommon.h (2 × float4, 32 B).
+struct TrailPoint {
+    var pos = Vec4.zero       // xyz camera-relative, w radius (m)
+    var info = Vec4.zero      // x distance from head (m), y glow, z age (s), w smoke
+}
+
+/// Per-trail parameters (Plasma.metal trail). Must match `TrailUniforms` in ShaderCommon.h (3 × float4, 48 B).
+struct TrailUniforms {
+    var p = Vec4.zero         // x count, y speed km/s, z time, w seed
+    var q = Vec4.zero         // x ionisation, y octaves, z head glow, w total length
+    var r = Vec4.zero         // x min half width (px)
 }
 
 struct SSAOParams {
@@ -148,7 +170,8 @@ struct QualityLevel {
     var treeFar: Int = 100             // impostor grid cells per side
     var treeDensity: Float = 0.8       // fraction of eligible (clumped) cells that hold a tree
     var coreSteps: Int = 24            // full-res shock-core / Mach-diamond march (thin cylinder only)
-    var plasmaSteps: Int = 16          // reentry plasma sheath + wake march (half res)
+    var plasmaSteps: Int = 16          // reentry: noise octaves = plasmaSteps / 8 (Low 1, Med 2, High 3)
+    var trailPoints: Int = 96          // reentry plasma trail: max ribbon points per body (half res)
 
     /// GPU budget per frame is ~12 ms on a recent iPhone. The plume / particles are drawn at half of the
     /// render resolution; Low must hold 60 fps while firing on its own.
@@ -158,13 +181,13 @@ struct QualityLevel {
     static let levels: [QualityLevel] = [
         QualityLevel(name: "Low", renderScale: 1.30, msaa: 2, shadowSize: 1024, shadowTaps: 0, ssao: false, bloomLevels: 4,
                      plumeSteps: 18, groundSteps: 12, particleCap: 1024, particleRate: 0.5, fxaa: false, cloudSteps: 14, cloudLightSteps: 1, grassCells: 150, grassCell: 0.45,
-                     treeNear: 18, treeFar: 70, treeDensity: 0.6, coreSteps: 20, plasmaSteps: 10),
+                     treeNear: 18, treeFar: 70, treeDensity: 0.6, coreSteps: 20, plasmaSteps: 10, trailPoints: 48),
         QualityLevel(name: "Medium", renderScale: 1.50, msaa: 2, shadowSize: 1536, shadowTaps: 1, ssao: false, bloomLevels: 5,
                      plumeSteps: 24, groundSteps: 14, particleCap: 1536, particleRate: 0.75, fxaa: false, cloudSteps: 20, cloudLightSteps: 2, grassCells: 220, grassCell: 0.32,
-                     treeNear: 26, treeFar: 100, treeDensity: 0.8, coreSteps: 24, plasmaSteps: 16),
+                     treeNear: 26, treeFar: 100, treeDensity: 0.8, coreSteps: 24, plasmaSteps: 16, trailPoints: 96),
         QualityLevel(name: "High", renderScale: 1.75, msaa: 2, shadowSize: 2048, shadowTaps: 1, ssao: true, bloomLevels: 5,
                      plumeSteps: 30, groundSteps: 18, particleCap: 2048, particleRate: 1.0, fxaa: false, cloudSteps: 28, cloudLightSteps: 3, grassCells: 290, grassCell: 0.26,
-                     treeNear: 34, treeFar: 130, treeDensity: 1.0, coreSteps: 32, plasmaSteps: 24),
+                     treeNear: 34, treeFar: 130, treeDensity: 1.0, coreSteps: 32, plasmaSteps: 24, trailPoints: 160),
     ]
     static let maxParticles = 2048
 }
