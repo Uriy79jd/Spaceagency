@@ -662,7 +662,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         // frame pacing: 60 fps cap while anything is happening, 30 fps when the scene is idle (less heat)
         let busy = fs.plume.active > 0.01 || fs.plume.flash > 0.01 || fs.vent > 0.01 || now - fs.lastInteraction < 3
             || engine.ui.dragging || (engine.sim.map { $0.phase != .safed } ?? false) || engine.flightActive
-        let wantFPS = (busy && thermalCap > 0) || fs.lastInteraction > now - 3 ? 60 : 30
+        let wantFPS = min((busy && thermalCap > 0) || fs.lastInteraction > now - 3 || engine.ui.menuStage != nil ? 60 : 30,
+                          GameSettings.fpsCap)
         if view.preferredFramesPerSecond != wantFPS { view.preferredFramesPerSecond = wantFPS }
 
         guard let cb = queue.makeCommandBuffer() else { inFlight.signal(); return }
@@ -1670,6 +1671,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     private func adaptQuality() {
+        // Settings: a fixed tier overrides the automatic one (still capped by the thermal state)
+        if let fixed = GameSettings.fixedQualityIndex {
+            let q = min(fixed, max(thermalCap, 0))
+            if quality != q { quality = q; lastQualityChange = CACurrentMediaTime() }
+            return
+        }
         lock.lock(); let t = gpuTimeLatest; lock.unlock()
         guard t > 0, !isSimulator else { return }
         gpuTimes.append(t)

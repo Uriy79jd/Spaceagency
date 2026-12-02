@@ -58,6 +58,7 @@ struct BuilderUIState: Equatable {
     var launchProblem: String? = nil
     var craftName = "Untitled"
     var canUndo = false
+    var canRedo = false
     var dragging = false
     var dragSnapped = false
     var toast: String? = nil
@@ -84,6 +85,7 @@ final class Builder {
     var gridSnap = true
     var symmetry = 1
     private var undoStack: [Craft] = []
+    private var redoStack: [Craft] = []
     private(set) var stats = CraftStats()
     private(set) var poses: [Int: CraftPose] = [:]
     /// Craft origin height above the bay floor (root base on the build mount; lifted if engines would hit the floor).
@@ -144,15 +146,25 @@ final class Builder {
     private func pushUndo() {
         undoStack.append(craft)
         if undoStack.count > 40 { undoStack.removeFirst() }
+        redoStack.removeAll()
     }
 
     func say(_ m: String) { toast = m; toastTime = time }
 
     func undo() {
         guard let c = undoStack.popLast() else { return }
+        redoStack.append(craft)
         craft = c
         if let s = selected, craft.part(s) == nil { selected = nil }
         commit("Undone")
+    }
+
+    func redo() {
+        guard let c = redoStack.popLast() else { return }
+        undoStack.append(craft)
+        craft = c
+        if let s = selected, craft.part(s) == nil { selected = nil }
+        commit("Redone")
     }
 
     func newCraft() {
@@ -729,6 +741,7 @@ final class Builder {
         u.liftoffTWR = stats.liftoffTWR
         u.craftName = craft.name
         u.canUndo = !undoStack.isEmpty
+        u.canRedo = !redoStack.isEmpty
         u.dragging = drag != nil
         u.dragSnapped = drag?.target != nil
         u.toast = toast

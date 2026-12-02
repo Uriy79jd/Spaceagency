@@ -210,6 +210,10 @@ final class GameEngine {
         // fresh launch opens on the title screen (the TSR pad renders behind it) unless a test argument picks a site
         let testArgs = ["-demoScreenshot", "-hangar", "-stand", "-tv1", "-noMenu"]
         ui.showMainMenu = !args.contains(where: { testArgs.contains($0) })
+        if ui.showMainMenu {
+            ui.menuStage = "welcome"
+            audio.setMusicPlaying(true)
+        }
     }
 
     // MARK: main menu routing
@@ -228,8 +232,7 @@ final class GameEngine {
         camera.overrideFov = nil
         frameBuilderCamera()
         pushBuilderUI(force: true)
-        ui.showMainMenu = false
-        ui.menuStage = nil
+        hideMenu()
     }
 
     private func leaveBuilder() {
@@ -248,15 +251,36 @@ final class GameEngine {
             if let plan = CraftFlightPlan.make(builder.craft) { enterTSR(plan: plan) } else { enterTSR() }
         default: enterTSR()
         }
-        ui.showMainMenu = false
-        ui.menuStage = nil
+        hideMenu()
     }
 
-    /// Back to the title screen (not while a flight or a firing is in progress).
-    func showMenu() {
+    /// Back to the title screen (not while a flight or a firing is in progress). The title backdrop is space: the
+    /// real round Earth (terrain, ocean, atmosphere, clouds) seen from ~12,000 km with the stars, drifting slowly.
+    func showMenu(stage: String = "choice") {
         if let t = tsr, tsrMode, t.tPlus != nil, t.phase != "done" { return }
         if let s = sim, !tsrMode, s.phase != .safed && s.phase != .purge { return }
+        if !tsrMode || tsrPlan != nil { enterTSR() }
         ui.showMainMenu = true
+        ui.menuStage = stage
+        audio.setMusicPlaying(true)
+    }
+
+    /// Leave the title flow (scene already chosen).
+    func hideMenu() {
+        ui.showMainMenu = false
+        ui.menuStage = nil
+        audio.setMusicPlaying(false)
+    }
+
+    /// Title backdrop camera: the whole Earth off to one side, star field around it, slow drift (TSR scene).
+    private func menuBackdropCamera(_ dt: Double) {
+        camera.distanceGoal = nil
+        let want: Double = 1.25e7
+        let k: Double = 1 - exp(-dt * 0.9)
+        camera.distance += (want - camera.distance) * k
+        camera.yaw += dt * 0.012
+        camera.pitch += (-0.5 - camera.pitch) * (1 - exp(-dt * 0.8))
+        camera.screenOffset = SIMD2<Double>(-3.6e6, 1.4e6)    // Earth sits right of centre, under the menu card
     }
 
     // MARK: scene
@@ -1635,6 +1659,7 @@ final class GameEngine {
         if tsrMode, let fl = tsr {
             camera.override = nil
             camera.overrideFov = nil
+            if ui.menuStage != nil { menuBackdropCamera(camAnimDt) }
             camera.animate(dt: camAnimDt)
             let vehicle = tsrFocusWorld(fl)
             // orbit frame follows the local vertical under the vehicle, so pitch / yaw stay level with the horizon

@@ -205,6 +205,8 @@ struct TSRPartBubble: View {
         case .closeValve: return "CLOSE VALVE"
         case .separate: return "SEPARATE"
         case .deploy: return "DEPLOY"
+        case .lockGimbal: return "LOCK GIMBAL"
+        case .unlockGimbal: return "UNLOCK GIMBAL"
         }
     }
 

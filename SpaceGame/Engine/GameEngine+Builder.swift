@@ -184,7 +184,7 @@ extension GameEngine {
         }
         builder.save()
         enterTSR(plan: plan)
-        ui.menuStage = nil
+        hideMenu()
     }
 }
 

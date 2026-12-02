@@ -311,6 +311,10 @@ final class F9Engine {
     let sim: RaptorSim
     var enabled = true
     var throttleLimit = 1.0                    // player cap on the commanded throttle (floored at the engine's min)
+    /// Player gimbal lock: the bell is held straight (tiny range so the allocator's saturation maths stays finite).
+    var gimbalLocked = false {
+        didSet { sim.gimbal.maxAngle = gimbalLocked ? 1e-4 : slot.maxGimbalDeg * Double.pi / 180 }
+    }
     var diff = 0.0                             // differential-throttle trim
     init(slot: F9Assembly.EngineSlot, segment: F9Segment, def: PartDefinition) {
         self.slot = slot
@@ -392,7 +396,7 @@ struct F9Telemetry: Equatable {
 
 /// A part the player can act on (engines, engine skirt, RCS thrusters, tanks, interstage, fairing, payload).
 struct F9PartInfo: Equatable {
-    enum Action: String { case enable, disable, lowerThrottle, vent, closeValve, separate, deploy }
+    enum Action: String { case enable, disable, lowerThrottle, vent, closeValve, separate, deploy, lockGimbal, unlockGimbal }
     var id: String
     var kind: String                           // "engine", "skirt", "rcs", "tank", "interstage", "fairing", "payload"
     var name: String
@@ -592,8 +596,10 @@ final class F9Flight {
                 acts.append(e.enabled ? .disable : .enable)
                 if e.enabled && e.throttleLimit > e.sim.def.minThrottle + 1e-6 { acts.append(.lowerThrottle) }
                 if e.enabled { acts.append(.closeValve) }
+                acts.append(e.gimbalLocked ? .unlockGimbal : .lockGimbal)
             }
-            let lim = e.throttleLimit < 1 ? String(format: " · limit %.0f%%", max(e.throttleLimit, e.sim.def.minThrottle) * 100) : ""
+            var lim = e.throttleLimit < 1 ? String(format: " · limit %.0f%%", max(e.throttleLimit, e.sim.def.minThrottle) * 100) : ""
+            lim += String(format: " · %.0f kN", e.sim.thrust / 1000) + (e.gimbalLocked ? " · gimbal locked" : "")
             out.append(F9PartInfo(id: e.id, kind: "engine", name: name, state: st + lim, enabled: e.enabled, actions: acts))
         }
         let bOn = boosterEngines.filter { $0.enabled }.count
@@ -667,6 +673,11 @@ final class F9Flight {
                 return true
             }
             return setEnabled(id, false)
+        case .lockGimbal, .unlockGimbal:
+            guard let e = engine(id) else { return false }
+            e.gimbalLocked = action == .lockGimbal
+            event("gimbal", "\(id) gimbal " + (e.gimbalLocked ? "locked straight: the others steer" : "unlocked"))
+            return true
         case .separate, .deploy:
             if id == "fairing" || id.hasPrefix("fairing") { guard fairing == "attached" else { return false }; separateFairing(by: "player"); return true }
             if id == "interstage" {
