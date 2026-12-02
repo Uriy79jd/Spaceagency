@@ -185,8 +185,8 @@ final class PlanetTerrain {
         let s = 1.0 / Double(1 << n.level)
         let u = -1 + (Double(n.x) + 0.5) * 2 * s, v = -1 + (Double(n.y) + 0.5) * 2 * s
         let c = PlanetTerrain.direction(face: n.face, u: u, v: v) * PlanetSurface.radius
-        // unbuilt: half-diagonal of the patch + room for relief (seafloor −4 km .. mountains 1.5 km)
-        return Geo(centre: c, bound: edge * 0.75 + min(edge, 4_500), spacing: edge / 32)
+        // unbuilt: half-diagonal of the patch + room for relief (seafloor −4 km .. ranges ~8 km)
+        return Geo(centre: c, bound: edge * 0.75 + min(edge, 8_500), spacing: edge / 32)
     }
 
     static func faceBasis(_ f: Int) -> (DVec3, DVec3, DVec3) {     // (N, U, V) with U × V = N (outward)

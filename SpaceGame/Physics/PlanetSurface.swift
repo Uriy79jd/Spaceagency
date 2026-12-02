@@ -108,6 +108,10 @@ enum PlanetSurface {
             let mtn = smooth(0.60, 5.5555553, fbm(vfma(n, 7.0, SIMD3<Float>(2.2, 6.6, 4.4)), octaves: 4, seed: 0x56789ab))
             let r = 1.0 - abs(fma(2.0, fbm(vfma(n, 48.0, SIMD3<Float>(0.7, 3.3, 9.9)), octaves: 6, seed: 0x6789abc), -1.0))
             h = a * fma(1400.0 * mtn, r * r, hills)                            // 0 .. ~1.5 km, mountains rare
+            // great ranges (ridged multifractal on continental belts, 2..~7.5 km), never within 150 km of the pad:
+            // where the mask is 0 the height is left bit-for-bit unchanged (the pad / harness terrain stays identical)
+            let m = rangeMask(n, s)
+            if m > 0 { h = fma(m, rangeHeight(n), h) }
         } else {
             let b = smooth(0.0, 12.5, -s)                                      // coast -> open sea
             let shelf = 120.0 * smooth(0.0, 4.0, b)
@@ -122,6 +126,47 @@ enum PlanetSurface {
             h = fma(w, hPad - h, h)
         }
         return (h, s)
+    }
+
+    // MARK: - Mountain ranges
+
+    /// Ranges only beyond 150 km of the pad (full by 320 km), in chord² units of R².
+    static let rangeNearSq: Float = 5.543e-04
+    static let rangeInv: Float = 508.0                    // 1 / ((320 km / R)² − rangeNearSq)
+
+    /// 0..1 weight of the great mountain ranges at n (s = landValue): long belts along the ridge lines of a
+    /// continental-scale noise (~2,000 km cells, belts ~300-500 km wide), inland only, varying in strength along the belt.
+    static func rangeMask(_ n: SIMD3<Float>, _ s: Float) -> Float {
+        let far = smooth(rangeNearSq, rangeInv, padDist2(n))
+        if far <= 0 { return 0 }
+        let inland = smooth(0.005, 25.0, s)
+        if inland <= 0 { return 0 }
+        // belts follow the 0.5 contour of the continental noise (|bn − 0.5| < 0.012 full, gone by 0.042)
+        let bn = fbm(vfma(n, 3.2, SIMD3<Float>(4.1, 7.3, 1.9)), octaves: 3, seed: 0x789abcd)
+        let belt = 1.0 - smooth(0.012, 33.333332, abs(bn - 0.5))
+        if belt <= 0 { return 0 }
+        let iv = smooth(0.25, 4.0, fbm(vfma(n, 9.0, SIMD3<Float>(8.8, 2.4, 5.6)), octaves: 2, seed: 0x89abcde))
+        return far * inland * belt * fma(0.65, iv, 0.35)
+    }
+
+    /// Range relief at full mask (m): domain-warped ridged multifractal (Musgrave), cells ~45 km .. ~0.7 km, so the
+    /// ridges read as eroded crests with valleys between; ~1.5 km plateau + peaks up to ~7.5 km.
+    static func rangeHeight(_ n: SIMD3<Float>) -> Float {
+        let wx = fbm(vfma(n, 40.0, SIMD3<Float>(1.1, 5.5, 3.3)), octaves: 2, seed: 0x9abcdef) - 0.5
+        let wz = fbm(vfma(n, 40.0, SIMD3<Float>(6.2, 0.4, 7.9)), octaves: 2, seed: 0xabcdef1) - 0.5
+        var p = vfma(n, 140.0, SIMD3<Float>(wx * 2.6, 0.0, wz * 2.6))
+        var sum: Float = 0, amp: Float = 1, weight: Float = 1
+        for i in 0..<6 {
+            let v = noise(p, 0xbcdef12 &+ UInt32(i) &* 0x9e3779b9)
+            var sig = 1.0 - abs(fma(2.0, v, -1.0))
+            sig = sig * sig * weight
+            weight = min(max(sig * 2.0, 0), 1)
+            sum = fma(sig, amp, sum)
+            p = vfma(p, 2.03, SIMD3<Float>(3.7, 1.9, 6.1))
+            amp *= 0.5
+        }
+        let r = sum * 0.5                                    // ~0 .. 1
+        return fma(r, fma(6400.0, r, 2200.0), 700.0)         // 0.7 km foothills .. ~8 km peaks
     }
 
     // MARK: - Gerstner swell

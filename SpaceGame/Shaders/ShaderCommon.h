@@ -451,6 +451,37 @@ inline float psLandValue(float3 n) {
 /// 0..1 land mask (1 = land), PlanetSurface.landMask.
 inline float psLandMask(float3 n) { return psSmooth(-0.01, 50.0, psLandValue(n)); }
 
+/// Great mountain ranges, PlanetSurface.rangeMask / rangeHeight (0 within 150 km of the pad).
+inline float psRangeMask(float3 n, float s) {
+    float far = psSmooth(5.543e-04, 508.0, psPadDist2(n));
+    if (far <= 0.0) return 0.0;
+    float inland = psSmooth(0.005, 25.0, s);
+    if (inland <= 0.0) return 0.0;
+    float bn = psFbm(fma(n, float3(3.2), float3(4.1, 7.3, 1.9)), 3, 0x789abcdu);
+    float belt = 1.0 - psSmooth(0.012, 33.333332, abs(bn - 0.5));
+    if (belt <= 0.0) return 0.0;
+    float iv = psSmooth(0.25, 4.0, psFbm(fma(n, float3(9.0), float3(8.8, 2.4, 5.6)), 2, 0x89abcdeu));
+    return far * inland * belt * fma(0.65, iv, 0.35);
+}
+
+inline float psRangeHeight(float3 n) {
+    float wx = psFbm(fma(n, float3(40.0), float3(1.1, 5.5, 3.3)), 2, 0x9abcdefu) - 0.5;
+    float wz = psFbm(fma(n, float3(40.0), float3(6.2, 0.4, 7.9)), 2, 0xabcdef1u) - 0.5;
+    float3 p = fma(n, float3(140.0), float3(wx * 2.6, 0.0, wz * 2.6));
+    float sum = 0.0, amp = 1.0, weight = 1.0;
+    for (int i = 0; i < 6; i++) {
+        float v = psNoise(p, 0xbcdef12u + uint(i) * 0x9e3779b9u);
+        float sig = 1.0 - abs(fma(2.0, v, -1.0));
+        sig = sig * sig * weight;
+        weight = min(max(sig * 2.0, 0.0), 1.0);
+        sum = fma(sig, amp, sum);
+        p = fma(p, float3(2.03), float3(3.7, 1.9, 6.1));
+        amp *= 0.5;
+    }
+    float r = sum * 0.5;
+    return fma(r, fma(6400.0, r, 2200.0), 700.0);
+}
+
 /// Terrain height above the datum (m), PlanetSurface.height. R = 6,371,000 m.
 inline float psHeight(float3 n) {
     float s = psLandValue(n);
@@ -462,6 +493,8 @@ inline float psHeight(float3 n) {
         float mtn = psSmooth(0.60, 5.5555553, psFbm(fma(n, float3(7.0), float3(2.2, 6.6, 4.4)), 4, 0x56789abu));
         float r = 1.0 - abs(fma(2.0, psFbm(fma(n, float3(48.0), float3(0.7, 3.3, 9.9)), 6, 0x6789abcu), -1.0));
         h = a * fma(1400.0 * mtn, r * r, hills);
+        float m = psRangeMask(n, s);
+        if (m > 0.0) h = fma(m, psRangeHeight(n), h);
     } else {
         float b = psSmooth(0.0, 12.5, -s);
         float shelf = 120.0 * psSmooth(0.0, 4.0, b);

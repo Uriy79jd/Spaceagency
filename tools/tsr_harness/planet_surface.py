@@ -95,6 +95,8 @@ def height(n):
     mtn = smooth(0.60, 0.78, 5.5555553, fbm(vec(n, 7.0, (2.2, 6.6, 4.4)), 4, 0x56789ab))
     r = f32(1.0) - np.abs(f32(2.0) * fbm(vec(n, 48.0, (0.7, 3.3, 9.9)), 6, 0x6789abc) - f32(1.0))
     hl = a * ((f32(1400.0) * mtn) * (r * r) + hills)
+    m = range_mask(n, s)
+    hl = np.where(m > 0, m * range_height(n) + hl, hl).astype(f32)
     # sea
     b = smooth(0.0, 0.08, 12.5, -s)
     shelf = f32(120.0) * smooth(0.0, 0.25, 4.0, b)
@@ -108,6 +110,38 @@ def height(n):
     hpad = (f32(R) * d2) / (y * (f32(1.0) + y)) - f32(0.05)
     return (w * (hpad - h) + h).astype(f32), s
 
+
+
+# ---- mountain ranges (mirror of PlanetSurface.rangeMask / rangeHeight) ----
+RANGE_NEAR_SQ = f32(5.543e-04)
+RANGE_INV = f32(508.0)
+
+
+def range_mask(n, s):
+    far = smooth(RANGE_NEAR_SQ, 0, RANGE_INV, pad_dist2(n))
+    inland = smooth(0.005, 0, 25.0, s)
+    bn = fbm(vec(n, 3.2, (4.1, 7.3, 1.9)), 3, 0x789abcd)
+    belt = f32(1.0) - smooth(0.012, 0, 33.333332, np.abs(bn - f32(0.5)))
+    iv = smooth(0.25, 0, 4.0, fbm(vec(n, 9.0, (8.8, 2.4, 5.6)), 2, 0x89abcde))
+    return (far * inland * belt * (f32(0.65) * iv + f32(0.35))).astype(f32)
+
+
+def range_height(n):
+    wx = fbm(vec(n, 40.0, (1.1, 5.5, 3.3)), 2, 0x9abcdef) - f32(0.5)
+    wz = fbm(vec(n, 40.0, (6.2, 0.4, 7.9)), 2, 0xabcdef1) - f32(0.5)
+    p = (n * f32(140.0)).astype(f32)
+    p = p + np.stack([wx * f32(2.6), np.zeros_like(wx), wz * f32(2.6)], -1).astype(f32)
+    sm = np.zeros(n.shape[:-1], f32); amp = f32(1.0); weight = np.ones(n.shape[:-1], f32)
+    for i in range(6):
+        v = vnoise(p, (0xbcdef12 + i * 0x9e3779b9) & 0xffffffff)
+        sig = f32(1.0) - np.abs(f32(2.0) * v - f32(1.0))
+        sig = (sig * sig * weight).astype(f32)
+        weight = np.clip(sig * f32(2.0), 0, 1).astype(f32)
+        sm = (sig * amp + sm).astype(f32)
+        p = (p * f32(2.03) + np.array([3.7, 1.9, 6.1], f32)).astype(f32)
+        amp = f32(amp * f32(0.5))
+    r = sm * f32(0.5)
+    return (r * (f32(6400.0) * r + f32(2200.0)) + f32(700.0)).astype(f32)
 
 
 # ---- Gerstner swell (mirror of PlanetSurface.waves / waveDisplacement / waveTime / wavePhase) ----
