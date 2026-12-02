@@ -145,7 +145,7 @@ struct TSRMapOverlay: View {
                         .shadow(color: col.opacity(0.8), radius: 4)
                     Text(m.label.uppercased()).font(Theme.label(8 * s)).foregroundColor(Theme.ink)
                         .padding(.horizontal, 6 * s).frame(height: 16 * s)
-                        .background(Capsule().fill(Theme.card))
+                        .background(Theme.panel(Theme.tileRadius * s))
                     SceneText(text: m.detail, size: 7.5, soft: true, numeric: true)
                 }
                 .frame(minWidth: Theme.minTap, minHeight: Theme.minTap)
@@ -156,7 +156,7 @@ struct TSRMapOverlay: View {
                 if m.focused {
                     Text("IN CONTROL").font(Theme.label(8.5 * s)).foregroundColor(Theme.inkSoft)
                         .padding(.horizontal, 10 * s).frame(height: 26 * s)
-                        .background(Capsule().fill(Theme.card))
+                        .background(Theme.panel(Theme.tileRadius * s))
                 } else {
                     GlowButton(title: "TAKE CONTROL", symbol: "scope", height: 32) { engine.tsrTakeControl(m.id) }
                 }

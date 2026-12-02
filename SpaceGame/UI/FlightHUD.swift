@@ -16,6 +16,7 @@ struct FlightHUD: View {
     let size: CGSize
     @Environment(\.uiScale) private var s
     @State private var showEvents = false
+    @State private var stripDetail = false
     @State private var toast: String? = nil
     @State private var fore = false
     @State private var aft = false
@@ -32,12 +33,14 @@ struct FlightHUD: View {
     var body: some View {
         ZStack {
             topBar.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            DraggablePanel(id: "flight.gauges", alignment: .leading, bounds: CGSize(width: size.width - leftW, height: size.height)) { gaugesCard }
-                .padding(.leading, leftW)
             DraggablePanel(id: "flight.vehicle", alignment: .trailing, bounds: CGSize(width: size.width - rightW, height: size.height)) { vehicleCard }
                 .padding(.trailing, rightW)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            actionRow.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            VStack(spacing: 4 * s) {
+                actionRow
+                telemetryStrip
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             if controls {
                 leftControls.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                 rightControls.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
@@ -119,7 +122,7 @@ struct FlightHUD: View {
                 }
             }
             if let st = t.nextStage, st != "LAUNCH" {
-                GlowButton(title: st, symbol: "chevron.up.2", height: 40) { engine.tsrStage() }
+                GlowButton(title: st, symbol: "chevron.up.2", height: 34) { engine.tsrStage() }
             }
         }
     }
@@ -128,18 +131,18 @@ struct FlightHUD: View {
     private var attitudeReadout: some View {
         HStack(spacing: 6 * s) {
             if !t.lock.isEmpty {
-                Text("HOLD " + t.lock).font(Theme.label(8 * s)).foregroundColor(Theme.onAccent)
-                    .padding(.horizontal, 7 * s).frame(height: 16 * s)
-                    .background(Capsule().fill(t.lock == "PROGRADE" ? Theme.good : Theme.danger))
+                Text("HOLD " + t.lock).font(Theme.label(7.5 * s)).tracking(0.8).foregroundColor(Theme.onAccent)
+                    .padding(.horizontal, 6 * s).frame(height: 15 * s)
+                    .background(RoundedRectangle(cornerRadius: 3 * s).fill(t.lock == "PROGRADE" ? Theme.good : Theme.danger))
             }
             Text(String(format: "PITCH %.0f°", t.targetPitchDeg)).foregroundColor(Theme.accent)
             Text(String(format: "HDG %03.0f°", t.targetHeadingDeg)).foregroundColor(Theme.warn)
             Text(String(format: "ROLL %.0f°", t.targetRollDeg)).foregroundColor(Theme.inkSoft)
             if t.fine { Text("FINE").foregroundColor(Theme.inkSoft) }
         }
-        .font(Theme.number(9 * s)).monospacedDigit()
-        .padding(.horizontal, 10 * s).frame(height: 24 * s)
-        .background(Capsule().fill(Theme.card).shadow(color: Theme.shadow, radius: 4 * s, x: 0, y: 2 * s))
+        .font(Theme.number(8.5 * s)).monospacedDigit()
+        .padding(.horizontal, 8 * s).frame(height: 22 * s)
+        .background(Theme.panel(Theme.tileRadius * s))
         .allowsHitTesting(false)
     }
 
@@ -147,11 +150,11 @@ struct FlightHUD: View {
 
     private var topBar: some View {
         HStack(spacing: 4 * s) {
-            IconButton(symbol: "line.3.horizontal", label: "Menu", enabled: !flying) { engine.showMenu() }
-            IconButton(symbol: ui.tsrMapBlend > 0.5 ? "location.north.circle" : "globe.americas.fill",
-                       label: ui.tsrMapBlend > 0.5 ? "Vehicle" : "Map", active: ui.tsrMapBlend > 0.5, toggles: true) { engine.tsrToggleMap() }
-            IconButton(symbol: "list.bullet.rectangle", label: "Events", active: showEvents, toggles: true) { showEvents.toggle() }
-            IconButton(symbol: t.autopilot ? "a.circle.fill" : "steeringwheel", label: t.autopilot ? "Autopilot" : "Manual",
+            IconButton(symbol: "line.3.horizontal", enabled: !flying) { engine.showMenu() }
+            IconButton(symbol: ui.tsrMapBlend > 0.5 ? "location.north.circle" : "globe.americas",
+                       active: ui.tsrMapBlend > 0.5, toggles: true) { engine.tsrToggleMap() }
+            IconButton(symbol: "list.bullet.rectangle", active: showEvents, toggles: true) { showEvents.toggle() }
+            IconButton(symbol: t.autopilot ? "a.circle" : "steeringwheel", label: t.autopilot ? "Auto" : "Manual",
                        active: t.autopilot, toggles: true) { engine.tsrSetAutopilot(!t.autopilot) }
             if !t.idle {
                 HStack(spacing: 2 * s) {
@@ -161,10 +164,10 @@ struct FlightHUD: View {
                             Haptics.tap()
                             engine.tsrSetWarp(w)
                         } label: {
-                            Text(String(format: "%.0f×", w)).font(Theme.number(10 * s))
+                            Text(String(format: "%.0f×", w)).font(Theme.number(9 * s))
                                 .foregroundColor(ui.tsrWarp == w ? Theme.onAccent : Theme.ink)
-                                .frame(width: 32 * s, height: 26 * s)
-                                .background(Capsule().fill(ui.tsrWarp == w ? Theme.accent : Color.clear))
+                                .frame(width: 28 * s, height: 22 * s)
+                                .background(RoundedRectangle(cornerRadius: 3 * s).fill(ui.tsrWarp == w ? Theme.accent : Color.clear))
                                 .frame(minHeight: Theme.minTap)
                                 .contentShape(Rectangle())
                         }
@@ -173,7 +176,7 @@ struct FlightHUD: View {
                     }
                 }
                 .padding(.horizontal, 3 * s)
-                .background(Capsule().fill(Theme.card).shadow(color: Theme.shadow, radius: 4 * s, x: 0, y: 2 * s).frame(height: 32 * s))
+                .background(Theme.panel(Theme.tileRadius * s).frame(height: 28 * s))
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 0) {
@@ -181,7 +184,7 @@ struct FlightHUD: View {
                 SceneText(text: t.phase, size: 8, soft: true)
             }
             if t.idle {
-                GlowButton(title: "LAUNCH", symbol: "flame.fill") { engine.tsrLaunch() }
+                GlowButton(title: "Launch", symbol: "play.fill") { engine.tsrLaunch() }
             } else if !flying || t.orbit {
                 IconButton(symbol: "arrow.counterclockwise", label: "Reset") { engine.resetTSR() }
             }
@@ -190,29 +193,83 @@ struct FlightHUD: View {
 
     // MARK: gauges
 
-    private var gaugesCard: some View {
-        Card(padding: 8) {
-            VStack(spacing: 6 * s) {
-                HStack(spacing: 6 * s) {
-                    RingGauge(title: "Speed", value: speedValue, unit: speedUnit, fraction: t.speed / 7_800, tint: Theme.accent)
-                    RingGauge(title: "Altitude", value: altValue, unit: altUnit, fraction: t.altitudeKm / max(t.targetKm, 1),
-                              tint: Theme.good)
-                }
-                VStack(spacing: 2 * s) {
-                    StatRow(k: "Apo / Peri", v: apoPeri)
-                    StatRow(k: "Q · Mach", v: String(format: "%.1f kPa · %.1f", t.qKPa, t.mach))
-                    StatRow(k: "Accel", v: String(format: "%.2f g", t.accelG), tint: t.accelG > 4 ? Theme.warn : Theme.ink)
-                }
+    /// Juno-style slim bottom-centre strip: speed · throttle · altitude (+ apoapsis / periapsis); tap for Q, Mach,
+    /// acceleration. Monospaced digits, hairline dividers.
+    private var telemetryStrip: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                cell("Speed", speedValue, speedUnit, Theme.accent)
+                stripDivider
+                throttleCell
+                stripDivider
+                cell("Altitude", altValue, altUnit, Theme.good)
+                stripDivider
+                cell("Apo / Peri", apoPeri, "", Theme.ink)
                 if t.orbit {
-                    Text("ORBIT!").font(Theme.display(12 * s)).foregroundColor(Theme.onAccent)
-                        .padding(.horizontal, 12 * s).frame(height: 22 * s).background(Capsule().fill(Theme.good))
-                }
-                ForEach(t.payloadFlags, id: \.self) { f in
-                    Text(f.replacingOccurrences(of: "_", with: " ")).font(Theme.label(7.5 * s)).foregroundColor(Theme.warn)
+                    stripDivider
+                    Text("ORBIT").font(Theme.label(8 * s)).tracking(1.2).foregroundColor(Theme.good).padding(.horizontal, 8 * s)
                 }
             }
-            .frame(width: 142 * s)
+            .frame(height: 30 * s)
+            if stripDetail {
+                Rectangle().fill(Theme.divider).frame(height: 1)
+                HStack(spacing: 0) {
+                    cell("Q", String(format: "%.1f", t.qKPa), "kPa", Theme.ink)
+                    stripDivider
+                    cell("Mach", String(format: "%.1f", t.mach), "", Theme.ink)
+                    stripDivider
+                    cell("Accel", String(format: "%.2f", t.accelG), "g", t.accelG > 4 ? Theme.warn : Theme.ink)
+                    ForEach(t.payloadFlags, id: \.self) { f in
+                        stripDivider
+                        Text(f.replacingOccurrences(of: "_", with: " ")).font(Theme.label(7 * s)).foregroundColor(Theme.warn).padding(.horizontal, 6 * s)
+                    }
+                }
+                .frame(height: 26 * s)
+                .transition(.opacity)
+            }
         }
+        .padding(.horizontal, 4 * s)
+        .background(Theme.panel(Theme.tileRadius * s))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            Haptics.toggle(!stripDetail)
+            withAnimation(Theme.spring) { stripDetail.toggle() }
+        }
+        .padding(.bottom, 2 * s)
+    }
+
+    private var stripDivider: some View { Rectangle().fill(Theme.divider).frame(width: 1, height: 18 * s) }
+
+    private func cell(_ k: String, _ v: String, _ unit: String, _ tint: Color) -> some View {
+        VStack(spacing: 0) {
+            Text(k.uppercased()).font(Theme.label(5.8 * s)).tracking(0.9).foregroundColor(Theme.inkSoft).lineLimit(1)
+            HStack(alignment: .firstTextBaseline, spacing: 2 * s) {
+                Text(v).font(Theme.number(10.5 * s)).monospacedDigit().foregroundColor(tint).lineLimit(1).minimumScaleFactor(0.6)
+                if !unit.isEmpty { Text(unit).font(Theme.label(6.5 * s)).foregroundColor(Theme.inkSoft) }
+            }
+        }
+        .padding(.horizontal, 8 * s)
+        .frame(minWidth: 58 * s)
+    }
+
+    /// Throttle readout in the strip: a thin bar + percent (the control itself is the slider on the left edge).
+    private var throttleCell: some View {
+        VStack(spacing: 2 * s) {
+            Text("THROTTLE").font(Theme.label(5.8 * s)).tracking(0.9).foregroundColor(Theme.inkSoft)
+            HStack(spacing: 4 * s) {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 1.5 * s).fill(Theme.inkFaint)
+                        RoundedRectangle(cornerRadius: 1.5 * s).fill(Theme.warn)
+                            .frame(width: g.size.width * CGFloat(min(max(t.throttleCmd, 0), 1)))
+                            .animation(.easeOut(duration: 0.2), value: t.throttleCmd)
+                    }
+                }
+                .frame(width: 46 * s, height: 4 * s)
+                Text(String(format: "%3.0f%%", t.throttleCmd * 100)).font(Theme.number(8.5 * s)).monospacedDigit().foregroundColor(Theme.ink)
+            }
+        }
+        .padding(.horizontal, 8 * s)
     }
 
     private var speedValue: String { GameSettings.imperial ? String(format: "%.0f", t.speed * 2.23694) : String(format: "%.0f", t.speed) }
@@ -230,7 +287,7 @@ struct FlightHUD: View {
     private var vehicleCard: some View {
         Card(padding: 8) {
             VStack(alignment: .leading, spacing: 6 * s) {
-                Text(t.vehicleName.uppercased()).font(Theme.display(10 * s)).foregroundColor(Theme.ink).lineLimit(1)
+                CardTitle(text: t.vehicleName)
                 FuelBar(title: "Stage 1 · " + t.boosterFuel, fraction: t.boosterPropFrac,
                         detail: String(format: "%.0f%%", t.boosterPropFrac * 100), tint: Theme.fuel(t.boosterFuel))
                     .opacity(t.staged ? Theme.dimmed : 1)
@@ -252,7 +309,7 @@ struct FlightHUD: View {
                         }
                     }
                 }
-                Text("Tap an engine or any part for its controls").font(Theme.body(7 * s)).foregroundColor(Theme.inkSoft)
+                Text("Tap an engine or any part for its controls").font(Theme.body(6.8 * s)).foregroundColor(Theme.inkSoft)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(width: 150 * s, alignment: .leading)
@@ -292,26 +349,25 @@ struct FlightHUD: View {
         } label: {
             HStack(spacing: 5 * s) {
                 if let n = number {
-                    Text("\(n)").font(Theme.display(11 * s)).foregroundColor(on ? Theme.accent : Theme.onAccent)
-                        .frame(width: 20 * s, height: 20 * s)
-                        .background(Circle().fill(on ? Theme.cardStrong : Theme.accent))
+                    NumberBadge(number: n, tint: on ? Theme.onAccent.opacity(0.85) : Theme.accent, size: 15)
                 } else if let sy = symbol {
-                    Image(systemName: sy).font(Theme.icon(11 * s))
+                    Image(systemName: sy).font(Theme.icon(10 * s, .light))
                 }
-                Text(name).font(Theme.title(11 * s)).lineLimit(1)
+                Text(name).font(Theme.label(9.5 * s)).lineLimit(1)
                 if toggle {
-                    Text(on ? "ON" : "OFF").font(Theme.label(7.5 * s))
-                        .padding(.horizontal, 5 * s).frame(height: 14 * s)
-                        .background(Capsule().fill(on ? Theme.onAccentWash : Theme.inkFaint))
+                    Text(on ? "ON" : "OFF").font(Theme.number(6.5 * s))
+                        .padding(.horizontal, 4 * s).frame(height: 12 * s)
+                        .background(RoundedRectangle(cornerRadius: 2 * s).fill(on ? Theme.onAccentWash : Theme.inkFaint))
                 }
             }
             .foregroundColor(on ? Theme.onAccent : Theme.ink)
-            .padding(.horizontal, 12 * s)
-            .frame(height: 38 * s)
+            .padding(.horizontal, 9 * s)
+            .frame(height: 28 * s)
             .background(
-                RoundedRectangle(cornerRadius: 14 * s, style: .continuous)
-                    .fill(on ? AnyShapeStyle(Theme.primaryGradient) : AnyShapeStyle(Theme.card))
-                    .shadow(color: on ? Theme.glow : Theme.shadow, radius: 6 * s, x: 0, y: 2 * s)
+                RoundedRectangle(cornerRadius: Theme.buttonRadius * s, style: .continuous)
+                    .fill(on ? Theme.accent : Theme.card)
+                    .overlay(RoundedRectangle(cornerRadius: Theme.buttonRadius * s, style: .continuous).strokeBorder(on ? Color.clear : Theme.cardStroke, lineWidth: 1))
+                    .shadow(color: on ? Theme.glow : Color.clear, radius: 5 * s)
             )
             .frame(minHeight: Theme.minTap)
             .contentShape(Rectangle())

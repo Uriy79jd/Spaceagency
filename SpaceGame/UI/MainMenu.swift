@@ -45,8 +45,8 @@ struct MainMenuView: View {
     private var title: some View {
         VStack(alignment: .leading, spacing: 2 * s) {
             Text("WELCOME TO").font(Theme.label(11 * s)).tracking(3).foregroundColor(Theme.onSceneSoft)
-            Text("SPACE AGENCY").font(Theme.display(34 * s)).tracking(2).foregroundColor(Theme.onScene)
-                .shadow(color: Theme.glow, radius: 12)
+            Text("SPACE AGENCY").font(Theme.display(30 * s)).tracking(8).foregroundColor(Theme.onScene)
+                .shadow(color: Theme.glow, radius: 8)
                 .lineLimit(1).minimumScaleFactor(0.6)
             Text("Build it. Light it. Fly it.").font(Theme.body(11 * s)).foregroundColor(Theme.onSceneSoft)
         }
@@ -59,7 +59,7 @@ struct MainMenuView: View {
             Spacer(minLength: 0)
             title
             HStack(spacing: 10 * s) {
-                GlowButton(title: "PLAY", symbol: "play.fill", height: 50) { go("choice") }
+                GlowButton(title: "Play", symbol: "play.fill", height: 40) { go("choice") }
                 IconButton(symbol: "gearshape.fill") { go("settings") }
             }
             Spacer(minLength: 0)
@@ -89,17 +89,19 @@ struct MainMenuView: View {
             Haptics.tap()
             action()
         } label: {
-            VStack(spacing: 4 * s) {
-                PartGlyph(kind: kind).frame(width: 40 * s, height: 40 * s)
-                Text(title).font(Theme.display(15 * s)).foregroundColor(primary ? Theme.onAccent : Theme.ink)
-                Text(sub).font(Theme.body(8.5 * s)).foregroundColor(primary ? Theme.onAccent : Theme.inkSoft).lineLimit(1)
+            VStack(alignment: .leading, spacing: 3 * s) {
+                PartGlyph(kind: kind).frame(width: 30 * s, height: 30 * s)
+                Spacer(minLength: 0)
+                Text(title).font(Theme.display(12 * s)).tracking(1.6).foregroundColor(primary ? Theme.accent : Theme.ink)
+                Text(sub).font(Theme.body(8 * s)).foregroundColor(Theme.inkSoft).lineLimit(1)
             }
-            .frame(width: 150 * s, height: 110 * s)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.cardRadius * s, style: .continuous)
-                    .fill(primary ? AnyShapeStyle(Theme.primaryGradient) : AnyShapeStyle(Theme.card))
-                    .shadow(color: primary ? Theme.glow : Theme.shadow, radius: 10 * s, x: 0, y: 3 * s)
-            )
+            .padding(10 * s)
+            .frame(width: 150 * s, height: 100 * s, alignment: .leading)
+            .background(Theme.panel(Theme.cardRadius * s))
+            .overlay(alignment: .top) {
+                // thin accent line on top of the primary choice (Juno-style highlight)
+                if primary { Rectangle().fill(Theme.accent).frame(height: 2 * s).shadow(color: Theme.glow, radius: 4 * s) }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(BouncyStyle())
@@ -131,7 +133,7 @@ struct MainMenuView: View {
             }
             HStack(spacing: 8 * s) {
                 IconButton(symbol: "chevron.left", label: "Back") { go("choice") }
-                GlowButton(title: "GO", symbol: "flame.fill", enabled: flyable) { engine.openLaunch(site: site, vehicle: chosen) }
+                GlowButton(title: "Go", symbol: "play.fill", enabled: flyable) { engine.openLaunch(site: site, vehicle: chosen) }
             }
             Spacer(minLength: 0)
         }
@@ -152,7 +154,7 @@ struct MainMenuView: View {
                     .foregroundColor(selected ? Theme.accent : Theme.inkSoft)
             }
             .padding(.horizontal, 8 * s).frame(minHeight: Theme.minTap)
-            .background(RoundedRectangle(cornerRadius: 10 * s, style: .continuous).fill(selected ? Theme.accentWash : Color.clear))
+            .background(RoundedRectangle(cornerRadius: Theme.tileRadius * s, style: .continuous).fill(selected ? Theme.accentWash : Color.clear))
             .contentShape(Rectangle())
         }
         .disabled(!enabled)

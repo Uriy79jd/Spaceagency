@@ -153,7 +153,7 @@ struct CameraBar: View {
         if ui.cameraNames.count > 1 {
             SegmentedPills(options: ui.cameraNames, selected: ui.cameraMode) { i in ui.cameraMode = i }
                 .frame(width: min(CGFloat(ui.cameraNames.count) * 58 * s, 340 * s))
-                .background(Capsule().fill(Theme.card).shadow(color: Theme.shadow, radius: 4 * s, x: 0, y: 2 * s))
+                .background(Theme.panel(Theme.tileRadius * s))
         }
     }
 }
