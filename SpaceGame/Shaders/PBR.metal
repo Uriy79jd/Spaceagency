@@ -308,6 +308,27 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         m.metallic = mix(m.metallic, 0.0, frost);
         m.rough = mix(m.rough, 0.75, frost);
         h += frost * (0.002 + 0.002 * crystals);
+    } else if (kind == 14) {
+        // ---- builder tank skin: brushed stainless; frost while loaded with cryogens (extra.y 0..1), heavier on the
+        //      LOX section below local y = extra.z (0 = unknown → even frost) ----
+        float3 lp = in.localPos;
+        float brush = detailTex.sample(detS, float2(uv.x * 0.8, uv.y * 3.0)).r;
+        float n1 = detailTex.sample(detS, lp.xz * 0.7 + lp.y * 0.31).b;
+        m.aniso = 1.0;
+        m.rough = clamp(m.rough + 0.08 * (brush - 0.5) + 0.08 * (n1 - 0.5), 0.05, 0.95);
+        h += (brush - 0.5) * 0.0002;
+        float fr = clamp(d.extra.y, 0.0, 1.0);
+        if (fr > 0.001) {
+            float lox = d.extra.z > 0.01 ? 1.0 - smoothstep(d.extra.z - 0.6, d.extra.z + 0.6, lp.y) : 0.5;
+            float fn = fbm3(wpAbs * float3(1.6, 0.8, 1.6), 4);
+            float frost = fr * smoothstep(0.62 - 0.3 * lox, 0.70 - 0.25 * lox, fn + 0.12 * lox);
+            float crystals = vnoise2(wpAbs.xy * 60.0 + wpAbs.z * 13.0);
+            m.aniso *= 1.0 - frost;
+            m.albedo = mix(m.albedo, float3(0.86, 0.88, 0.90) * (0.9 + 0.1 * crystals), frost);
+            m.metallic = mix(m.metallic, 0.0, frost);
+            m.rough = mix(m.rough, 0.75, frost);
+            h += frost * (0.002 + 0.002 * crystals);
+        }
     } else if (kind == 12) {
         // ---- flowing trench water: scrolling ripples along +X, foam where the plume hits it ----
         float2 p = wpAbs.xz;
@@ -454,8 +475,14 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
     }
     color += m.emissive;
 
-    // selection highlight: thin fresnel rim
-    if (d.params.w > 0.0) {
+    // selection highlight: thin fresnel rim (0 < w ≤ 1); builder tap pulse (w = 2 + pulse 0..1): the whole part
+    // fades in and out blue with a bright rim, readable in the bay light and outdoors
+    if (d.params.w > 1.5) {
+        float pz = clamp(d.params.w - 2.0, 0.0, 1.0);
+        float rimS = pow(1.0 - NoV, 2.0);
+        float3 blue = float3(0.12, 0.45, 1.0) * (0.45 + 1.6 * rimS) * max(f.sky.w, 0.35) * 1.4;
+        color = mix(color, color * 0.45 + blue, pz * 0.7);
+    } else if (d.params.w > 0.0) {
         float rim = pow(1.0 - NoV, 3.0);
         color += float3(0.25, 0.55, 1.0) * rim * d.params.w * 1.2;
     }

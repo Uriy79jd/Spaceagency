@@ -26,6 +26,7 @@ enum MaterialKind: Float {
     case frostedSteel = 11      // brushed stainless with frost (cryogenic run tank)
     case water = 12             // flowing trench water (animated normals, fresnel)
     case landingPad = 13        // concrete with painted landing target
+    case craftCryo = 14         // builder tank stainless skin: brushed + frost amount from DrawUniforms.extra.y (PBR.metal)
 }
 
 struct Material {
