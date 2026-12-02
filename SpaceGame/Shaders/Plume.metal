@@ -118,6 +118,7 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
     float kero = clamp(u.prop.x, 0.0, 1.0);
     float hydro = clamp(u.prop.y, 0.0, 1.0);
     float soot = clamp(u.prop.z, 0.0, 1.0);
+    float cold = u.prop.w < 0.0 ? -u.prop.w : 0.0;   // cold-gas RCS jet (GameEngine.tsrRCSJets), 0 = engine
     float air = 1.0 - vac;
     float A = clamp(u.bell.z, 0.0, 1.0);          // under-expansion (altitude look); 0 at sea level = unchanged
     float Aeff = max(A, vac);
@@ -184,7 +185,24 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                 float fl = exp(-(z * z * 1.2 + r * r * 5.0)) * step(r, Re * 1.2);
                 e += float3(1.0, 0.85, 1.0) * fl * flash * 260.0;
             }
-            if (z < 0.0) {
+            if (cold > 0.0) {
+                // ---- cold-gas RCS jet: short directional cone that widens fast; white at the nozzle fading to clear
+                //      (condensation in air), a wide faint blue-grey fan in vacuum. Not a flame: no bell glow, no core.
+                if (z >= 0.0) {
+                    float tanC = mix(0.22, 0.9, vac);
+                    float Rc = Re + z * tanC;
+                    float xc = r / Rc;
+                    if (xc < 1.3) {
+                        float fadeC = exp(-z / (0.35 * L)) * (1.0 - smoothstep(0.7 * L, L, z));
+                        float bodyC = exp(-2.2 * xc * xc);
+                        float areaC = clamp(Re * 3.0 / Rc, 0.02, 1.0);
+                        float dC = bodyC * fadeC * cold * mix(1.0, 0.18, vac);
+                        float3 cC = mix(float3(0.95, 0.96, 1.0), float3(0.62, 0.72, 0.95), vac);
+                        e += cC * dC * (1.2 + 2.5 * areaC) * mix(1.0, 0.5, vac);
+                        sigma += dC * 2.5 * air * areaC;          // condensation: a little opacity in air
+                    }
+                }
+            } else if (z < 0.0) {
                 // ---- inside the bell: flame from the throat filling the nozzle, white-hot ----
                 float Rb = bellInteriorRadius(z - zThroat, Lb, rThroat, Re * 0.979);
                 float x = r / Rb;

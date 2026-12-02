@@ -149,6 +149,8 @@ final class GameEngine {
     /// Builder craft flying instead of the preset TSR (nil = the TSR and its own model).
     private(set) var tsrPlan: CraftFlightPlan? = nil
     private var craftGlow: [Int: SIMD2<Float>] = [:]
+    /// RCS jet level per thruster id (0…1): the PWM on/off with ~50 ms ramps (emitTSRRCS), drawn by tsrRCSJets.
+    private var rcsJetLevel: [String: Double] = [:]
     // BUILDER (Mega Bay)
     let builder = Builder()
     var builderMode = false
@@ -1492,38 +1494,85 @@ final class GameEngine {
     private func emitTSRRCS(dt: Double, _ f: F9Flight) {
         let fdt = Float(dt)
         let poses = f.segmentPoses()
-        for (idx, t) in f.thrusters.enumerated() where t.enabled && t.duty > 0.02 {
-            guard let pose = poses[t.segment.name], let b = f.body(of: t.segment), let port = tsrRCSPort(t, f) else { continue }
+        let ramp: Double = dt / 0.05                                   // ~50 ms on / off ramps
+        for (idx, t) in f.thrusters.enumerated() {
             let phase: Double = (f.time / 0.25 + Double(idx) * 0.618).truncatingRemainder(dividingBy: 1)
-            let on = t.duty >= 0.9 || phase < t.duty
-            if !on { continue }
+            let firing = t.enabled && t.duty > 0.02 && (t.duty >= 0.9 || phase < t.duty)
+            let old: Double = rcsJetLevel[t.id] ?? 0
+            let lvl: Double = firing ? min(old + ramp, 1) : max(old - ramp, 0)
+            if lvl > 0 { rcsJetLevel[t.id] = lvl } else { rcsJetLevel[t.id] = nil }
+            if !firing { continue }
+            guard let pose = poses[t.segment.name], let b = f.body(of: t.segment), let port = tsrRCSPort(t, f) else { continue }
+            let rho: Double = Atmosphere.sample(altitude: b.altitude).density
+            let air = Float(clampd((rho / 1.225).squareRoot(), 0, 1))
+            // the jet itself is drawn by the shared plume path (tsrRCSJets); in air a little vapour lingers
+            if air < 0.05 { continue }
             let local: DVec3 = t.segment.toBody(port.position) - t.segment.offset
             let pw: Vec3 = tsrWorld(pose.position + simd_act(pose.orientation, local)).float
             let dw: Vec3 = simd_normalize(simd_act(pose.orientation, t.segment.vecToBody(port.exhaust))).float
             let vAir: DVec3 = b.velocity - simd_cross(DVec3(0, 0, F9Frames.earthRate), b.comWorld)
             let vw: Vec3 = F9Frames.padVector(vAir, time: f.time).float
-            let rho: Double = Atmosphere.sample(altitude: b.altitude).density
-            let air = Float(clampd((rho / 1.225).squareRoot(), 0, 1))
-            let vac: Float = 1 - min(air * 8, 1)                        // ~1 above ~45 km
-            let spread: Float = 0.10 + 0.40 * vac
-            let lifeScale: Float = 1 - 0.6 * vac
-            let sizeEnd: Float = 2.0 + 2.4 * vac
-            let speedBase: Float = 45 + 55 * vac
-            let start: Vec3 = pw + dw * 0.08
+            let start: Vec3 = pw + dw * 0.9
             let kindCode: Float = 7 + 0.45 * air                        // Particles.metal reads the air fraction back
-            particles.emit(.coldGas, rate: 360, dt: fdt) { r in
-                let jitter: Vec3 = Vec3(r.signed(), r.signed(), r.signed()) * spread
-                let speed: Float = speedBase * (0.7 + 0.6 * r.unit())
+            particles.emit(.coldGas, rate: 60 * air, dt: fdt) { r in
+                let jitter: Vec3 = Vec3(r.signed(), r.signed(), r.signed()) * 0.15
+                let speed: Float = 12 * (0.7 + 0.6 * r.unit())
                 let dir: Vec3 = simd_normalize(dw + jitter)
                 let vel: Vec3 = dir * speed + vw
-                let life: Float = (0.35 + r.unit() * 0.4) * lifeScale
-                let size1: Float = sizeEnd * (0.7 + 0.6 * r.unit())
-                var p = Particle(pos: start, vel: vel, age: 0, life: life, size0: 0.12, size1: size1,
+                let life: Float = 0.5 + r.unit() * 0.5
+                let size1: Float = 1.6 * (0.7 + 0.6 * r.unit())
+                var p = Particle(pos: start, vel: vel, age: 0, life: life, size0: 0.3, size1: size1,
                                  kind: .coldGas, rot: r.unit() * 6.28, seed: r.unit())
                 p.kindCode = kindCode
                 return p
             }
         }
+    }
+
+    /// RCS jets (Ren 02:45): every firing cold-gas nozzle is a tiny engine in the SAME plume path as the engines
+    /// (PlumeInstance → Renderer.plumeUniforms → Plume.metal), cold-gas look via prop.w = −level: a short jet from the
+    /// port along its thrust axis, a cone that widens fast, white near the exit fading to clear (condensation in air),
+    /// a wide faint fan in vacuum. Length follows the duty, level the ~50 ms ramps. Capped so the instanced setBytes
+    /// stays < 4 KB (19 jets incl. engines).
+    private func tsrRCSJets(_ fl: F9Flight, cam: DVec3, into f: inout FrameState) {
+        let room: Int = max(19 - f.plumes.count, 0)
+        if room == 0 || rcsJetLevel.isEmpty { return }
+        let poses = fl.segmentPoses()
+        var jets: [(Double, PlumeInstance)] = []
+        for t in fl.thrusters {
+            guard let lvl = rcsJetLevel[t.id], lvl > 0.01, let pose = poses[t.segment.name], let b = fl.body(of: t.segment),
+                  let port = tsrRCSPort(t, fl) else { continue }
+            let local: DVec3 = t.segment.toBody(port.position) - t.segment.offset
+            let pw: DVec3 = tsrWorld(pose.position + simd_act(pose.orientation, local))
+            let dw: DVec3 = simd_normalize(simd_act(pose.orientation, t.segment.vecToBody(port.exhaust)))
+            let atm = Atmosphere.sample(altitude: b.altitude)
+            let air: Double = clampd((atm.density / 1.225).squareRoot(), 0, 1)
+            let vac: Double = 1 - min(air * 8, 1)
+            let duty: Double = clampd(t.duty, 0.1, 1)
+            var p = PlumeInstance()
+            p.plume.active = lvl
+            p.plume.brightness = lvl
+            p.plume.length = (0.8 + 2.2 * duty.squareRoot()) * (1 + 0.6 * vac)
+            p.plume.vacuumness = vac
+            p.plume.ambientPressure = atm.pressure
+            p.plume.exitPressure = atm.pressure                         // drawn as ideally expanded (no balloon)
+            p.plume.jetRadius = 0.035
+            p.plume.shockSpacing = 0.3
+            p.plume.diamondStrength = 0
+            p.plume.groundFactor = 0
+            p.exit = (pw - cam).float
+            p.axis = dw.float
+            p.axisFar = dw.float
+            p.impingement = (pw + dw * 200 - cam).float
+            p.exitRadiusPhysical = 0.035
+            p.exitRadiusVisual = 0.035
+            p.bellLength = 0.08
+            p.throatRadius = 0.012
+            p.prop = SIMD4<Float>(0, 0, 0, -Float(lvl))
+            jets.append((lvl, p))
+        }
+        jets.sort { $0.0 > $1.0 }
+        f.plumes += jets.prefix(room).map { $0.1 }
     }
 
     /// Player-opened tank vents (F9Segment.loxVent / ch4Vent): a steady jet of cold vapour from a port near the top
@@ -1788,6 +1837,7 @@ final class GameEngine {
                 f.vent = Float(s.vent)
             }
             tsrPlumes(fl, cam: cam, into: &f)
+            tsrRCSJets(fl, cam: cam, into: &f)
             tsrPlasmas(fl, cam: cam, into: &f)
             if let plan = tsrPlan { f.craftDraws = tsrCraftDraws(fl, plan, cam: cam) }
             return f

@@ -720,7 +720,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         var c0 = simd_mix(Vec3(0.62, 0.58, 1.0), Vec3(1.0, 0.55, 0.80), Vec3(repeating: Float(pl.afterburn) * 0.85))
         c0 = simd_mix(c0, Vec3(1.0, 0.45, 0.15), Vec3(repeating: rich))
         // a cluster lights its surroundings harder (≈ √N: the engines overlap from most viewpoints)
-        let nLit = Float(max(fs.plumes.filter { $0.plume.active > 0.05 }.count, 1)).squareRoot()
+        let nLit = Float(max(fs.plumes.filter { $0.plume.active > 0.05 && $0.prop.w >= 0 }.count, 1)).squareRoot()   // RCS jets don't light
         fu.plumeLight0 = Vec4(fs.plumeExit + fs.plumeAxis * 1.5, 150 * bright * nLit + Float(pl.flash) * 1800)
         fu.plumeLight0Color = Vec4(c0, 1)
         fu.plumeLight1 = Vec4(fs.impingement + Vec3(0, 0.8, 0), 260 * bright * Float(pl.groundFactor))
@@ -1569,7 +1569,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         u.ground3 = Vec4(hn.x, hn.y, Float(fs.cameraWorld.y), inst.rich)
         // core gain: full at sea level, dimmer with altitude, gone in vacuum (the cores draw is skipped at 0)
         let coreGain = (1 - vacF) * (1 - 0.75 * under)
-        u.bell = Vec4(inst.bellLength, inst.throatRadius, under, coreGain)
+        // cold-gas RCS jets (prop.w < 0) have no shock core
+        u.bell = Vec4(inst.bellLength, inst.throatRadius, under, inst.prop.w < 0 ? 0 : coreGain)
         u.prop = inst.prop
         let camY = Float(fs.cameraWorld.y)
         if mode == 2 {
