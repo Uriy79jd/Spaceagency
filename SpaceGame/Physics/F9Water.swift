@@ -4,7 +4,7 @@ import simd
 // Water as its own (basic) physical system for F9Flight bodies (Foundation + simd only).
 // Per-segment slices along the hull axis each carry a share of the segment's displaced volume; the submerged
 // fraction of a slice comes from its depth below the SAME Gerstner surface the renderer draws
-// (PlanetSurface.waveHeight at PlanetSurface.wavePhase / waveTime, shore-faded exactly like Ocean.metal).
+// (PlanetSurface.waveHeight(world:time:) at PlanetSurface.waveTime, shore-faded exactly like Ocean.metal).
 // Forces per slice: buoyancy ρ g V, linear + quadratic drag (normal and axial), and an added-mass style damping;
 // all applied at the slice point, so righting and rotational damping come out of the distribution.
 // Water exists only over ocean (PlanetSurface.isOcean); under it the seafloor is solid ground (F9Ground), so a
@@ -49,7 +49,7 @@ enum F9Water {
         let hg = PlanetSurface.height(n)
         if hg >= Double(PlanetSurface.oceanEps) { return nil }
         let world = q - DVec3(0, F9Frames.earthRadius, 0) + padOrigin
-        let eta = Double(PlanetSurface.waveHeight(PlanetSurface.wavePhase(world), PlanetSurface.waveTime(time)))
+        let eta = PlanetSurface.waveHeight(world: world, time: PlanetSurface.waveTime(time))
         return F9Frames.earthRadius + eta * smoothstepd(0.1, 4.0, -hg)
     }
 

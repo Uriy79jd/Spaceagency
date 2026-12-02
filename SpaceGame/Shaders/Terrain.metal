@@ -11,6 +11,7 @@ struct TerrainVertex {
 };
 struct TerrainDraw {
     float4 offset;   // xyz patch centre − camera (camera-relative), w vertex spacing (m)
+    float4 edges;    // edge stitch steps (1 = same level as the neighbour, 2^d = neighbour d levels coarser), psStitch
 };
 struct TerrainParams {
     float4 cut0Min, cut0Max;    // camera-relative AABBs cut out of the terrain (F9 flame pit, TV-1 trench)
@@ -32,6 +33,7 @@ vertex TerrainVOut terrainVertex(uint vid [[vertex_id]],
                                  constant FrameUniforms& f [[buffer(1)]],
                                  constant TerrainDraw& d [[buffer(2)]]) {
     TerrainVertex v = verts[vid];
+    psStitch(vid, (const device float4*)verts, d.edges, v.pos, v.nrm);   // crack-free, step-free tile borders
     float4 wp = float4(v.pos.xyz + d.offset.xyz, 1.0);
     TerrainVOut o;
     o.position = f.viewProj * wp;

@@ -11,15 +11,20 @@ import simd
 // explicit fma). The noise lattice (uint32 hash -> 24-bit value) is bit-identical; the float path uses only
 // + - * fma floor min max abs and one precise divide, so it matches bit-for-bit as long as the Metal compiler does
 // not reassociate (MTL_FAST_MATH = YES may in principle; any difference is ulp-level). Waves use sin/cos and are
-// NOT bit-identical (visual + buoyancy only). work/preview/planet_surface.py is a numpy mirror (two roundings
+// NOT bit-identical (visual + buoyancy only); they are evaluated in Double here and from per-frame Double phases on the GPU. work/preview/planet_surface.py is a numpy mirror (two roundings
 // where this fuses).
 
 enum PlanetSurface {
     static let radius = F9Frames.earthRadius              // 6,371,000 m, datum = mean sea level
     /// Continent value threshold: ~29 % of the sphere is land (calibrated in planet_surface.py, 400k samples).
     static let landThreshold: Float = 0.524
-    /// Coastline at the pad: 10 km east (n.x), land to the west, Gulf to the east.
-    static let coastX: Float = 0.00157
+    /// Coastline at the pad (Starbase style): a straight beach 420 m from the pad centre toward bearing ~153°
+    /// (SSE; coastDir = (east, south) in the pad frame), land (pad, sites, room for the road inland) on the NNW side,
+    /// the Gulf beyond. coastD = 420 m / R. The test stand / Mega Bay sit at < 210 m along coastDir (on the flat).
+    static let coastDir = SIMD2<Float>(0.45, 0.893)
+    static let coastD: Float = 6.5924e-05
+    /// Along coastDir (m): flat pad plane up to duneStart, dunes, berm at 345 m, waterline ~420 m, gentle shelf.
+    static let duneStart: Float = 230
     /// Pad flattening: full inside 6 km, back to procedural by 14 km (chord² in units of R²).
     static let pad6Sq: Float = 8.869e-07
     static let pad14Sq: Float = 4.8288e-06
@@ -45,7 +50,7 @@ enum PlanetSurface {
         let near = q * q * q                                  // ~exp(-(d/0.1)^2) of earthLand, polynomial
         let wob = fbm(vfma(n, 60.0, SIMD3<Float>(7.7, 7.7, 7.7)), octaves: 4, seed: 0x3456789) - 0.5
         let wamt = smooth(9e-6, 2564.1025, d2)                // straight coast within ~20 km, ragged beyond ~130 km
-        let x = fma(0.03 * wob, wamt, coastX - n.x)
+        let x = fma(0.03 * wob, wamt, coastD - fma(coastDir.x, n.x, coastDir.y * n.z))
         let bias = min(max(x * 14.0, -0.35), 0.35)
         v = fma(near, bias, v)
         let core = 1.0 - smooth(0.0016, 500.0, d2)            // inside ~250 km the coast is exactly the pad's line
@@ -123,9 +128,44 @@ enum PlanetSurface {
         let w = 1.0 - smooth(pad6Sq, padInv, d2)
         if w > 0 {
             let hPad = (Float(radius) * d2) / (n.y * (1.0 + n.y)) - padPlaneDrop
-            h = fma(w, hPad - h, h)
+            let xd = fma(coastDir.x, n.x, coastDir.y * n.z) * Float(radius)   // m toward the beach
+            let hNear = xd < duneStart ? hPad : coastProfile(n, xd, hPad)
+            h = fma(w, hNear - h, h)
         }
         return (h, s)
+    }
+
+    /// Pad-side coast (xd ≥ duneStart): pad plane -> rolling dune ridge (2..6 m, ~90 m dunes + ~22 m hummocks, crest
+    /// ~257..287 m) -> berm (1.2 m at 330 m) -> wide flat beach (1:75) through the waterline at ~420 m (±12 m beach
+    /// cusps) -> 1:220 shelf (−1.6 m at 540 m, ~−26 m at 6 km).
+    /// Local metres (n.x R, n.z R) feed the noise so it stays precise; continuous with the plane at duneStart.
+    static func coastProfile(_ n: SIMD3<Float>, _ xd: Float, _ hPad: Float) -> Float {
+        let R = Float(radius)
+        let ux: Float = n.x * R
+        let uz: Float = n.z * R
+        let al: Float = fma(coastDir.y, ux, -coastDir.x * uz)                     // along the shore (m)
+        let dn = fbm(SIMD3<Float>(ux * 0.011, 0.5, uz * 0.011), octaves: 3, seed: 0xcdef123)
+        let hum = noise(SIMD3<Float>(ux * 0.045, 1.5, uz * 0.045), 0xdef1234)
+        let cusp: Float = (noise(SIMD3<Float>(al * 0.02, 2.5, 0.5), 0xef12345) - 0.5) * 24.0
+        let x: Float = xd - cusp * smooth(300.0, 0.016666668, xd)
+        let crest: Float = min(max(fma(8.0, dn - 0.5, 3.6) + 1.2 * hum, 2.0), 6.0)   // rolling dunes 2..6 m
+        let xc: Float = fma(30.0, dn - 0.5, 272.0)
+        let berm: Float = 1.2
+        var h: Float
+        if x < xc {
+            let t = smooth(duneStart, 1.0 / (xc - duneStart), x)
+            h = fma(t, crest - hPad, hPad)
+        } else if x < 330.0 {
+            let t = smooth(xc, 1.0 / (330.0 - xc), x)
+            h = fma(t, berm - crest, crest)
+        } else {
+            h = fma(-0.013333, x - 330.0, berm)                                   // wide flat beach: 0 at x ≈ 420 m
+            if h < -1.6 { h = fma(-0.0045, x - 540.0, -1.6) }                      // gentle 1:220 shelf beyond 540 m
+        }
+        // sand ripples on the beach / swash zone (~2.5 m, ±4 cm)
+        let rip = smooth(320.0, 0.025, x) * (1.0 - smooth(470.0, 0.025, x))
+        if rip > 0 { h = fma(rip * 0.08, noise(SIMD3<Float>(ux * 0.4, 3.5, uz * 0.4), 0xf123456) - 0.5, h) }
+        return h
     }
 
     // MARK: - Mountain ranges
@@ -171,64 +211,76 @@ enum PlanetSurface {
 
     // MARK: - Gerstner swell
 
-    /// Wave k (rad/m) = 2π (a, b) / 1024 with integer (a, b): the field tiles exactly every 1024 m, so callers may
-    /// wrap p into [0, 1024) to keep float phase precise far from the pad. Travel westward (toward the coast).
-    struct Wave { let k: SIMD2<Float>; let amp: Float; let q: Float; let omega: Float }
+    /// One swell component. k (rad/m) is a horizontal wave vector in WORLD (pad-frame) x, z. Wavelengths and directions
+    /// are deliberately non-commensurate (no common lattice), so the sea never repeats in tiles; phases are evaluated in
+    /// Double (sim) or as a per-frame Double phase at the camera + a float camera-relative term (GPU), so the field is
+    /// continuous and precise anywhere on Earth (no coordinate wrap).
+    struct Wave { let k: SIMD2<Double>; let amp: Double; let q: Double; let omega: Double; let lambda: Double }
+
+    /// Wind-sea spectrum: main swell travelling westward (toward the coast), directional spread ±80°, wavelengths
+    /// 140 m .. 3.9 m (ratio ~1.38, irrational spacing), amplitude ~ wavelength^0.8. Σ q k A = 0.8 (no loops).
+    static let waveSpec: [(lambda: Double, deg: Double, amp: Double)] = [
+        (140.0, 0, 0.50), (97.3, 23, 0.38), (71.1, -31, 0.28), (52.7, 47, 0.20), (38.3, -12, 0.15), (27.1, 65, 0.10),
+        (19.7, -52, 0.075), (14.1, 8, 0.055), (10.3, 81, 0.040), (7.37, -73, 0.030), (5.31, 36, 0.022), (3.89, -20, 0.016)]
 
     static let waves: [Wave] = {
-        let spec: [(Float, Float, Float)] = [(-9, 2, 0.55), (-12, -5, 0.40), (-17, 6, 0.30),
-                                             (-25, -9, 0.20), (-34, 14, 0.12), (-47, -20, 0.08)]
-        let steep: Float = 0.8                                                  // Σ q k A < 1: no loops
-        return spec.map { e -> Wave in
-            let (a, b, amp) = e
-            let k = SIMD2<Float>(a, b) * (2 * Float.pi / 1024)
-            let kl = simd_length(k)
-            return Wave(k: k, amp: amp, q: steep / (kl * amp * Float(spec.count)), omega: (9.81 * kl).squareRoot())
+        let steep = 0.8
+        let count = Double(waveSpec.count)
+        return waveSpec.map { e -> Wave in
+            let kl = 2 * Double.pi / e.lambda
+            let th = e.deg * Double.pi / 180
+            let dir = SIMD2<Double>(-cos(th), sin(th))                     // westward (−x) main direction
+            return Wave(k: dir * kl, amp: e.amp, q: steep / (kl * e.amp * count), omega: (9.81 * kl).squareRoot(),
+                        lambda: e.lambda)
         }
     }()
 
-    /// Gerstner displacement of the water particle at rest at horizontal pad-frame point p = (x, z), time t (s).
-    static func waveDisplacement(_ p: SIMD2<Float>, _ t: Float) -> SIMD3<Float> {
-        var d = SIMD3<Float>(0, 0, 0)
+    @inline(__always) private static func wavePhase(_ w: Wave, _ p: DVec3, _ t: Double) -> Double {
+        let kx: Double = w.k.x * p.x
+        let kz: Double = w.k.y * p.z
+        return kx + kz - w.omega * t
+    }
+
+    /// Gerstner displacement (world x, up, world z) of the water particle at rest at world point p (only x, z used), time t (s).
+    static func waveDisplacement(world p: DVec3, time t: Double) -> DVec3 {
+        var d = DVec3(0, 0, 0)
         for w in waves {
-            let kl = simd_length(w.k)
-            let dir = w.k / kl
-            let th = simd_dot(w.k, p) - w.omega * t
-            let c = cos(th), s = sin(th)
-            d.x += w.q * w.amp * dir.x * c
-            d.z += w.q * w.amp * dir.y * c
-            d.y += w.amp * s
+            let th = wavePhase(w, p, t)
+            let c = cos(th), sn = sin(th)
+            let kl = 2 * Double.pi / w.lambda
+            let qa: Double = w.q * w.amp * c / kl
+            d.x += qa * w.k.x
+            d.z += qa * w.k.y
+            d.y += w.amp * sn
         }
         return d
     }
 
-    /// Wave clock shared by the sim (F9Water) and the renderer (PlanetOcean.waveTime forwards here).
-    static func waveTime(_ t: Double) -> Float { Float(t.truncatingRemainder(dividingBy: 86_400)) }
+    /// Wave clock shared by the sim (F9Water) and the renderer: plain sim time (phases are Double, nothing wraps).
+    static func waveTime(_ t: Double) -> Double { t }
 
-    /// Wave phase coordinate of a world (renderer) point: pad-frame x, z wrapped into [0, 1024) (the swell tile).
-    static func wavePhase(_ p: DVec3) -> SIMD2<Float> {
-        func w(_ x: Double) -> Float { let m = x.truncatingRemainder(dividingBy: 1024); return Float(m < 0 ? m + 1024 : m) }
-        return SIMD2<Float>(w(p.x), w(p.z))
+    /// Water surface height above sea level (m) at world point p (rest-position approximation, < 0.3 m error).
+    static func waveHeight(world p: DVec3, time t: Double) -> Double {
+        var y = 0.0
+        for w in waves { y += w.amp * sin(wavePhase(w, p, t)) }
+        return y
     }
 
-    /// Water surface height above sea level (m) at p (rest-position approximation, < 0.3 m error at this steepness).
-    static func waveHeight(_ p: SIMD2<Float>, _ t: Float) -> Float { waveDisplacement(p, t).y }
-
-    /// Unit surface normal of the swell at p (GPU Gems 1 ch. 1).
-    static func waveNormal(_ p: SIMD2<Float>, _ t: Float) -> SIMD3<Float> {
-        var nrm = SIMD3<Float>(0, 1, 0)
+    /// GPU swell table (Ocean.metal, buffer 4): 2 float4 per wave, a = (kx, kz, phase at the camera mod 2π, amp),
+    /// b = (q, wavelength, 0, 0). Shader phase = dot(k, camera-relative xz) + a.z.
+    static func gpuWaves(camera: DVec3, time t: Double) -> [SIMD4<Float>] {
+        var out: [SIMD4<Float>] = []
+        out.reserveCapacity(waves.count * 2)
+        let twoPi = 2 * Double.pi
         for w in waves {
-            let kl = simd_length(w.k)
-            let dir = w.k / kl
-            let th = simd_dot(w.k, p) - w.omega * t
-            let wa = kl * w.amp
-            let c = cos(th), s = sin(th)
-            nrm.x -= dir.x * wa * c
-            nrm.z -= dir.y * wa * c
-            nrm.y -= w.q * wa * s
+            var ph = wavePhase(w, camera, t).truncatingRemainder(dividingBy: twoPi)
+            if ph < 0 { ph += twoPi }
+            out.append(SIMD4<Float>(Float(w.k.x), Float(w.k.y), Float(ph), Float(w.amp)))
+            out.append(SIMD4<Float>(Float(w.q), Float(w.lambda), 0, 0))
         }
-        return simd_normalize(nrm)
+        return out
     }
+    static var waveCount: Int { waves.count }
 
     // MARK: - Noise (mirrored by psHash / psNoise / psFbm in ShaderCommon.h)
 

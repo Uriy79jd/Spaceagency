@@ -26,6 +26,7 @@ struct TerrainVertex {
 /// Per-draw constants for Terrain.metal (mirrored there as TerrainDraw).
 struct TerrainDraw {
     var offset: SIMD4<Float>  // xyz patch centre − camera (camera-relative, computed in double), w vertex spacing (m)
+    var edges: SIMD4<Float>   // stitch step per edge (j=0, j=G−1, i=0, i=G−1): 1 = same level, 2^d = neighbour d levels coarser
 }
 
 /// Per-frame constants for Terrain.metal (mirrored there as TerrainParams).
@@ -80,6 +81,9 @@ final class PlanetTerrain {
     let device: MTLDevice
     let indexBuffer: MTLBuffer
     let indexCount: Int
+    /// Indices of the 33×33 grid only (they come first in indexBuffer): the ocean pass draws no skirts, so no water
+    /// curtains hang under the sea surface along tile borders.
+    static let gridIndexCount = (gridN - 1) * (gridN - 1) * 6
     private var cache: [UInt64: Patch] = [:]
     private var pending = Set<UInt64>()
     private var finished: [Built] = []
@@ -164,15 +168,44 @@ final class PlanetTerrain {
 
         var items: [DrawItem] = []
         items.reserveCapacity(leaves.count)
+        var leafLevel: [UInt64: Int] = [:]
+        leafLevel.reserveCapacity(leaves.count)
+        for n in leaves where cache[n.key] != nil { leafLevel[n.key] = n.level }
         for n in leaves {
             guard let p = cache[n.key] else { requests.append((n, 1e9)); continue }   // a root still building
             let off = (earthCentre + p.centre - camera).float
-            items.append(DrawItem(buffer: p.buffer, draw: TerrainDraw(offset: SIMD4<Float>(off, Float(geometry(n).spacing))),
+            let edges = PlanetTerrain.edgeSteps(n, leafLevel)
+            items.append(DrawItem(buffer: p.buffer, draw: TerrainDraw(offset: SIMD4<Float>(off, Float(geometry(n).spacing)), edges: edges),
                                   wet: p.wet, centre: p.centre.float))
         }
         dispatch(requests)
         evict(capacity: t.budget * 3 + 64)
         return items
+    }
+
+    // MARK: - Edge stitching
+
+    /// Stitch step for each edge of leaf n (order j=0, j=G−1, i=0, i=G−1, i.e. neighbours y−1, y+1, x−1, x+1): 2^d when
+    /// the drawn neighbour across it is d levels coarser (capped at 32 = one patch edge), else 1. Neighbours across a
+    /// cube-face border are not resolved (step 1: the skirts cover those 12 seams, none near the pad).
+    static func edgeSteps(_ n: Node, _ leaves: [UInt64: Int]) -> SIMD4<Float> {
+        let side = 1 << n.level
+        let offs: [(Int, Int)] = [(0, -1), (0, 1), (-1, 0), (1, 0)]
+        var out = SIMD4<Float>(1, 1, 1, 1)
+        for (e, o) in offs.enumerated() {
+            let nx = n.x + o.0, ny = n.y + o.1
+            if nx < 0 || ny < 0 || nx >= side || ny >= side { continue }
+            var lv = n.level, x = nx, y = ny
+            while lv >= 0 {
+                let key = Node(face: n.face, level: lv, x: x, y: y).key
+                if leaves[key] != nil { break }
+                lv -= 1; x >>= 1; y >>= 1
+            }
+            if lv < 0 { continue }                               // neighbour finer or not drawn: it stitches to us
+            let d = n.level - lv
+            if d > 0 { out[e] = Float(1 << min(d, 5)) }
+        }
+        return out
     }
 
     // MARK: - Node geometry (no heights: used for selection before a patch exists)

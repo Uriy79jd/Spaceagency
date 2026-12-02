@@ -32,7 +32,7 @@ def surface_radius(q, pad_origin, tw):
     hg = _height(n)
     if hg >= -0.1: return None, hg
     w = q - np.array([0.0, RE, 0.0]) + np.asarray(pad_origin)
-    eta = ps.wave_height(ps.wave_phase(w[0], w[2]), ps.wave_time(tw))
+    eta = ps.wave_height_world(w[0], w[2], ps.wave_time(tw))
     s = min(max((-hg - 0.1) / 3.9, 0.0), 1.0); s = s * s * (3 - 2 * s)
     return RE + eta * s, hg
 

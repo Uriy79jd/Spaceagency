@@ -891,7 +891,11 @@ final class Renderer: NSObject, MTKViewDelegate {
                 // depth also keeps the sky pass's analytic ocean (drawn last, depth ≥ test) from showing through.
                 let wet = items.filter { $0.wet }
                 if !wet.isEmpty, let oc = ocean, let ppso = oceanPipeline(grid: false, samples: msaa) {
-                    var op = PlanetOcean.params(camera: fs.cameraWorld, earthCentre: ec, time: fs.oceanTime, quality: quality)
+                    let pixAng = 2 / max(proj.columns.1.y * Float(hdr.height), 1)
+                    var op = PlanetOcean.params(camera: fs.cameraWorld, earthCentre: ec, time: fs.oceanTime, quality: quality,
+                                                pixelAngle: pixAng)
+                    var waveTable = PlanetOcean.waves(camera: fs.cameraWorld, time: fs.oceanTime)
+                    let waveBytes = waveTable.count * MemoryLayout<SIMD4<Float>>.stride
                     oceanFrame = op
                     enc.setRenderPipelineState(ppso)
                     enc.setCullMode(.none)                       // seen from below when the camera is under water
@@ -899,11 +903,13 @@ final class Renderer: NSObject, MTKViewDelegate {
                     enc.setVertexBytes(&op, length: MemoryLayout<OceanParams>.stride, index: 3)
                     enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                     enc.setFragmentBytes(&op, length: MemoryLayout<OceanParams>.stride, index: 3)
+                    enc.setVertexBytes(&waveTable, length: waveBytes, index: 4)
+                    enc.setFragmentBytes(&waveTable, length: waveBytes, index: 4)
                     for it in wet {
-                        var od = OceanDraw(offset: it.draw.offset, centre: SIMD4<Float>(it.centre, 0))
+                        var od = OceanDraw(offset: it.draw.offset, centre: SIMD4<Float>(it.centre, 0), edges: it.draw.edges)
                         enc.setVertexBuffer(it.buffer, offset: 0, index: 0)
                         enc.setVertexBytes(&od, length: MemoryLayout<OceanDraw>.stride, index: 2)
-                        enc.drawIndexedPrimitives(type: .triangle, indexCount: tr.indexCount, indexType: .uint16,
+                        enc.drawIndexedPrimitives(type: .triangle, indexCount: PlanetTerrain.gridIndexCount, indexType: .uint16,
                                                   indexBuffer: tr.indexBuffer, indexBufferOffset: 0)
                     }
                     if op.grid.x > 0, let g = oc.gridIndices(quality: quality), let gpso = oceanPipeline(grid: true, samples: msaa) {

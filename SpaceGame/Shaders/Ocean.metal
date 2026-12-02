@@ -6,6 +6,7 @@
 // Water is its own system: shape = the Gerstner swell of PlanetSurface (ps* mirror), never a texture.
 
 // Layouts mirror PlanetTerrain.swift (TerrainVertex) and PlanetOcean.swift (OceanDraw, OceanParams).
+// buffer(4): the swell table PlanetSurface.gpuWaves (2 float4 per wave, see ShaderCommon.h psWave*).
 struct OceanPatchVertex {
     float4 pos;      // xyz relative to the patch centre, w terrain height (m; < 0 = seafloor)
     float4 nrm;
@@ -13,52 +14,47 @@ struct OceanPatchVertex {
 struct OceanDraw {
     float4 offset;   // xyz patch centre − camera, w spacing
     float4 centre;   // xyz patch centre Earth-centred (float, directions only)
+    float4 edges;    // edge stitch steps (1 = same level as the neighbour, 2^d = neighbour d levels coarser)
 };
 struct OceanParams {
     float4 grid;     // x near-grid radius L (0 = off), y rings, z segments, w displacement fade start (fraction of L)
-    float4 wave;     // xy camera (x, z) mod 1024, z wave time (s), w camera altitude above the datum (signed m)
+    float4 wave;     // x pixel angle (rad per px), y wave count, z wave time (s), w camera altitude above the datum (signed m)
     float4 misc;     // x under water, y wave-normal fade distance (m), z wave amplitude scale, w camera depth below the surface (m)
 };
 
 struct OceanVOut {
     float4 position [[position]];
     float3 worldPos;     // camera-relative
-    float2 p;            // undisplaced wave phase coordinate (m, camera-wrapped)
+    float2 xz;           // undisplaced camera-relative world (x, z): the swell phase coordinate
     float h;             // seafloor height (m, < 0 below sea level)
     float nearGrid;      // 1 = near wave grid, 0 = far patch
 };
 
 constant float kOceanEps = -0.1;          // PlanetSurface.oceanEps
 
-/// Tangent frame around a unit up: t1 ≈ pad-frame +x (east at the pad), t2 = t1 × up (≈ +z, south at the pad).
+/// Tangent frame around a unit up: t1 ≈ world +x (east at the pad), t2 = t1 × up (≈ +z, south at the pad).
 inline void oceanFrame(float3 up, thread float3& t1, thread float3& t2) {
     float3 a = abs(up.x) < 0.95 ? float3(1.0, 0.0, 0.0) : float3(0.0, 0.0, 1.0);
     t1 = normalize(a - up * dot(a, up));
     t2 = cross(t1, up);
 }
 
-/// Wave phase coordinate of a camera-relative point: camera's wrapped (x, z) + its offset in the camera tangent frame.
-inline float2 oceanPhase(float3 wp, constant FrameUniforms& f, constant OceanParams& op) {
-    float3 t1, t2;
-    oceanFrame(f.earthUp.xyz, t1, t2);
-    return op.wave.xy + float2(dot(wp, t1), dot(wp, t2));
-}
-
-// ---- far: wet terrain patches flattened onto the sea-level sphere ----
+// ---- far: wet terrain patches flattened onto the sea-level sphere (grid only: the skirts stay out of the water) ----
 vertex OceanVOut oceanPatchVertex(uint vid [[vertex_id]],
                                   const device OceanPatchVertex* verts [[buffer(0)]],
                                   constant FrameUniforms& f [[buffer(1)]],
                                   constant OceanDraw& d [[buffer(2)]],
                                   constant OceanParams& op [[buffer(3)]]) {
-    OceanPatchVertex v = verts[vid];
-    float3 up = normalize(v.pos.xyz + d.centre.xyz);
-    float3 sea = v.pos.xyz - up * v.pos.w;              // terrain point lifted / dropped to the datum (skirts keep their drop)
+    float4 pos = verts[vid].pos, nrm = verts[vid].nrm;
+    psStitch(vid, (const device float4*)verts, d.edges, pos, nrm);     // same edge as the coarser neighbour
+    float3 up = normalize(pos.xyz + d.centre.xyz);
+    float3 sea = pos.xyz - up * pos.w;                 // terrain point lifted / dropped to the datum
     float3 wp = sea + d.offset.xyz;
     OceanVOut o;
     o.position = f.viewProj * float4(wp, 1.0);
     o.worldPos = wp;
-    o.p = oceanPhase(wp, f, op);
-    o.h = v.pos.w;
+    o.xz = wp.xz;
+    o.h = pos.w;
     o.nearGrid = 0.0;
     return o;
 }
@@ -66,10 +62,12 @@ vertex OceanVOut oceanPatchVertex(uint vid [[vertex_id]],
 // ---- near: camera-centred polar grid displaced by the Gerstner swell ----
 vertex OceanVOut oceanGridVertex(uint vid [[vertex_id]],
                                  constant FrameUniforms& f [[buffer(1)]],
-                                 constant OceanParams& op [[buffer(3)]]) {
+                                 constant OceanParams& op [[buffer(3)]],
+                                 constant float4* wv [[buffer(4)]]) {
     float L = op.grid.x;
+    float rings = op.grid.y;
     uint S = uint(op.grid.z);
-    float ring = float(vid / S) / op.grid.y;
+    float ring = float(vid / S) / rings;
     float ang = float(vid % S) * (2.0 * M_PI_F / float(S));
     float r = L * ring * ring;                           // quadratic spacing: dense under the camera
     float2 local = r * float2(cos(ang), sin(ang));
@@ -79,31 +77,26 @@ vertex OceanVOut oceanGridVertex(uint vid [[vertex_id]],
     float R = f.earth.w;
     float3 foot = -up * op.wave.w;                       // sea-level point under the camera (signed altitude)
     float3 wp = foot + t1 * local.x + t2 * local.y - up * (r * r / (2.0 * R));   // sphere drop (exact enough for r ≤ 12 km)
-    float2 p = op.wave.xy + local;
+    float2 xz = wp.xz;
     float h = psHeight(normalize(wp - f.earth.xyz));
+    // local mesh spacing (radial 2 L t / rings, azimuthal 2 pi r / S): shorter waves go to the per-pixel normals
+    float spacing = max(max(2.0 * L * ring / rings, r * (2.0 * M_PI_F / float(S))), 0.25);
     float fade = (1.0 - smoothstep(op.grid.w * L, 0.92 * L, r)) * smoothstep(0.1, 4.0, -h) * op.misc.z;
-    float3 dsp = psWaveDisplacement(p, op.wave.z) * fade;
+    float3 dsp = psWaveDisplacement(xz, wv, int(op.wave.y), spacing) * fade;
     wp += t1 * dsp.x + up * dsp.y + t2 * dsp.z;
     OceanVOut o;
     o.position = f.viewProj * float4(wp, 1.0);
     o.worldPos = wp;
-    o.p = p;
+    o.xz = xz;
     o.h = h;
     o.nearGrid = 1.0;
     return o;
 }
 
-/// Periodic (1024 m) breakup pattern for foam: products of sines on the swell's own lattice, so the camera wrap is seamless.
-inline float oceanBreakup(float2 p) {
-    const float k = 2.0 * M_PI_F / 1024.0;
-    float a = sin(dot(p, float2(37.0, 11.0) * k) + 1.3) * sin(dot(p, float2(-23.0, 41.0) * k) + 0.4);
-    float b = sin(dot(p, float2(61.0, -29.0) * k) + 2.1) * sin(dot(p, float2(13.0, 67.0) * k));
-    return clamp(0.5 + 0.9 * a + 0.6 * b, 0.0, 1.0);
-}
-
 fragment float4 oceanFragment(OceanVOut in [[stage_in]],
                               constant FrameUniforms& f [[buffer(1)]],
-                              constant OceanParams& op [[buffer(3)]]) {
+                              constant OceanParams& op [[buffer(3)]],
+                              constant float4* wv [[buffer(4)]]) {
     if (in.h > kOceanEps) discard_fragment();           // land, beach, pad plane (−0.05 m): no water
     float3 wp = in.worldPos;
     float L = op.grid.x;
@@ -126,11 +119,19 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     float depth = max(-in.h, 0.0);
     float shore = smoothstep(0.1, 4.0, depth);
 
-    // wave normal: full near, fading to flat far away (no displacement there); rougher BRDF stands in for sub-pixel waves
+    // wave normal: every swell component filtered by its on-screen size (< ~2 px per wavelength fades out), the
+    // filtered-away slope widens the glint instead (no sparkle, no tiling); all of it fades to flat far away
     float nFade = (1.0 - smoothstep(0.25 * op.misc.y, op.misc.y, dist)) * shore;
-    float3 wn = normalize(mix(float3(0.0, 1.0, 0.0), psWaveNormal(in.p, t), nFade));
+    float cosV = max(abs(dot(V, up)), 0.02);
+    float footprint = dist * op.wave.x / sqrt(cosV);
+    float3 wx = float3(1.0, 0.0, 0.0);
+    float4 wnh = nFade > 0.0 ? psWaveNormalHeight(in.xz, wv, int(op.wave.y), footprint, wx) : float4(0.0, 1.0, 0.0, 0.0);
+    float3 wn = normalize(mix(float3(0.0, 1.0, 0.0), wnh.xyz, nFade));
     float3 N = normalize(t1 * wn.x + up * wn.y + t2 * wn.z);
-    float waveY = psWaveHeight(in.p, t) * nFade * op.misc.z;
+    float waveY = wnh.w * nFade * op.misc.z;
+    float lost = mix(1.0, wx.x, nFade);
+    float fold = wx.y * nFade * op.misc.z;
+    float breakup = wx.z;
 
     bool below = op.misc.x > 0.5 && dot(V, up) < 0.0;
     if (below) N = -N;
@@ -169,7 +170,7 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     float3 skyR = skyRadiance(normalize(RL + float3(0.0, 1e-3, 0.0)), f.sky.x, f.sky.y, f.sky.z, sunL);
 
     // sun glint: GGX on the same sun direction / colour as the disk, hidden once the sun sets for this spot
-    float rough = mix(0.05, 0.22, 1.0 - nFade);
+    float rough = mix(0.05, 0.24, lost);
     float a = rough * rough;
     float3 glint = float3(0.0);
     float NoL = dot(N, s);
@@ -189,10 +190,15 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     float3 rgb = skyR * F + glint + inscatter * (1.0 - F) * (1.0 - T);
     float alpha = 1.0 - (1.0 - F) * T;
 
-    // foam: shoreline (shallow) + wave crests, broken up on the swell lattice, fading out with distance
-    float foamShore = (1.0 - smoothstep(0.15, 1.6, depth));
-    float foamCrest = smoothstep(0.85, 1.4, waveY);
-    float foam = clamp(foamShore * 0.9 + foamCrest * 0.7, 0.0, 1.0) * oceanBreakup(in.p) * (1.0 - smoothstep(4000.0, 20000.0, dist));
+    // foam: crisp swash line at the waterline + surf bands running up the beach (depth contours of the 1:75 beach,
+    // ~45 m apart, moving shoreward), whitecaps where the Gerstner crests fold; broken up by the swell's own phases
+    float runup = 0.16 + 0.14 * (0.5 + 0.5 * sin(t * 0.45 + breakup * 2.5));     // swash edge breathes with the surf
+    float swash = (1.0 - smoothstep(runup, runup + 0.12, depth)) * (0.75 + 0.25 * breakup);
+    float band = fract(depth * 1.6 + t * 0.11);
+    float surf = smoothstep(0.80, 0.93, band) * (1.0 - smoothstep(0.93, 0.99, band)) * (1.0 - smoothstep(0.25, 1.4, depth));
+    float foamShore = max(swash, surf * (0.55 + 0.45 * breakup));
+    float foamCrest = smoothstep(0.42, 0.62, fold) * smoothstep(0.35, 0.75, breakup);
+    float foam = clamp(foamShore * 0.95 + foamCrest * 0.8, 0.0, 1.0) * (1.0 - smoothstep(4000.0, 20000.0, dist));
     float3 foamC = float3(0.85, 0.88, 0.90) * Ein * (1.0 / M_PI_F);
     rgb = mix(rgb, foamC, foam);
     alpha = mix(alpha, 1.0, foam);
