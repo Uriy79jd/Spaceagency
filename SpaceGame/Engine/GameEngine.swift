@@ -833,6 +833,63 @@ final class GameEngine {
         if list != ui.tsrMarkers { ui.tsrMarkers = list }
     }
 
+    /// Flight ids an action group drives.
+    private func actionIDs(_ a: CraftAction, _ plan: CraftFlightPlan) -> [String] {
+        var ids: [String] = []
+        for p in a.parts { ids += plan.flightIDs[p] ?? [] }
+        return ids
+    }
+
+    private func flightActionState(_ a: CraftAction, _ plan: CraftFlightPlan, _ f: F9Flight) -> FlightActionState {
+        let ids = actionIDs(a, plan)
+        let engines = ids.compactMap { f.engine($0) }
+        let rcs = f.thrusters.filter { ids.contains($0.id) }
+        let toggle = !engines.isEmpty || !rcs.isEmpty
+        let on = toggle && engines.allSatisfy { $0.enabled } && rcs.allSatisfy { $0.enabled }
+        var spent = true
+        var oneShots = 0
+        for id in ids {
+            switch id {
+            case "interstage": oneShots += 1; if f.bodyU == nil { spent = false }
+            case "fairing": oneShots += 1; if f.fairing == "attached" { spent = false }
+            case "payload": oneShots += 1; if !f.payloadSep { spent = false }
+            default: break
+            }
+        }
+        return FlightActionState(id: a.id, name: a.name, toggle: toggle, on: on, used: !toggle && oneShots > 0 && spent)
+    }
+
+    /// Action-group button in flight: engines / RCS toggle (engines on the pad = launch), separators separate, the
+    /// fairing deploys, the payload releases. The autopilot keeps flying around what the player did.
+    func tsrAction(_ aid: Int) {
+        guard let f = tsr, let plan = tsrPlan, let a = plan.craft.actions.first(where: { $0.id == aid }) else { return }
+        let ids = actionIDs(a, plan)
+        let engines = ids.filter { f.engine($0) != nil }
+        if !engines.isEmpty {
+            if f.phase == "idle" && engines.contains(where: { $0.hasPrefix("booster") }) {
+                for id in engines { _ = f.setEnabled(id, true) }
+                f.launch()
+            } else {
+                let turnOn = !engines.allSatisfy { f.engine($0)?.enabled == true }
+                for id in engines { _ = f.setEnabled(id, turnOn) }
+            }
+        }
+        let rcs = ids.filter { $0.contains(".rcs.") }
+        if !rcs.isEmpty {
+            let turnOn = !f.thrusters.filter { rcs.contains($0.id) }.allSatisfy { $0.enabled }
+            for id in rcs { _ = f.setEnabled(id, turnOn) }
+        }
+        if ids.contains("interstage") { _ = f.perform(.separate, on: "interstage") }
+        if ids.contains("fairing") { _ = f.perform(.separate, on: "fairing") }
+        if ids.contains("payload") { _ = f.perform(.deploy, on: "payload") }
+        pushTSR(f)
+    }
+
+    /// Engine-diagram dot tapped: select that engine (blue pulse + its control bubble).
+    func tsrSelect(_ id: String) {
+        ui.tsrSelected = ui.tsrSelected == id ? nil : id
+    }
+
     private func pushTSR(_ f: F9Flight) {
         var u = TSRUIState()
         let t = f.snapshot()
@@ -863,6 +920,32 @@ final class GameEngine {
         u.idle = f.phase == "idle"
         u.engineOn = f.engines.map { $0.sim.combustion > 0.05 }
         u.engineEnabled = f.engines.map { $0.enabled }
+        // engine diagram: one dot per engine at its real (x, z) on its stage, scaled by the stage radius
+        for e in f.engines {
+            let stage = e.segment === f.segB ? 1 : 2
+            let R: Double = max(e.segment.spec.radius, 0.5)
+            let s = e.sim
+            var st = 0
+            if !e.enabled { st = 4 }
+            else if s.phase == .failure { st = 3 }
+            else if s.phase.isRunning { st = 2 }
+            else if s.phase.isStarting || s.phase == .shutdown { st = 1 }
+            let er: Double = s.def.exitDiameterM / 2 / R
+            u.engineDots.append(EngineDot(id: e.id, stage: stage, x: e.slot.pivot.x / R, y: e.slot.pivot.z / R, size: er,
+                                          state: st, throttle: s.throttleActualValue))
+        }
+        let bCap: Double = (f.segB.spec.lox?.capacity ?? 0) + (f.segB.spec.ch4?.capacity ?? 0)
+        let uCap: Double = (f.segU.spec.lox?.capacity ?? 0) + (f.segU.spec.ch4?.capacity ?? 0)
+        u.boosterPropFrac = bCap > 0 ? (f.segB.lox + f.segB.ch4) / bCap : 0
+        u.upperPropFrac = uCap > 0 ? (f.segU.lox + f.segU.ch4) / uCap : 0
+        u.staged = f.bodyU != nil
+        if let plan = tsrPlan {
+            u.vehicleName = plan.craft.name
+            let st = plan.craft.stats()
+            u.boosterFuel = st.stages.first?.propellantType?.name ?? "Methalox"
+            u.upperFuel = st.stages.count > 1 ? (st.stages[1].propellantType?.name ?? "Methalox") : "Methalox"
+            u.actions = plan.craft.actions.map { flightActionState($0, plan, f) }
+        }
         if u != ui.tsr { ui.tsr = u }
     }
 

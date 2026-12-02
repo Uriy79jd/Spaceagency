@@ -407,6 +407,15 @@ struct CraftNode {
     var diameter: Double
 }
 
+/// Juno-style action group: a named button the player assigns parts to in the builder (optional, never automatic).
+/// In flight, tapping it toggles / fires those parts (engines on/off, separators separate, fairing deploys,
+/// payload releases, RCS on/off).
+struct CraftAction: Codable, Equatable, Identifiable {
+    var id: Int
+    var name: String
+    var parts: [Int] = []
+}
+
 // MARK: craft
 
 struct Craft: Codable, Equatable {
@@ -414,6 +423,53 @@ struct Craft: Codable, Equatable {
     var parts: [CraftPart] = []
     var nextID = 1
     var nextSymmetry = 1
+    var actions: [CraftAction] = []
+    var nextActionID = 1
+
+    init(name: String = "Untitled") { self.name = name }
+
+    private enum CodingKeys: String, CodingKey { case name, parts, nextID, nextSymmetry, actions, nextActionID }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Untitled"
+        parts = try c.decodeIfPresent([CraftPart].self, forKey: .parts) ?? []
+        nextID = try c.decodeIfPresent(Int.self, forKey: .nextID) ?? (parts.map { $0.id }.max() ?? 0) + 1
+        nextSymmetry = try c.decodeIfPresent(Int.self, forKey: .nextSymmetry) ?? 1
+        actions = try c.decodeIfPresent([CraftAction].self, forKey: .actions) ?? []
+        nextActionID = try c.decodeIfPresent(Int.self, forKey: .nextActionID) ?? (actions.map { $0.id }.max() ?? 0) + 1
+    }
+
+    // MARK: action groups
+
+    /// Parts that can do something when an action fires.
+    static func actionable(_ k: CraftPartKind) -> Bool {
+        k == .engine || k == .decoupler || k == .interstage || k == .fairing || k == .payload || k == .rcs
+    }
+    @discardableResult
+    mutating func addAction(_ name: String? = nil) -> Int {
+        let id = nextActionID
+        nextActionID += 1
+        actions.append(CraftAction(id: id, name: name ?? "Action \(actions.count + 1)"))
+        return id
+    }
+    /// Assign a part (and its symmetry siblings) to an action.
+    mutating func assign(_ partID: Int, toAction aid: Int) {
+        guard let i = actions.firstIndex(where: { $0.id == aid }), let p = part(partID) else { return }
+        var ids = [partID]
+        if let g = p.symmetryGroup { ids = parts.filter { $0.symmetryGroup == g }.map { $0.id } }
+        for id in ids where !actions[i].parts.contains(id) { actions[i].parts.append(id) }
+    }
+    mutating func unassign(_ partID: Int, fromAction aid: Int) {
+        guard let i = actions.firstIndex(where: { $0.id == aid }) else { return }
+        var ids: Set<Int> = [partID]
+        if let g = part(partID)?.symmetryGroup { ids = Set(parts.filter { $0.symmetryGroup == g }.map { $0.id }) }
+        actions[i].parts.removeAll { ids.contains($0) }
+    }
+    /// Drop deleted parts from every action.
+    mutating func pruneActions() {
+        let live = Set(parts.map { $0.id })
+        for i in actions.indices { actions[i].parts.removeAll { !live.contains($0) } }
+    }
 
     // MARK: tree
 
@@ -456,6 +512,7 @@ struct Craft: Codable, Equatable {
         }
         // removing the root: promote nothing (the craft is cleared)
         parts.removeAll { ids.contains($0.id) }
+        pruneActions()
     }
 
     /// Copy `id` and everything below it; the copy hangs on `parent` with `attach`. Returns the copy's id.

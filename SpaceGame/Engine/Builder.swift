@@ -61,8 +61,22 @@ struct BuilderUIState: Equatable {
     var canRedo = false
     var dragging = false
     var dragSnapped = false
+    var actions: [BuilderActionRow] = []
+    var selectedActions: [Int] = []        // action ids the selected part belongs to
+    var selectedActionable = false
     var toast: String? = nil
     var attachCount = 0               // bumps on every attach (haptic + click in the UI)
+}
+
+struct BuilderActionRow: Equatable, Identifiable {
+    var id: Int
+    var name: String
+    var parts: [BuilderActionPart]
+}
+
+struct BuilderActionPart: Equatable, Identifiable {
+    var id: Int
+    var name: String
 }
 
 struct BuilderStageRow: Equatable, Identifiable {
@@ -714,6 +728,52 @@ final class Builder {
         commit("Duplicated")
     }
 
+    // MARK: action groups (optional: only what the player assigns from the inspector)
+
+    func addAction() -> Int {
+        pushUndo()
+        let id = craft.addAction()
+        commit()
+        return id
+    }
+    func renameAction(_ id: Int, _ name: String) {
+        guard let i = craft.actions.firstIndex(where: { $0.id == id }) else { return }
+        let n = name.trimmingCharacters(in: .whitespaces)
+        craft.actions[i].name = n.isEmpty ? "Action \(i + 1)" : String(n.prefix(24))
+        commit()
+    }
+    func removeAction(_ id: Int) {
+        pushUndo()
+        craft.actions.removeAll { $0.id == id }
+        commit()
+    }
+    func moveAction(_ id: Int, by d: Int) {
+        guard let i = craft.actions.firstIndex(where: { $0.id == id }) else { return }
+        let j = i + d
+        guard j >= 0 && j < craft.actions.count else { return }
+        pushUndo()
+        craft.actions.swapAt(i, j)
+        commit()
+    }
+    /// Inspector → "Add to action": the selected part (and its symmetry siblings) joins action `id`.
+    func assignSelected(toAction id: Int) {
+        guard let s = selected, let p = craft.part(s), Craft.actionable(p.kind) else { return }
+        pushUndo()
+        craft.assign(s, toAction: id)
+        commit("Added to \(craft.actions.first { $0.id == id }?.name ?? "action")")
+    }
+    func unassignSelected(fromAction id: Int) {
+        guard let s = selected else { return }
+        pushUndo()
+        craft.unassign(s, fromAction: id)
+        commit("Removed from action")
+    }
+    func unassign(_ part: Int, fromAction id: Int) {
+        pushUndo()
+        craft.unassign(part, fromAction: id)
+        commit()
+    }
+
     // MARK: handles (screen points via a projector supplied by the engine)
 
     /// Height handle at the top of the selected resizable part, diameter handle on its side (facing the camera).
@@ -753,8 +813,22 @@ final class Builder {
                                             propellant: st.propellantType?.name ?? "—", massT: st.massAtIgnition / 1000,
                                             deltaV: st.deltaV, twr: st.twr, burn: st.burnTime))
         }
+        for a in craft.actions {
+            var seenGroups = Set<Int>()
+            var rows: [BuilderActionPart] = []
+            for pid in a.parts {
+                guard let p = craft.part(pid) else { continue }
+                if let g = p.symmetryGroup { if seenGroups.contains(g) { continue }; seenGroups.insert(g) }
+                let n = craft.parts.filter { p.symmetryGroup != nil && $0.symmetryGroup == p.symmetryGroup }.count
+                let base: String = p.kind == .engine ? (p.engine?.name ?? "Engine") : p.kind.name
+                rows.append(BuilderActionPart(id: pid, name: n > 1 ? "\(base) ×\(n)" : base))
+            }
+            u.actions.append(BuilderActionRow(id: a.id, name: a.name, parts: rows))
+        }
         if let s = selected, let p = craft.part(s) {
             u.selected = p
+            u.selectedActionable = Craft.actionable(p.kind)
+            u.selectedActions = craft.actions.filter { $0.parts.contains(s) }.map { $0.id }
             u.selectedName = p.kind == .engine ? (p.engine?.name ?? "Engine") : p.kind.name
             u.selectedMass = p.wetMass
             u.selectedProp = p.propellantMass

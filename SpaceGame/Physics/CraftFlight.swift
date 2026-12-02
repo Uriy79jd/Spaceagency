@@ -19,6 +19,8 @@ struct CraftFlightPlan {
     var engineParts: [Int] = []
     var fairingPart: Int? = nil
     var craft: Craft
+    /// F9Flight part ids each builder part answers to in flight (engines, RCS ports, separators, fairing, payload).
+    var flightIDs: [Int: [String]] = [:]
 
     /// Why a craft can't fly yet (nil = it can).
     static func problem(_ c: Craft) -> String? {
@@ -126,6 +128,21 @@ struct CraftFlightPlan {
         upper.spec.length = max(upperTopRel, payloadBase)
         plan.design = F9Design(booster: booster.spec, upper: upper.spec, fairingPlus: fp, fairingMinus: fm, payload: pay,
                                boosterTop: boosterTop, fairingBaseY: fairingBase, payloadBaseY: payloadBase)
+        // flight ids for action groups: engines in F9Flight order, RCS pods → their 4 ports, separators of the booster
+        for (k, pid) in plan.engineParts.enumerated() {
+            let id: String = k < booster.engineParts.count ? "booster.engine.\(k)" : "upper.engine.\(k - booster.engineParts.count)"
+            plan.flightIDs[pid] = [id]
+        }
+        for (seg, ids) in [("booster", lower), ("upper", upperIDs)] {
+            var pod = 0
+            for id in ids.sorted() where c.part(id)?.kind == .rcs {
+                plan.flightIDs[id] = (0..<4).map { "\(seg).rcs.\(pod * 4 + $0)" }
+                pod += 1
+            }
+        }
+        for id in lower where c.part(id)?.kind.separates == true { plan.flightIDs[id] = ["interstage"] }
+        if let f = fairing { plan.flightIDs[f] = ["fairing"] }
+        for id in payloadIDs where c.part(id)?.kind == .payload { plan.flightIDs[id] = ["payload"] }
         return plan
     }
 

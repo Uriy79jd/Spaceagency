@@ -92,7 +92,35 @@ struct TSRMarker: Equatable, Identifiable {
     var focused: Bool
 }
 
+/// A flight action-group button (builder craft): toggle state or spent one-shot.
+struct FlightActionState: Equatable, Identifiable {
+    var id: Int
+    var name: String
+    var toggle: Bool            // has engines / RCS (shows on / off)
+    var on: Bool
+    var used: Bool              // only one-shots and all of them done (greyed out)
+}
+
+/// One engine dot of the in-flight engine diagram, at the engine's real position on its stage base (−1…1).
+struct EngineDot: Equatable, Identifiable {
+    var id: String              // F9Flight engine id (tap selects it)
+    var stage: Int              // 1 booster, 2 upper
+    var x: Double
+    var y: Double
+    var size: Double            // exit radius / stage radius
+    var state: Int              // 0 off, 1 igniting / shutting down, 2 running, 3 failed, 4 disabled
+    var throttle: Double
+}
+
 struct TSRUIState: Equatable {
+    var actions: [FlightActionState] = []
+    var engineDots: [EngineDot] = []
+    var boosterPropFrac: Double = 1
+    var upperPropFrac: Double = 1
+    var boosterFuel = "Methalox"
+    var upperFuel = "Methalox"
+    var vehicleName = "TSR"
+    var staged = false
     var phase = "READY"
     var clock = "T- 00:00:05"
     var stage = 1
