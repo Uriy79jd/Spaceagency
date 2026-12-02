@@ -149,7 +149,8 @@ extension GameEngine {
         let east: DVec3 = simd_normalize(F9Frames.padVector(lf.east, time: f.time))
         let center: DVec3 = tsrWorld(F9Frames.padPosition(b.comWorld, time: f.time))
         let camDist: Double = simd_length(center - camera.eye)
-        let radius: Double = max(0.62 * b.length, 0.2 * camDist)
+        // sized to frame the craft (Juno), never smaller than ~6 % of the view
+        let radius: Double = max(0.6 * b.length, 0.06 * camDist)
         let hdg: Double = f.manual?.targetHeadingDeg ?? f.noseAngles.headingDeg
         let hr: Double = hdg * Double.pi / 180
         let fwd: DVec3 = north * cos(hr) + east * sin(hr)
@@ -194,32 +195,19 @@ extension GameEngine {
             out.append(Vec4((a - cam).float, w))
             out.append(Vec4((b - cam).float, w))
         }
-        let n = 120
+        let n = 240
         for i in 0..<n {
             let a0: Double = Double(i) * 360 / Double(n), a1: Double = Double(i + 1) * 360 / Double(n)
             seg(GameEngine.pitchRingPoint(rf, a0), GameEngine.pitchRingPoint(rf, a1), 0, 1)
             seg(GameEngine.headingRingPoint(rf, a0), GameEngine.headingRingPoint(rf, a1), 1, 1)
         }
-        // ticks every 10° (30° / horizon / zenith longer), pointing outward
-        for k in 0..<36 {
-            let a: Double = Double(k) * 10
-            let major = k % 3 == 0
-            let len: Double = rf.radius * (major ? 0.07 : 0.035)
-            let ph: DVec3 = GameEngine.headingRingPoint(rf, a)
-            seg(ph, ph + simd_normalize(ph - rf.center) * len, 1, major ? 0.9 : 0.55)
-            let pp: DVec3 = GameEngine.pitchRingPoint(rf, a)
-            seg(pp, pp + simd_normalize(pp - rf.center) * len, 0, major ? 0.9 : 0.55)
-        }
-        // current nose: a short white spoke from the ring centre outward along the nose
+        // Juno look (Ren 13:08): just the two thin rings, no ticks or spokes; the nose / prograde / retrograde and
+        // the target handles are small flat chevrons drawn by the HUD (Theme.SteeringMarker)
         let b = f.controlledBody
         let noseW: DVec3 = simd_normalize(F9Frames.padVector(simd_act(b.orientation, DVec3(0, 1, 0)), time: f.time))
-        seg(rf.center + noseW * (rf.radius * 0.82), rf.center + noseW * (rf.radius * 1.12), 2, 0.8)
-        // prograde / retrograde spokes
         var markers: [RingMarker] = []
         if let pg = f.prograde {
             let d: DVec3 = GameEngine.ringDirection(rf, pg.angles)
-            seg(rf.center + d * (rf.radius * 0.9), rf.center + d * (rf.radius * 1.1), 3, 0.9)
-            seg(rf.center - d * (rf.radius * 0.9), rf.center - d * (rf.radius * 1.1), 4, 0.7)
             if let p = tsrProject(rf.center + d * rf.radius - cam, view: view) { markers.append(marker("pro", p)) }
             if let p = tsrProject(rf.center - d * rf.radius - cam, view: view) { markers.append(marker("retro", p)) }
         }
@@ -229,6 +217,7 @@ extension GameEngine {
         if let p = tsrProject(rf.center + td * rf.radius - cam, view: view) { markers.append(marker("pitch", p)) }
         if let p = tsrProject(rf.center + rf.fwd * rf.radius - cam, view: view) { markers.append(marker("heading", p)) }
         if markers != ui.tsrRingMarkers { ui.tsrRingMarkers = markers }
+        ringCentre = Vec4((rf.center - cam).float, Float(rf.radius))
         return out
     }
 
@@ -238,45 +227,67 @@ extension GameEngine {
 
     // MARK: ring drag
 
-    /// One-finger pan began at `p` (view points): true = it grabbed a ring or a target knob (the pan steers instead
-    /// of orbiting the camera). Knobs win within 30 pt, the ring lines within 22 pt.
+    /// One-finger pan began at `p` (view points): true = it grabbed a ring or a target handle, and the pan owns the
+    /// gesture until lift (no camera orbit). Handles win within 44 pt, the ring lines within 30 pt; anywhere else
+    /// the pan orbits the camera. Nothing moves on touch-down: the drag is relative (see ringPanMoved).
     func ringPanBegan(at p: CGPoint) -> Bool {
-        guard let rf = ringFrame, tsr != nil else { return false }
+        guard let rf = ringFrame, let f = tsr else { return false }
         var best: (SteeringRing, Double)? = nil
         for m in ui.tsrRingMarkers where m.id == "pitch" || m.id == "heading" {
             let d: Double = hypot(m.x - Double(p.x), m.y - Double(p.y))
-            if d < 30 && (best == nil || d < best!.1) { best = (m.id == "pitch" ? .pitch : .heading, d) }
+            if d < 44 && (best == nil || d < best!.1) { best = (m.id == "pitch" ? .pitch : .heading, d) }
         }
+        let dp = nearestOnRing(.pitch, rf, p)
+        let dh = nearestOnRing(.heading, rf, p)
         if best == nil {
-            let dp = nearestOnRing(.pitch, rf, p)
-            let dh = nearestOnRing(.heading, rf, p)
-            if dp.dist < 22 && dp.dist <= dh.dist { best = (.pitch, dp.dist) } else if dh.dist < 22 { best = (.heading, dh.dist) }
+            if dp.dist < 30 && dp.dist <= dh.dist { best = (.pitch, dp.dist) } else if dh.dist < 30 { best = (.heading, dh.dist) }
         }
         guard let pick = best else { return false }
         ringDragging = pick.0
         ringLastDetent = Int.min
+        // grab offset: remember where on the ring the finger is and where the target is; moves add the finger's
+        // travel along the ring to the target (1:1, no jump to the touch point)
+        let cur = f.manual.map { AttitudeAngles(pitchDeg: $0.targetPitchDeg, headingDeg: $0.targetHeadingDeg) } ?? f.noseAngles
+        switch pick.0 {
+        case .heading:
+            ringLastFingerAngle = dh.angle
+            ringDragValue = cur.headingDeg
+        case .pitch:
+            ringLastFingerAngle = dp.angle
+            ringDragValue = cur.pitchDeg               // θ on the pitch ring (from the target heading toward up)
+        }
+        ringLastDetent = Int((ringDragValue / (ringFine ? 1 : 5)).rounded(.down))
         UIFeedback.play(.tap)
-        ringPanMoved(to: p)
         return true
     }
 
     func ringPanMoved(to p: CGPoint) {
         guard let ring = ringDragging, let rf = ringFrame, let f = tsr else { return }
         let hit = nearestOnRing(ring, rf, p)
+        // finger travel along the ring since the last move (unwrapped to ±180°), added to the dragged value
+        var dA: Double = hit.angle - ringLastFingerAngle
+        if dA > 180 { dA -= 360 }
+        if dA < -180 { dA += 360 }
+        ringLastFingerAngle = hit.angle
+        ringDragValue += dA
         let step: Double = ringFine ? 1 : 5
+        // soft detents: within 25 % of a step the value rests on the detent, otherwise it follows the finger exactly
+        let nearest: Double = (ringDragValue / step).rounded() * step
+        let value: Double = abs(ringDragValue - nearest) < 0.25 * step ? nearest : ringDragValue
         var lock: ManualLock = .none
         var target: AttitudeAngles
         var detentValue: Double
         let cur = f.manual.map { AttitudeAngles(pitchDeg: $0.targetPitchDeg, headingDeg: $0.targetHeadingDeg) } ?? f.noseAngles
         switch ring {
         case .heading:
-            var h: Double = (hit.angle / step).rounded() * step
-            if h >= 360 { h -= 360 }
+            var h: Double = value.truncatingRemainder(dividingBy: 360)
+            if h < 0 { h += 360 }
             target = AttitudeAngles(pitchDeg: cur.pitchDeg, headingDeg: h)
             detentValue = h
         case .pitch:
-            var th: Double = (hit.angle / step).rounded() * step
+            var th: Double = value.truncatingRemainder(dividingBy: 360)
             if th > 180 { th -= 360 }
+            if th <= -180 { th += 360 }
             if abs(th) <= 90 {
                 target = AttitudeAngles(pitchDeg: th, headingDeg: rf.targetHeadingDeg)
             } else {
@@ -296,7 +307,9 @@ extension GameEngine {
             let lim: Double = cos(mag * Double.pi / 180)
             if c >= lim { target = pg.angles; lock = .prograde } else if -c >= lim { target = F9Flight.retrograde(pg.angles); lock = .retrograde }
         }
-        let detent = Int((detentValue * 10).rounded())
+        // a tick each time the value crosses a detent (5° / 1° fine), the snap sound when it locks on
+        let detent = Int((ringDragValue / step).rounded(.down))
+        _ = detentValue
         if lock != .none {
             if ringLastLock != lock { UIFeedback.play(.snap) }
         } else if detent != ringLastDetent && ringLastDetent != Int.min {

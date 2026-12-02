@@ -59,10 +59,11 @@ struct PlumeUniforms {
 };
 
 // Manual-flight steering rings (SteeringRings.metal). Mirrors RingUniforms in Renderer/ShaderTypes.swift
-// (6 × float4 = 96 B, same order). Colours = Engine/StyleTokens.swift ringColors.
+// (7 × float4 = 112 B, same order). Colours = Engine/StyleTokens.swift ringColors.
 struct RingUniforms {
-    float4 colors[5];        // rgb per colour index: 0 pitch (blue), 1 heading (orange), 2 nose, 3 prograde, 4 retrograde
-    float4 params;           // x line width (fraction of the screen height), y HDR brightness, zw unused
+    float4 colors[5];        // rgb per colour index: 0 pitch (cyan), 1 heading (orange), 2 nose, 3 prograde, 4 retrograde
+    float4 params;           // x line width (fraction of the screen height), y brightness, z opacity, w glow
+    float4 centre;           // xyz ring centre (camera-relative), w radius: the half behind the craft fades
 };
 
 // Reentry plasma sheath + ionised wake around one vehicle body (Plasma.metal). Mirrors PlasmaUniforms in

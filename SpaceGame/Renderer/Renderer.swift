@@ -325,7 +325,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             let c = d.colorAttachments[0]!
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
+            // premultiplied alpha: thin translucent lines (Juno), not additive glow
+            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
             c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
         }
         ringPipelines[samples] = p
@@ -1028,6 +1029,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     enc.setCullMode(.none)
                     enc.setVertexBuffer(rb, offset: 0, index: 0)
                     enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                    ringUniforms.centre = fs.ringCentre
                     enc.setVertexBytes(&ringUniforms, length: MemoryLayout<RingUniforms>.stride, index: 2)
                     enc.setFragmentBytes(&ringUniforms, length: MemoryLayout<RingUniforms>.stride, index: 2)
                     enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: n / 2)
