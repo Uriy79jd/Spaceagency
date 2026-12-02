@@ -30,11 +30,26 @@ struct CraftFlightPlan {
         if st.stages.count > 2 { return "Three or more stages can't fly yet: use one decoupler" }
         for s in st.stages where s.engines.isEmpty { return "Stage \(s.index + 1) has no engine" }
         for s in st.stages where s.propellant < 1 { return "Stage \(s.index + 1) has no propellant tank" }
-        if st.liftoffTWR < 1.05 { return String(format: "Liftoff thrust/weight %.2f: needs more than 1.05", st.liftoffTWR) }
         for s in st.stages {
             for id in s.parts where c.mismatch(stageOf: id) { return "Stage \(s.index + 1): engines and tanks burn different propellants" }
         }
         return nil
+    }
+
+    /// Pre-launch check (LAUNCH in the builder): total Δv against the ~9.4 km/s a 275 km orbit costs with gravity
+    /// and drag losses (scaled with the target altitude), and the liftoff thrust / weight.
+    struct Preflight: Equatable {
+        var deltaV: Double
+        var needed: Double
+        var twr: Double
+        var shortfall: Double { max(needed - deltaV, 0) }
+        var tooHeavy: Bool { twr < 1.1 }
+        var ok: Bool { shortfall <= 0 && !tooHeavy }
+    }
+    static func preflight(_ c: Craft, targetKm: Double = 275) -> Preflight {
+        let st = c.stats()
+        let needed: Double = 9_400 + (targetKm - 275) * 0.9
+        return Preflight(deltaV: st.totalDeltaV, needed: needed, twr: st.liftoffTWR)
     }
 
     static func make(_ c: Craft) -> CraftFlightPlan? {

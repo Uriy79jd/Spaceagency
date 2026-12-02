@@ -1,90 +1,245 @@
 import SwiftUI
 
-// Title screen shown on a fresh launch (Ren 2026-11-22 03:04): BUILDER opens the hangar, LAUNCH opens the world at a
-// launch site. Sites and vehicles are data, so a site / vehicle picker only needs more entries in these lists: with a
-// single choice LAUNCH goes straight in, with several it shows the picker step below.
+// Title flow (Ren 2026-12-02): WELCOME (in space: the game's real Earth from ~12,000 km with the stars, slow drift,
+// ambient music) → PLAY → choice BUILDER / LAUNCH (+ Settings) → launch picker (site + vehicle). Smooth springy
+// transitions. Everything sits inside the safe area; looks come from Theme.swift.
 
 struct MainMenuView: View {
     @ObservedObject var ui: GameUIModel
     let engine: GameEngine
-    @State private var picking = false
+    @Environment(\.uiScale) private var s
     @State private var site: LaunchSite = LaunchSite.all[0]
-    @State private var vehicle: VehicleChoice = VehicleChoice.all[0]
+    @State private var vehicleID: String = VehicleChoice.tsr.id
+    @State private var floatUp = false
 
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [Color.black.opacity(0.35), Color.black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
-            VStack(spacing: 18) {
-                Spacer()
-                VStack(spacing: 4) {
-                    Text("SPACE AGENCY").font(.system(size: 30, weight: .heavy)).tracking(6).foregroundColor(.white)
-                    Text("Build it. Light it. Fly it.").font(.system(size: 11, weight: .medium)).tracking(1.2)
-                        .foregroundColor(.white.opacity(0.6))
+        GeometryReader { geo in
+            ZStack {
+                // readability: a soft dark wash on the menu side only, the Earth stays clear
+                LinearGradient(colors: [Color.black.opacity(0.55), Color.black.opacity(0.0)], startPoint: .leading, endPoint: .trailing)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                Group {
+                    switch ui.menuStage ?? "welcome" {
+                    case "choice": choice
+                    case "launch": launchPicker
+                    case "settings": SettingsView(ui: ui, engine: engine, size: geo.size)
+                    default: welcome
+                    }
                 }
-                if picking {
-                    picker
-                } else {
-                    HStack(spacing: 14) {
-                        menuButton("BUILDER", "Hangar · build and test vehicles") { engine.openBuilder() }
-                        menuButton("LAUNCH", "Go to the pad", filled: true) {
-                            if LaunchSite.all.count > 1 || VehicleChoice.all.count > 1 { picking = true }
-                            else { engine.openLaunch(site: site, vehicle: vehicle) }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .padding(.leading, 8 * s)
+                .transition(.asymmetric(insertion: .move(edge: .leading).combined(with: .opacity), removal: .opacity))
+                .id(ui.menuStage ?? "welcome")
+            }
+            .animation(Theme.spring, value: ui.menuStage)
+        }
+    }
+
+    private func go(_ stage: String) {
+        withAnimation(Theme.spring) { ui.menuStage = stage }
+    }
+
+    // MARK: welcome
+
+    private var title: some View {
+        VStack(alignment: .leading, spacing: 2 * s) {
+            Text("WELCOME TO").font(Theme.label(11 * s)).tracking(3).foregroundColor(.white.opacity(0.75))
+            Text("SPACE AGENCY").font(Theme.display(34 * s)).tracking(2).foregroundColor(.white)
+                .shadow(color: Theme.accentBright.opacity(0.6), radius: 12)
+                .lineLimit(1).minimumScaleFactor(0.6)
+            Text("Build it. Light it. Fly it.").font(Theme.body(11 * s)).foregroundColor(.white.opacity(0.7))
+        }
+        .offset(y: floatUp ? -3 : 3)
+        .onAppear { withAnimation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true)) { floatUp = true } }
+    }
+
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 18 * s) {
+            Spacer(minLength: 0)
+            title
+            HStack(spacing: 10 * s) {
+                GlowButton(title: "PLAY", symbol: "play.fill", height: 50) { go("choice") }
+                IconButton(symbol: "gearshape.fill") { go("settings") }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    // MARK: choice
+
+    private var choice: some View {
+        VStack(alignment: .leading, spacing: 14 * s) {
+            Spacer(minLength: 0)
+            title
+            HStack(spacing: 12 * s) {
+                bigChoice("BUILDER", "Mega Bay · build your rocket", kind: .tank) { engine.openBuilder() }
+                bigChoice("LAUNCH", "Go to the pad", kind: .engine, primary: true) { go("launch") }
+            }
+            HStack(spacing: 8 * s) {
+                IconButton(symbol: "chevron.left", label: "Back") { go("welcome") }
+                IconButton(symbol: "gearshape.fill", label: "Settings") { go("settings") }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func bigChoice(_ title: String, _ sub: String, kind: CraftPartKind, primary: Bool = false, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.tap()
+            action()
+        } label: {
+            VStack(spacing: 4 * s) {
+                PartGlyph(kind: kind).frame(width: 40 * s, height: 40 * s)
+                Text(title).font(Theme.display(15 * s)).foregroundColor(primary ? .white : Theme.ink)
+                Text(sub).font(Theme.body(8.5 * s)).foregroundColor(primary ? .white.opacity(0.85) : Theme.inkSoft).lineLimit(1)
+            }
+            .frame(width: 150 * s, height: 110 * s)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.cardRadius * s, style: .continuous)
+                    .fill(primary ? AnyShapeStyle(Theme.primaryGradient) : AnyShapeStyle(Theme.card))
+                    .shadow(color: primary ? Theme.accentBright.opacity(0.6) : Theme.shadow, radius: 10 * s, x: 0, y: 3 * s)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(BouncyStyle())
+    }
+
+    // MARK: launch picker
+
+    private var launchPicker: some View {
+        let vehicles = VehicleChoice.available(craft: engine.builder.craft)
+        let chosen = vehicles.first { $0.id == vehicleID } ?? VehicleChoice.tsr
+        let flyable = chosen.siteIDs.contains(site.id)
+        return VStack(alignment: .leading, spacing: 8 * s) {
+            Spacer(minLength: 0)
+            Card(padding: 10) {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 6 * s) {
+                        Text("LAUNCH SITE").font(Theme.label(8 * s)).foregroundColor(Theme.inkSoft)
+                        ForEach(LaunchSite.all) { st in
+                            row(st.name, st.detail, selected: st == site) { site = st }
+                        }
+                        Text("VEHICLE").font(Theme.label(8 * s)).foregroundColor(Theme.inkSoft)
+                        ForEach(vehicles) { v in
+                            row(v.name, v.detail, selected: v.id == vehicleID, enabled: v.siteIDs.contains(site.id)) { vehicleID = v.id }
                         }
                     }
                 }
-                Spacer()
+                .frame(width: 290 * s)
+                .frame(maxHeight: 210 * s)
             }
-            .padding(24)
+            HStack(spacing: 8 * s) {
+                IconButton(symbol: "chevron.left", label: "Back") { go("choice") }
+                GlowButton(title: "GO", symbol: "flame.fill", enabled: flyable) { engine.openLaunch(site: site, vehicle: chosen) }
+            }
+            Spacer(minLength: 0)
         }
     }
 
-    private func menuButton(_ title: String, _ sub: String, filled: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 3) {
-                Text(title).font(.system(size: 15, weight: .bold)).tracking(2.5)
-                Text(sub).font(.system(size: 8.5, weight: .medium)).opacity(0.7)
-            }
-            .foregroundColor(filled ? .black : .white)
-            .frame(width: 200, height: 64)
-            .background(RoundedRectangle(cornerRadius: 14).fill(filled ? Color.white : Color.white.opacity(0.14)))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.35), lineWidth: filled ? 0 : 1))
-            .contentShape(Rectangle())
-        }
-    }
-
-    /// Site + vehicle step (only shown once there is more than one of either).
-    private var picker: some View {
-        VStack(spacing: 10) {
-            Text("LAUNCH SITE").font(.system(size: 9, weight: .bold)).tracking(1.5).foregroundColor(.white.opacity(0.6))
-            ForEach(LaunchSite.all) { s in
-                choiceRow(s.name, s.detail, selected: s == site) { site = s }
-            }
-            Text("VEHICLE").font(.system(size: 9, weight: .bold)).tracking(1.5).foregroundColor(.white.opacity(0.6))
-            ForEach(VehicleChoice.all.filter { $0.siteIDs.contains(site.id) }) { v in
-                choiceRow(v.name, v.detail, selected: v == vehicle) { vehicle = v }
-            }
-            HStack(spacing: 12) {
-                menuButton("BACK", "Main menu") { picking = false }
-                menuButton("GO", site.name, filled: true) { engine.openLaunch(site: site, vehicle: vehicle) }
-            }
-        }
-    }
-
-    private func choiceRow(_ title: String, _ sub: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 11, weight: .semibold))
-                    Text(sub).font(.system(size: 8.5)).opacity(0.65)
+    private func row(_ title: String, _ sub: String, selected: Bool, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.tap()
+            action()
+        } label: {
+            HStack(spacing: 6 * s) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(Theme.title(10.5 * s)).foregroundColor(Theme.ink).lineLimit(1)
+                    Text(sub).font(Theme.body(8 * s)).foregroundColor(enabled ? Theme.inkSoft : Theme.warn).lineLimit(2)
                 }
-                Spacer()
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                Spacer(minLength: 4)
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle").font(.system(size: 14 * s))
+                    .foregroundColor(selected ? Theme.accent : Theme.inkSoft)
             }
-            .foregroundColor(.white)
-            .padding(.horizontal, 12).frame(width: 300, height: 44)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(selected ? 0.2 : 0.08)))
+            .padding(.horizontal, 8 * s).frame(minHeight: Theme.minTap)
+            .background(RoundedRectangle(cornerRadius: 10 * s).fill(selected ? Theme.accent.opacity(0.12) : Color.clear))
             .contentShape(Rectangle())
+        }
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.6)
+    }
+}
+
+/// Settings (from the welcome / choice screens and the in-game menu): graphics tier, fps cap, music / SFX volume,
+/// haptics, UI size, units, camera sensitivity, FPS counter, reset moved panels. Saved in UserDefaults, applied live.
+struct SettingsView: View {
+    @ObservedObject var ui: GameUIModel
+    let engine: GameEngine
+    let size: CGSize
+    @Environment(\.uiScale) private var s
+    @AppStorage(GameSettings.Key.quality) private var quality = "auto"
+    @AppStorage(GameSettings.Key.fpsCap) private var fpsCap = 60
+    @AppStorage(GameSettings.Key.music) private var music = 0.6
+    @AppStorage(GameSettings.Key.sfx) private var sfx = 1.0
+    @AppStorage(GameSettings.Key.haptics) private var haptics = true
+    @AppStorage(GameSettings.Key.uiScale) private var uiScaleName = "medium"
+    @AppStorage(GameSettings.Key.units) private var units = "metric"
+    @AppStorage(GameSettings.Key.cameraSensitivity) private var camSens = 1.0
+    @AppStorage(GameSettings.Key.showFPS) private var showFPS = false
+    @AppStorage("soundEnabled") private var soundEnabled = true
+
+    private let qualities = ["auto", "low", "mid", "high"]
+    private let scales = ["small", "medium", "large"]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6 * s) {
+            Card(padding: 10) {
+                VStack(alignment: .leading, spacing: 6 * s) {
+                    HStack {
+                        Text("SETTINGS").font(Theme.display(14 * s)).foregroundColor(Theme.ink)
+                        Spacer()
+                        Button {
+                            Haptics.tap()
+                            withAnimation(Theme.spring) { ui.menuStage = "choice" }
+                        } label: {
+                            Image(systemName: "xmark").font(.system(size: 12 * s, weight: .bold)).foregroundColor(Theme.inkSoft)
+                                .frame(width: 40, height: 40).contentShape(Rectangle())
+                        }
+                    }
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 9 * s) {
+                            section("Graphics quality")
+                            SegmentedPills(options: ["Auto", "Low", "Mid", "High"], selected: qualities.firstIndex(of: quality) ?? 0) { quality = qualities[$0] }
+                            section("Frame rate cap")
+                            SegmentedPills(options: ["30 fps", "60 fps"], selected: fpsCap == 30 ? 0 : 1) { fpsCap = $0 == 0 ? 30 : 60 }
+                            section("Sound")
+                            Toggle(isOn: $soundEnabled) { Text("Sound on").font(Theme.label(10 * s)).foregroundColor(Theme.ink) }
+                                .tint(Theme.accent)
+                            slider("Music", $music) { engine.audio.setMusicVolume($0) }
+                            slider("Effects", $sfx) { engine.audio.setSFXVolume($0) }
+                            section("Controls")
+                            Toggle(isOn: $haptics) { Text("Haptics").font(Theme.label(10 * s)).foregroundColor(Theme.ink) }.tint(Theme.accent)
+                            slider("Camera sensitivity", $camSens, range: 0.4...2.5) { _ in }
+                            section("Interface")
+                            SegmentedPills(options: ["Small", "Medium", "Large"], selected: scales.firstIndex(of: uiScaleName) ?? 1) { uiScaleName = scales[$0] }
+                            SegmentedPills(options: ["Metric", "Imperial"], selected: units == "imperial" ? 1 : 0) { units = $0 == 1 ? "imperial" : "metric" }
+                            Toggle(isOn: $showFPS) { Text("Show FPS counter").font(Theme.label(10 * s)).foregroundColor(Theme.ink) }.tint(Theme.accent)
+                            SoftButton(title: "Reset moved panels", symbol: "rectangle.3.group") { GameSettings.resetPanels() }
+                        }
+                        .padding(.bottom, 6)
+                    }
+                }
+                .frame(width: min(300 * s, size.width - 32))
+                .frame(maxHeight: size.height - 24)
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .center)
+        .onChange(of: soundEnabled) { _, on in engine.audio.setEnabled(on) }
+    }
+
+    private func section(_ t: String) -> some View {
+        Text(t.uppercased()).font(Theme.label(8 * s)).foregroundColor(Theme.inkSoft)
+    }
+
+    private func slider(_ title: String, _ v: Binding<Double>, range: ClosedRange<Double> = 0...1, apply: @escaping (Double) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(title).font(Theme.label(10 * s)).foregroundColor(Theme.ink)
+                Spacer()
+                Text(range.upperBound > 1 ? String(format: "%.1f×", v.wrappedValue) : String(format: "%.0f%%", v.wrappedValue * 100))
+                    .font(Theme.number(9.5 * s)).monospacedDigit().foregroundColor(Theme.accent)
+            }
+            Slider(value: Binding(get: { v.wrappedValue }, set: { v.wrappedValue = $0; apply($0) }), in: range).tint(Theme.accent)
         }
     }
 }

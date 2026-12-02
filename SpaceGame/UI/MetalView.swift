@@ -8,6 +8,7 @@ final class GameMTKView: MTKView, UIGestureRecognizerDelegate {
     private var lastPan = CGPoint.zero
     private var lastOrbit = CGPoint.zero
     private var lastPinch: CGFloat = 1
+    private var movingPart = false          // BUILDER: this one-finger pan grabbed a part (moves it instead of orbiting)
 
     private var observers: [NSObjectProtocol] = []
 
@@ -51,10 +52,32 @@ final class GameMTKView: MTKView, UIGestureRecognizerDelegate {
     }
 
     @objc private func onOrbit(_ g: UIPanGestureRecognizer) {
-        engine?.noteInteraction()
+        guard let engine = engine else { return }
+        engine.noteInteraction()
         let t = g.translation(in: self)
-        if g.state == .began { lastOrbit = .zero }
-        engine?.camera.orbit(dx: Double(t.x - lastOrbit.x), dy: Double(t.y - lastOrbit.y))
+        let loc = g.location(in: self)
+        if g.state == .began {
+            lastOrbit = .zero
+            movingPart = false
+            if engine.builderMode {
+                // where the finger first touched (the pan begins after a little slop)
+                let start = CGPoint(x: loc.x - t.x, y: loc.y - t.y)
+                movingPart = engine.builderPanBegan(at: start)
+            }
+        }
+        if movingPart {
+            let overTray = engine.builderTrayFrame.contains(loc)
+            switch g.state {
+            case .ended, .cancelled, .failed:
+                engine.builderPanEnded(overTray: overTray)
+                movingPart = false
+            default:
+                engine.builderPanMoved(to: loc, overTray: overTray)
+            }
+            return
+        }
+        let k: Double = GameSettings.cameraSensitivity
+        engine.camera.orbit(dx: Double(t.x - lastOrbit.x) * k, dy: Double(t.y - lastOrbit.y) * k)
         lastOrbit = t
     }
 
@@ -62,7 +85,8 @@ final class GameMTKView: MTKView, UIGestureRecognizerDelegate {
         engine?.noteInteraction()
         let t = g.translation(in: self)
         if g.state == .began { lastPan = .zero }
-        engine?.camera.pan(dx: Double(t.x - lastPan.x), dy: Double(t.y - lastPan.y), viewHeight: Double(bounds.height))
+        let k: Double = GameSettings.cameraSensitivity
+        engine?.camera.pan(dx: Double(t.x - lastPan.x) * k, dy: Double(t.y - lastPan.y) * k, viewHeight: Double(bounds.height))
         lastPan = t
     }
 
@@ -80,6 +104,7 @@ final class GameMTKView: MTKView, UIGestureRecognizerDelegate {
 
     @objc private func onTap(_ g: UITapGestureRecognizer) {
         engine?.noteInteraction()
+        Haptics.tap()
         engine?.tap(at: g.location(in: self))
     }
 }

@@ -14,68 +14,100 @@ struct ContentView: View {
     let controller: GameController
     @ObservedObject var ui: GameUIModel
     @AppStorage("soundEnabled") private var soundEnabled = true
+    @AppStorage(GameSettings.Key.showFPS) private var showFPS = false
 
     var body: some View {
-        // Every overlay layer fills the screen and pins its content with an alignment, so a panel changing
-        // size (engine selected, telemetry open) can never grow the ZStack and push the other layers around.
+        // Full-screen layers (same coordinates as the Metal view): the 3-D view, the tap-a-part bubble / map markers in
+        // flight, the resize handles in the builder. Everything else is laid out INSIDE the safe area (Dynamic Island
+        // side, home indicator), scaled to the screen (Theme.scale) and to the Settings UI size.
         ZStack {
             MetalView(engine: controller.engine)
                 .ignoresSafeArea()
 
-            if !ui.uiHidden && ui.site == "tsr" {
-                // same coordinate space as the Metal view (full screen), so the bubble sits on the projected part
+            if ui.menuStage == nil && !ui.uiHidden && ui.site == "tsr" {
                 TSRMapOverlay(ui: ui, engine: controller.engine)
                     .ignoresSafeArea()
                 TSRPartBubble(ui: ui, engine: controller.engine)
                     .ignoresSafeArea()
             }
-
-            if !ui.uiHidden && ui.site == "tsr" {
-                TSRHUD(ui: ui)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            if ui.menuStage == nil && ui.site == "builder" {
+                BuilderHandlesLayer(ui: ui, engine: controller.engine)
                     .ignoresSafeArea()
-            } else if !ui.uiHidden {
+            }
+            if ui.menuStage == nil && !ui.uiHidden && ui.site != "tsr" && ui.site != "builder" {
                 WebcastHUD(ui: ui)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .ignoresSafeArea()
             }
 
             GeometryReader { geo in
-            ZStack {
-                topBar
-                    .padding(.horizontal, 14)
-                    .padding(.top, 6)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                let sc = Theme.scale(for: geo.size)
+                ZStack {
+                    if ui.menuStage != nil {
+                        MainMenuView(ui: ui, engine: controller.engine)
+                            .transition(.opacity)
+                    } else if ui.site == "builder" {
+                        BuilderUI(ui: ui, engine: controller.engine, size: geo.size)
+                            .transition(.opacity)
+                    } else if ui.site == "tsr" {
+                        FlightHUD(ui: ui, engine: controller.engine, size: geo.size)
+                            .transition(.opacity)
+                    } else {
+                        legacyStandUI(geo)
+                    }
+                    if showFPS {
+                        Text(String(format: "%3.0f FPS · %4.1f MS · %@ · %@", ui.fps, ui.gpuMs, ui.qualityName.uppercased(), ui.thermalName))
+                            .font(.system(size: 8, weight: .medium)).monospacedDigit().foregroundColor(.white.opacity(0.7))
+                            .shadow(color: .black, radius: 1)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .environment(\.uiScale, sc)
+                .animation(Theme.spring, value: ui.menuStage)
+                .animation(Theme.spring, value: ui.site)
+            }
+        }
+        .onChange(of: ui.altitudeSlider) { _, _ in controller.engine.applyAltitude() }
+        .onChange(of: soundEnabled) { _, on in controller.engine.audio.setEnabled(on) }
+        .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
+        .preferredColorScheme(.dark)
+    }
 
-                if !ui.uiHidden {
-                if ui.showHint && !ui.enginePlaced && ui.site != "tsr" {
+    /// Test stand / TV-1 pad / hangar: the existing panels, now inside the safe area with the game top bar.
+    @ViewBuilder private func legacyStandUI(_ geo: GeometryProxy) -> some View {
+        ZStack {
+            topBar
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+            if !ui.uiHidden {
+                if ui.showHint && !ui.enginePlaced {
                     Text("Drag the Raptor 3 from the tray onto the test stand")
                         .font(.system(size: 10, weight: .medium)).foregroundColor(.white)
                         .padding(.horizontal, 10).padding(.vertical, 6)
                         .background(Capsule().fill(Color.black.opacity(0.5)))
-                        .padding(.top, 44)
+                        .padding(.top, 52)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .allowsHitTesting(false)
                 }
 
-                // right side: parts tray or engine panel, fixed width, height capped above the HUD strip
-                rightPanel
-                    .frame(width: UIMetrics.panelWidth, alignment: .topTrailing)
-                    .frame(maxHeight: max(geo.size.height - 42 - 84, 120), alignment: .top)
-                    .padding(.top, 42)
-                    .padding(.trailing, 10)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                // right side: parts tray or engine panel, movable, height capped above the HUD strip
+                DraggablePanel(id: "stand.right", alignment: .topTrailing, bounds: CGSize(width: geo.size.width, height: max(geo.size.height - 60, 120))) {
+                    rightPanel
+                        .frame(width: UIMetrics.panelWidth, alignment: .topTrailing)
+                        .frame(maxHeight: max(geo.size.height - 52 - 84, 120), alignment: .top)
+                }
+                .padding(.top, 50)
 
-                // camera selection (MAIN / vehicle-mounted cameras)
                 CameraBar(ui: ui)
-                    .padding(.top, 40)
+                    .padding(.top, 50)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                 // left side: altitude slider + gimbal joystick (stand) / TV-1 telemetry + manual stick (pad)
                 HStack(alignment: .bottom, spacing: 10) {
-                    if ui.site == "tsr" {
-                        TSRLeftPanel(ui: ui)
-                    } else if ui.site == "pad" {
+                    if ui.site == "pad" {
                         TV1LeftPanel(ui: ui)
                         if !ui.tv1Autopilot {
                             GimbalJoystick { v in controller.engine.joystick = v }
@@ -88,25 +120,10 @@ struct ContentView: View {
                         }
                     }
                 }
-                .padding(.bottom, 84)
-                .padding(.leading, 14)
+                .padding(.bottom, 70)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                }
-            }
-            .frame(width: geo.size.width, height: geo.size.height)
             }
         }
-        .overlay {
-            if ui.showMainMenu {
-                MainMenuView(ui: ui, engine: controller.engine)
-                    .transition(.opacity)
-            }
-        }
-        .onChange(of: ui.altitudeSlider) { _, _ in controller.engine.applyAltitude() }
-        .onChange(of: soundEnabled) { _, on in controller.engine.audio.setEnabled(on) }
-        .statusBarHidden(true)
-        .persistentSystemOverlays(.hidden)
-        .preferredColorScheme(.dark)
     }
 
     @ViewBuilder private var rightPanel: some View {
@@ -124,6 +141,7 @@ struct ContentView: View {
     private var siteLabel: String {
         switch ui.site {
         case "tsr": return "Texas site · TSR launch pad"
+        case "builder": return "McGregor · Mega Bay"
         case "pad": return "McGregor · TV-1 launch pad"
         default: return ui.outdoor ? "McGregor · Vertical test stand" : "Hangar · Test stand A"
         }
@@ -134,69 +152,26 @@ struct ContentView: View {
         case "stand": return "TV-1 PAD"
         case "pad": return "TSR PAD"
         case "tsr": return "HANGAR"
+        case "builder": return "STAND"
         default: return "TEST STAND"
         }
     }
 
     private var topBar: some View {
-        HStack(alignment: .center, spacing: 6) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text("SPACE AGENCY").font(.system(size: 10, weight: .semibold)).tracking(1.6).foregroundColor(.white)
-                TinyLabel(text: siteLabel)
-            }
-            .fixedSize()
-            Spacer(minLength: 8)
-            Button {
-                withAnimation(.easeInOut(duration: 0.15)) { ui.uiHidden.toggle() }
-            } label: {
-                Text(ui.uiHidden ? "SHOW UI" : "HIDE UI")
-                    .font(.system(size: 8.5, weight: .semibold)).tracking(0.8).foregroundColor(.white)
-                    .padding(.horizontal, 8).frame(height: 26)
-                    .background(Capsule().fill(Color.black.opacity(0.45)))
-                    .frame(minWidth: 36, minHeight: 36)
-                    .contentShape(Rectangle())
-            }
-            if !ui.uiHidden {
-            Button {
-                controller.engine.showMenu()
-            } label: {
-                Text("MENU")
-                    .font(.system(size: 8.5, weight: .semibold)).tracking(0.8).foregroundColor(.white)
-                    .padding(.horizontal, 8).frame(height: 26)
-                    .background(Capsule().fill(Color.black.opacity(0.45)))
-                    .frame(minWidth: 36, minHeight: 36)
-                    .contentShape(Rectangle())
-            }
-            Button {
+        HStack(spacing: 4) {
+            IconButton(symbol: "line.3.horizontal", label: "Menu", enabled: !(ui.running || ui.starting)) { controller.engine.showMenu() }
+            IconButton(symbol: "arrow.triangle.swap", label: nextSiteName, enabled: !(ui.running || ui.starting)) {
                 // the engine owns the site (and persists it); the UI only asks for the next one
                 controller.engine.cycleSite()
-            } label: {
-                Text(nextSiteName)
-                    .font(.system(size: 8.5, weight: .semibold)).tracking(0.8).foregroundColor(.white)
-                    .padding(.horizontal, 8).frame(height: 26)
-                    .background(Capsule().fill(Color.black.opacity(0.45)))
-                    .frame(minWidth: 36, minHeight: 36)
-                    .contentShape(Rectangle())
             }
-            .disabled(ui.running || ui.starting)
-            .opacity(ui.running || ui.starting ? 0.4 : 1)
+            IconButton(symbol: ui.uiHidden ? "eye" : "eye.slash", label: ui.uiHidden ? "Show UI" : "Hide UI") { ui.uiHidden.toggle() }
+            IconButton(symbol: soundEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill", label: "Sound") { soundEnabled.toggle() }
+            Spacer(minLength: 4)
+            VStack(alignment: .trailing, spacing: 0) {
+                Text("SPACE AGENCY").font(Theme.title(11)).foregroundColor(.white)
+                Text(siteLabel).font(Theme.body(8)).foregroundColor(.white.opacity(0.75))
             }
-            Text(String(format: "%3.0f FPS · %4.1f MS · %@ · %@", ui.fps, ui.gpuMs, ui.qualityName.uppercased(), ui.thermalName))
-                .font(.system(size: 7.5, weight: .medium)).monospacedDigit().foregroundColor(.white.opacity(0.5))
-                .lineLimit(1)
-                .frame(width: 150, alignment: .trailing)
-            if !ui.uiHidden {
-            Button {
-                soundEnabled.toggle()
-            } label: {
-                Image(systemName: soundEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
-                    .font(.system(size: 10)).foregroundColor(.white)
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill(Color.black.opacity(0.45)))
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
-            }
-            }
+            .shadow(color: .black.opacity(0.7), radius: 2)
         }
     }
 }

@@ -146,6 +146,8 @@ final class GameEngine {
     var builderFocusGoal: DVec3? = nil
     var lastAttachSeen = 0
     var handleStart: (Double, Double) = (0, 0)
+    /// Part tray frame (view points, set by the builder UI): dropping a dragged part on it deletes the part.
+    var builderTrayFrame: CGRect = .zero
     private var camAnimDt: Double = 1.0 / 60.0
     let tsrModel = F9Mesh.build(TSRRender.config)
     var mountPoint: DVec3 { DVec3(0, Double(outdoor ? TestSiteMesh.mountHeight : HangarMesh.mountHeight), 0) }

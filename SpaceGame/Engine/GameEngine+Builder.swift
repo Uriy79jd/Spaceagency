@@ -191,3 +191,11 @@ extension GameEngine {
 extension Builder {
     func updateDragOverTray(_ over: Bool) { setOverTray(over) }
 }
+
+extension GameEngine {
+    /// UI edits on the builder: run, then publish the new state.
+    func builderEdit(_ f: (Builder) -> Void) {
+        f(builder)
+        pushBuilderUI(force: true)
+    }
+}

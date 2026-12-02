@@ -66,6 +66,7 @@ struct BuilderUIState: Equatable {
     var selectedActionable = false
     var toast: String? = nil
     var attachCount = 0               // bumps on every attach (haptic + click in the UI)
+    var preflight: CraftFlightPlan.Preflight? = nil
 }
 
 struct BuilderActionRow: Equatable, Identifiable {
@@ -807,6 +808,7 @@ final class Builder {
         u.toast = toast
         u.attachCount = attachCount
         u.launchProblem = CraftFlightPlan.problem(craft)
+        u.preflight = CraftFlightPlan.preflight(craft)
         for st in stats.stages {
             let eName: String = st.engines.first.flatMap { craft.part($0)?.engine?.name } ?? "—"
             u.stages.append(BuilderStageRow(id: st.index, engines: st.engines.count, engineName: eName,
@@ -841,4 +843,8 @@ final class Builder {
         }
         return u
     }
+}
+
+extension Builder {
+    var preflight: CraftFlightPlan.Preflight { CraftFlightPlan.preflight(craft) }
 }
