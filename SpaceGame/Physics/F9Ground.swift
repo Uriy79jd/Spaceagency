@@ -54,7 +54,7 @@ enum F9Ground {
 
     /// Hull radius of a segment (m).
     static func radius(_ s: F9Segment) -> Double {
-        s.spec.name == "payload" ? F9Assembly.bananaLength * 0.1 : F9Assembly.radius
+        s.spec.name == "payload" && s.spec.radius < 0.05 ? F9Assembly.bananaLength * 0.1 : s.spec.radius
     }
 
     /// Contact points of a segment in the BODY frame: a ring of 4 at the base and at the top of its hull cylinder

@@ -226,9 +226,9 @@ final class F9Segment {
     func items() -> [(Double, DVec3, DVec3)] {
         var out: [(Double, DVec3, DVec3)] = [(spec.mass, toBody(spec.com), spec.inertia)]
         if let tl = spec.lox, let tc = spec.ch4 {
-            let rl = F9Assembly.liquidRadius
-            let area = Double.pi * rl * rl
             for (mass, t) in [(lox, tl), (ch4, tc)] where mass > 1 {
+                let rl: Double = t.radius
+                let area: Double = Double.pi * rl * rl
                 let h = mass / t.density / area
                 let ii = DVec3(mass * (rl * rl / 4 + h * h / 12), mass * rl * rl / 2, mass * (rl * rl / 4 + h * h / 12))
                 out.append((mass, toBody(DVec3(0, t.baseY + h / 2, 0)), ii))
@@ -417,11 +417,17 @@ final class F9Flight {
     static let dt = 0.02
 
     // configuration
-    let boosterSpec = F9Assembly.booster()
-    let upperSpec = F9Assembly.upper()
-    let fairingPlusSpec = F9Assembly.fairingHalf(side: 1)
-    let fairingMinusSpec = F9Assembly.fairingHalf(side: -1)
-    let payloadSpec = F9Assembly.payload()
+    let boosterSpec: F9Assembly.SegmentSpec
+    let upperSpec: F9Assembly.SegmentSpec
+    let fairingPlusSpec: F9Assembly.SegmentSpec
+    let fairingMinusSpec: F9Assembly.SegmentSpec
+    let payloadSpec: F9Assembly.SegmentSpec
+    /// Stack geometry (segment frames): booster top (= upper base), fairing base and payload base above the upper base.
+    let boosterTop: Double
+    let fairingBaseY: Double
+    let payloadBaseY: Double
+    /// Hull radius of the stack (aero reference area, fairing hinge).
+    var stackRadius: Double { boosterSpec.radius }
 
     // state
     private(set) var time: Double = 0
@@ -504,17 +510,26 @@ final class F9Flight {
     }
     private var peg = PEG()
 
-    init() {
+    /// The TSR (default) or a builder craft mapped onto the same two-stage + fairing + payload layout (CraftFlight).
+    init(design: F9Design = F9Design.tsr()) {
+        boosterSpec = design.booster
+        upperSpec = design.upper
+        fairingPlusSpec = design.fairingPlus
+        fairingMinusSpec = design.fairingMinus
+        payloadSpec = design.payload
+        boosterTop = design.boosterTop
+        fairingBaseY = design.fairingBaseY
+        payloadBaseY = design.payloadBaseY
         segB = F9Segment(boosterSpec, offset: .zero)
-        segU = F9Segment(upperSpec, offset: DVec3(0, F9Assembly.boosterTop, 0))
-        segFp = F9Segment(fairingPlusSpec, offset: DVec3(0, F9Assembly.boosterTop + F9Assembly.upperTop, 0))
-        segFm = F9Segment(fairingMinusSpec, offset: DVec3(0, F9Assembly.boosterTop + F9Assembly.upperTop, 0))
-        segP = F9Segment(payloadSpec, offset: DVec3(0, F9Assembly.boosterTop + F9Assembly.upperTop + F9Assembly.adapterHeight, 0))
+        segU = F9Segment(upperSpec, offset: DVec3(0, boosterTop, 0))
+        segFp = F9Segment(fairingPlusSpec, offset: DVec3(0, boosterTop + fairingBaseY, 0))
+        segFm = F9Segment(fairingMinusSpec, offset: DVec3(0, boosterTop + fairingBaseY, 0))
+        segP = F9Segment(payloadSpec, offset: DVec3(0, boosterTop + payloadBaseY, 0))
         let stack = F9Body(name: "stack", segments: [segB, segU, segFp, segFm, segP])
         bodies = [stack]
         let r3 = PartCatalog.shared.part("raptor3") ?? PartDefinition.raptor3Fallback
-        for s in boosterSpec.engines { engines.append(F9Engine(slot: s, segment: segB, def: r3)) }
-        for s in upperSpec.engines { engines.append(F9Engine(slot: s, segment: segU, def: PartDefinition.raptor3VacFallback)) }
+        for s in boosterSpec.engines { engines.append(F9Engine(slot: s, segment: segB, def: s.def ?? r3)) }
+        for s in upperSpec.engines { engines.append(F9Engine(slot: s, segment: segU, def: s.def ?? PartDefinition.raptor3VacFallback)) }
         for t in boosterSpec.rcs { thrusters.append(F9Thruster(spec: t, segment: segB)) }
         for t in upperSpec.rcs { thrusters.append(F9Thruster(spec: t, segment: segU)) }
         placeOnPad(stack, 0)
@@ -874,15 +889,18 @@ final class F9Flight {
     private func aeroConfig(_ b: F9Body) -> AeroConfig {
         let names = b.segments.map { $0.name }
         let L = b.length
-        let fl = F9Assembly.fairingLength
+        let fl = fairingPlusSpec.length
+        let rr: Double = stackRadius
         if names.count <= 2, let n0 = names.first, n0.hasPrefix("fairing") {
-            return AeroConfig(aref: F9Assembly.radius * fl, cd: 1.3, cna: 0, cp: fl * 0.45, L: fl)
+            return AeroConfig(aref: fairingPlusSpec.radius * fl, cd: 1.3, cna: 0, cp: fl * 0.45, L: fl)
         }
         if names.first == "payload" {
-            return AeroConfig(aref: F9Assembly.bananaLength * 0.04, cd: 1.0, cna: 0, cp: F9Assembly.bananaLength / 2, L: F9Assembly.bananaLength)
+            let pl: Double = max(payloadSpec.length, 0.05)
+            let pa: Double = payloadSpec.radius < 0.05 ? pl * 0.04 : Double.pi * payloadSpec.radius * payloadSpec.radius
+            return AeroConfig(aref: pa, cd: 1.0, cna: 0, cp: pl / 2, L: pl)
         }
         let fairingOn = fairing == "attached" || fairing == "opening"
-        let aref = Double.pi * F9Assembly.radius * F9Assembly.radius
+        let aref = Double.pi * rr * rr
         if names.first == "booster" && names.contains("upper") {
             return AeroConfig(aref: aref, cd: fairingOn ? 0.30 : 0.80, cna: 2.6, cp: 0.62 * L, L: L)
         }
@@ -920,7 +938,7 @@ final class F9Flight {
         let fn = vn * (-0.5 * rho * speed * cfg.cna * cfg.aref)
         let f = DVec3(0, fax, 0) + fn
         var t = simd_cross(DVec3(0, cfg.cp, 0) - com, fn)
-        let damp: Double = 0.5 * rho * max(speed, 1) * 1.2 * 2 * F9Assembly.radius * L * L * L / 48
+        let damp: Double = 0.5 * rho * max(speed, 1) * 1.2 * 2 * stackRadius * L * L * L / 48
         t += DVec3(-damp * b.omega.x, -damp * 0.02 * b.omega.y, -damp * b.omega.z)
         b.aeroTorque = t
         return (f, t)
@@ -960,12 +978,14 @@ final class F9Flight {
     private func fairingStep(_ dt: Double) {
         guard fairing == "opening", let ub = body(of: segU) else { return }
         let m = fairingPlusSpec.mass, c = fairingPlusSpec.com, I = fairingPlusSpec.inertia
-        let dx = abs(c.x) - F9Assembly.radius, dy = c.y
+        let fr: Double = fairingPlusSpec.radius
+        let dx = abs(c.x) - fr, dy = c.y
         let ih = I.z + m * (dx * dx + dy * dy)
         let th = fairingTheta
-        let fl = F9Assembly.fairingLength
+        let fl = fairingPlusSpec.length
         let spring: Double = th < 8 * Double.pi / 180 ? 120_000 : 0
-        let aeroT: Double = ub.dynamicPressure * (2 * F9Assembly.radius * fl * 0.8) * 1.2 * sin(th + 0.02) * 0.45 * fl
+        let aeroArea: Double = 2 * fr * fl * 0.8
+        let aeroT: Double = ub.dynamicPressure * aeroArea * 1.2 * sin(th + 0.02) * 0.45 * fl
         let ay = ub.nonGravAccelBody.y
         let cx = dx * cos(th) + dy * sin(th)
         let torque = spring + aeroT + m * ay * cx
@@ -976,9 +996,9 @@ final class F9Flight {
     }
 
     /// Hinge pose of a half at opening angle th (segment frame → its place in the upper-stage frame, about the hinge).
-    static func halfPose(side: Double, theta th: Double) -> (simd_quatd, DVec3) {
+    static func halfPose(side: Double, theta th: Double, radius: Double = F9Assembly.radius) -> (simd_quatd, DVec3) {
         let rot = simd_quatd(angle: -side * th, axis: DVec3(0, 0, 1))
-        let hinge = DVec3(side * F9Assembly.radius, 0, 0)
+        let hinge = DVec3(side * radius, 0, 0)
         return (rot, hinge - simd_act(rot, hinge))
     }
 
@@ -989,14 +1009,14 @@ final class F9Flight {
         let ubCom = ub.com
         for seg in [segFp, segFm] {
             let side = seg.spec.side
-            let (rot, trans) = F9Flight.halfPose(side: side, theta: th)
+            let (rot, trans) = F9Flight.halfPose(side: side, theta: th, radius: fairingPlusSpec.radius)
             ub.segments.removeAll { $0 === seg }
             let base = seg.offset + trans
             let nb = F9Body(name: seg.name, segments: [F9Segment(seg.spec, offset: .zero, fresh: false)])
             nb.orientation = ub.orientation * rot
             nb.position = ub.toWorld(base)
             let comB = base + simd_act(rot, seg.spec.com)
-            let hingeB = seg.offset + DVec3(side * F9Assembly.radius, 0, 0)
+            let hingeB = seg.offset + DVec3(side * fairingPlusSpec.radius, 0, 0)
             let wrelB = DVec3(0, 0, -side * wrel)
             let vpt = ub.velocity + simd_act(ub.orientation, simd_cross(ub.omega, comB - ubCom))
             let vrot = simd_act(ub.orientation, simd_cross(wrelB, comB - hingeB))
@@ -1017,9 +1037,9 @@ final class F9Flight {
     private func stageSeparation() {
         let st = bodies[0]
         let ub = F9Body(name: "upper", segments: st.segments.filter { $0 !== segB })
-        for s in ub.segments { s.offset -= DVec3(0, F9Assembly.boosterTop, 0) }
+        for s in ub.segments { s.offset -= DVec3(0, boosterTop, 0) }
         ub.orientation = st.orientation
-        ub.position = st.toWorld(DVec3(0, F9Assembly.boosterTop, 0))
+        ub.position = st.toWorld(DVec3(0, boosterTop, 0))
         ub.omega = st.omega
         ub.updateMass()
         ub.altitude = st.altitude
@@ -1068,7 +1088,7 @@ final class F9Flight {
     /// Usable propellant (kg) above a reserve fraction of the full load, limited by the scarcer tank at O/F.
     func usable(_ seg: F9Segment, reserve: Double) -> Double {
         guard let tl = seg.spec.lox, let tc = seg.spec.ch4 else { return 0 }
-        let mr = F9Assembly.mixtureRatio
+        let mr = seg.spec.mixtureRatio
         let lox = seg.lox - reserve * tl.capacity, ch4 = seg.ch4 - reserve * tc.capacity
         return max(0, min(lox * (1 + mr) / mr, ch4 * (1 + mr)))
     }
@@ -1243,7 +1263,7 @@ final class F9Flight {
             for e2 in run { cx += e2.slot.pivot.x; cz += e2.slot.pivot.z }
             cx /= Double(n); cz /= Double(n)
             let off = (cx * cx + cz * cz).squareRoot()
-            let arm = max(b.com.y - F9Assembly.boosterEnginePivotY, 1.0)
+            let arm = max(b.com.y - (boosterSpec.engines.first?.pivot.y ?? F9Assembly.boosterEnginePivotY), 1.0)
             let trim = atan2(off, arm) * 180 / Double.pi
             event("engineOut", String(format: "%@ out: %d engines left; thrust centroid offset %.2f m -> %.2f deg trim", e.id, n, off, trim))
             if trim > 0.5 * 6.0 && e.slot.ring {
@@ -1773,8 +1793,8 @@ final class F9Flight {
 
     private func trackClearance() {
         guard let bb = bodyB, let ub = bodyU else { return }
-        let top = bb.toWorld(DVec3(0, F9Assembly.boosterTop, 0))
-        let exitP = ub.toWorld(upperSpec.engines[0].exit)
+        let top = bb.toWorld(DVec3(0, boosterTop, 0))
+        let exitP = ub.toWorld(upperSpec.engines.first?.exit ?? .zero)
         let ax = simd_act(ub.orientation, DVec3(0, 1, 0))
         let gap = simd_dot(exitP - top, ax)
         minClearance = min(minClearance, gap)
@@ -1871,7 +1891,7 @@ final class F9Flight {
                 var off = s.offset
                 var rot = s.rotation
                 if fairing == "opening" && (s === segFp || s === segFm) {
-                    let (hr, ht) = F9Flight.halfPose(side: s.spec.side, theta: fairingTheta)
+                    let (hr, ht) = F9Flight.halfPose(side: s.spec.side, theta: fairingTheta, radius: fairingPlusSpec.radius)
                     off = s.offset + ht
                     rot = hr * s.rotation
                 }

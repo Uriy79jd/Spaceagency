@@ -52,8 +52,11 @@ enum F9Assembly {
     static var fairingLength: Double { fairingCylinder + fairingNose }
     static var stackHeight: Double { boosterTop + upperTop + fairingLength }                    // ≈ 103.5 m
 
-    struct Tank { var capacity: Double; var baseY: Double; var density: Double }
-    struct EngineSlot { var id: String; var pivot: DVec3; var exit: DVec3; var ring: Bool; var maxGimbalDeg: Double }
+    struct Tank { var capacity: Double; var baseY: Double; var density: Double; var radius: Double = F9Assembly.liquidRadius }
+    struct EngineSlot {
+        var id: String; var pivot: DVec3; var exit: DVec3; var ring: Bool; var maxGimbalDeg: Double
+        var def: PartDefinition? = nil        // builder crafts: this slot's engine (nil = the segment's default Raptor)
+    }
     struct Thruster { var id: String; var position: DVec3; var exhaust: DVec3; var force: Double }
 
     /// One separable segment: dry mass properties (diagonal inertia about its CoM, segment frame) and what it carries.
@@ -71,6 +74,8 @@ enum F9Assembly {
         var n2Y: Double = 0
         var length: Double
         var side: Double = 0          // fairing halves: +1 / −1
+        var radius: Double = F9Assembly.radius           // hull radius (aero reference, ground contact, fairing hinge)
+        var mixtureRatio: Double = F9Assembly.mixtureRatio
     }
 
     private static func hull(_ h: Double) -> HullProfile { HullProfile(points: [SIMD2(0, radius), SIMD2(h, radius)]) }
@@ -96,7 +101,10 @@ enum F9Assembly {
     /// skin and the exhaust direction (tangential ports scarfed along the skin, axial ports along ±Y, both with a
     /// little outward cant so the gas clears the hull).
     static func rcsPort(pod k: Int, port j: Int, y: Double, radius r: Double = radius) -> (position: DVec3, exhaust: DVec3) {
-        let a = rcsPodAngle(k)
+        rcsPort(angle: rcsPodAngle(k), port: j, y: y, radius: r)
+    }
+    /// Same for a pod at any angle a (builder crafts place pods anywhere around the hull).
+    static func rcsPort(angle a: Double, port j: Int, y: Double, radius r: Double) -> (position: DVec3, exhaust: DVec3) {
         let rad = DVec3(cos(a), 0, sin(a)), tan = DVec3(sin(a), 0, -cos(a))
         switch j {
         case 0, 1:
@@ -220,6 +228,27 @@ enum F9Assembly {
     static func payload() -> SegmentSpec {
         let a = VehicleAssembly(name: "Banana", hull: hull(bananaLength))
         a.add("banana", PartLibrary.bananaPayload(mass: payloadMass, length: bananaLength), PartTransform())
-        return finish(a, name: "payload", length: bananaLength)
+        var s = finish(a, name: "payload", length: bananaLength)
+        s.radius = 0.02                                   // the banana: thin (aero / ground contact use its own size)
+        return s
+    }
+}
+
+/// What F9Flight flies: booster + upper stage + two fairing halves + payload, and where they sit in the stack.
+/// The TSR is the default; CraftFlight maps a builder craft onto the same layout.
+struct F9Design {
+    var booster: F9Assembly.SegmentSpec
+    var upper: F9Assembly.SegmentSpec
+    var fairingPlus: F9Assembly.SegmentSpec
+    var fairingMinus: F9Assembly.SegmentSpec
+    var payload: F9Assembly.SegmentSpec
+    var boosterTop: Double            // upper-stage base, booster frame
+    var fairingBaseY: Double          // fairing base above the upper-stage base
+    var payloadBaseY: Double          // payload base above the upper-stage base
+
+    static func tsr() -> F9Design {
+        let A = F9Assembly.self
+        return F9Design(booster: A.booster(), upper: A.upper(), fairingPlus: A.fairingHalf(side: 1), fairingMinus: A.fairingHalf(side: -1),
+                        payload: A.payload(), boosterTop: A.boosterTop, fairingBaseY: A.upperTop, payloadBaseY: A.upperTop + A.adapterHeight)
     }
 }

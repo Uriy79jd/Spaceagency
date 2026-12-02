@@ -270,10 +270,11 @@ struct CraftPart: Codable, Identifiable, Equatable {
         default: return 0
         }
     }
-    /// Thrust plane engines mount on (tanks: top of the aft skirt, under the aft dome; decouplers / interstages: base).
+    /// Thrust plane engines hang from: the base of a tank (its aft skirt houses the thrust structure / octaweb, the
+    /// engines hang below it as on the TSR), or the base of a decoupler / interstage.
     var mountY: Double? {
         switch kind {
-        case .tank: return aftSkirt
+        case .tank: return 0
         case .interstage, .decoupler: return 0
         default: return nil
         }
