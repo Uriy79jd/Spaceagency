@@ -1,93 +1,118 @@
 import SwiftUI
 import UIKit
 
-// ONE place for the look (Ren 2026-12-02: theme still being decided). Every colour, font, size and the shared
-// widgets (cards, icon buttons, the launch button, pills, segmented pills, gauges, draggable panels, toasts,
-// haptics) live here; screens only compose them. Current placeholder = the approved mockup direction
-// (ui_mockup_game.png): white rounded cards with soft shadows, chunky rounded-square icon buttons, cyan → electric
-// blue glowing primary button, bold rounded sans, compact for phones. Swap the tokens below to re-theme.
+// ONE place for the look. Direction decided by Ren 2026-12-02 13:08: "Juno: New Origins, but a bit more modern" —
+// dark charcoal flat panels (slight translucency, 1 px borders, 4–8 pt radii), slim icon rails on the screen edges,
+// thin monochrome line icons, one cyan accent (#18B4E8) + orange secondary, small clean SF Pro type with tracked
+// small-caps labels and monospaced digits, subtle blur, springy transitions. Every colour, font, size and the shared
+// widgets live here; screens only compose them. Swap the tokens below to re-theme.
 
 enum Theme {
-    // MARK: colours
-    static let card = Color(red: 0.97, green: 0.98, blue: 0.99).opacity(0.94)
-    static let cardStrong = Color.white
-    static let cardStroke = Color.white.opacity(0.9)
-    static let ink = Color(red: 0.11, green: 0.14, blue: 0.20)
-    static let inkSoft = Color(red: 0.11, green: 0.14, blue: 0.20).opacity(0.55)
-    static let inkFaint = Color(red: 0.11, green: 0.14, blue: 0.20).opacity(0.12)
-    /// RGB shared with the renderer (Engine/StyleTokens.swift: steering rings use the same blue / orange / green).
+    // MARK: colours — "Juno: New Origins, a bit more modern" (Ren 2026-12-02 13:08): dark charcoal flat panels with
+    // slight translucency, 1 px lighter borders, small radii, thin light-grey line icons, one cyan accent (#18B4E8)
+    // for active / primary, orange secondary. Every screen reads these; nothing else defines a colour.
+    /// Panel fill (#14171C, ~90 % opaque over a light blur) and the slightly lighter raised fill (rows, tiles).
+    static let card = Color(red: 0.078, green: 0.090, blue: 0.110).opacity(0.90)
+    static let cardStrong = Color(red: 0.125, green: 0.141, blue: 0.169)
+    /// 1 px panel border / divider.
+    static let cardStroke = Color.white.opacity(0.10)
+    static let divider = Color.white.opacity(0.08)
+    /// Text: primary light grey, secondary, faint fills (tracks, empty bars).
+    static let ink = Color(red: 0.88, green: 0.90, blue: 0.92)
+    static let inkSoft = Color(red: 0.88, green: 0.90, blue: 0.92).opacity(0.55)
+    static let inkFaint = Color.white.opacity(0.09)
+    /// RGB shared with the renderer (Engine/StyleTokens.swift: steering rings use the same cyan / orange / green).
     static func rgb(_ v: SIMD3<Double>) -> Color { Color(red: v.x, green: v.y, blue: v.z) }
-    static let accent = rgb(StyleTokens.accent)            // = the 3-D tap pulse blue, the pitch ring
+    static let accent = rgb(StyleTokens.accent)            // = the 3-D tap pulse, the pitch ring
     static let accentBright = rgb(StyleTokens.accentBright)
-    static let warn = rgb(StyleTokens.warn)                // = the heading ring
+    static let warn = rgb(StyleTokens.warn)                // = the heading ring, secondary accent
     static let danger = rgb(StyleTokens.danger)            // = retrograde
     static let good = rgb(StyleTokens.good)                // = prograde
-    static let shadow = Color.black.opacity(0.22)
-    static let scrim = Color.black.opacity(0.25)
-    static let primaryGradient = LinearGradient(colors: [accentBright, accent], startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let shadow = Color.black.opacity(0.35)
+    static let scrim = Color.black.opacity(0.45)
+    /// "Gradient" primary is a flat cyan now (kept as a ShapeStyle so every screen that fills with it follows).
+    static let primaryGradient = LinearGradient(colors: [accent, accent], startPoint: .top, endPoint: .bottom)
     /// Selected-row / carried-tile wash, glow halo of accent elements, a pill on a filled accent surface.
-    static let accentWash = accent.opacity(0.13)
-    static let glow = accentBright.opacity(0.65)
-    static let onAccentWash = Color.white.opacity(0.3)
+    static let accentWash = accent.opacity(0.16)
+    static let glow = accent.opacity(0.45)
+    static let onAccentWash = Color.white.opacity(0.25)
     /// Text / glyphs on a filled accent, danger or gradient surface.
-    static let onAccent = Color.white
-    /// Text drawn straight over the 3-D scene (clock, titles, labels under icon buttons) + its legibility shadow.
-    static let onScene = Color.white
-    static let onSceneSoft = Color.white.opacity(0.78)
-    static let sceneShadow = Color.black.opacity(0.65)
+    static let onAccent = Color(red: 0.03, green: 0.06, blue: 0.09)
+    /// Text drawn straight over the 3-D scene (clock, titles) + its legibility shadow.
+    static let onScene = Color(red: 0.92, green: 0.94, blue: 0.96)
+    static let onSceneSoft = Color(red: 0.92, green: 0.94, blue: 0.96).opacity(0.72)
+    static let sceneShadow = Color.black.opacity(0.7)
     /// Menu backdrop: darkens the left side behind the title over the 3-D Earth.
-    static let menuScrim = LinearGradient(colors: [Color.black.opacity(0.55), Color.black.opacity(0.0)], startPoint: .leading, endPoint: .trailing)
+    static let menuScrim = LinearGradient(colors: [Color.black.opacity(0.6), Color.black.opacity(0.0)], startPoint: .leading, endPoint: .trailing)
     /// Disabled / spent element opacity, and the "off" fill (engine switched off, empty dot).
-    static let dimmed: Double = 0.45
-    static let inactive = Color(red: 0.11, green: 0.14, blue: 0.20).opacity(0.28)
-    static let idle = Color.white
+    static let dimmed: Double = 0.38
+    static let inactive = Color.white.opacity(0.16)
+    static let idle = Color(red: 0.88, green: 0.90, blue: 0.92)
     /// Map / vehicle markers: the vehicle you control vs the others.
-    static let markerFocused = accentBright
+    static let markerFocused = accent
     static let markerOther = warn
-    /// Thin bevel on the glowing primary.
-    static let bevel = LinearGradient(colors: [Color.white.opacity(0.8), Color.white.opacity(0.0), Color.black.opacity(0.15)],
-                                      startPoint: .top, endPoint: .bottom)
-    /// Stainless part thumbnails (PartGlyph).
-    static let steel = LinearGradient(colors: [Color(white: 0.95), Color(white: 0.62), Color(white: 0.88)],
+    /// Hairline highlight on the primary button (top edge).
+    static let bevel = LinearGradient(colors: [Color.white.opacity(0.35), Color.white.opacity(0.0)], startPoint: .top, endPoint: .bottom)
+    /// Stainless part thumbnails (PartGlyph) — light on dark like Juno's part icons.
+    static let steel = LinearGradient(colors: [Color(white: 0.92), Color(white: 0.62), Color(white: 0.84)],
                                       startPoint: .leading, endPoint: .trailing)
-    static let steelLine = Color(white: 0.5)
-    static let steelDark = Color(white: 0.35)
-    static let glyphMid = Color(white: 0.42)
-    static let glyphDeep = Color(white: 0.22)
-    static let glyphLight = Color(white: 0.92)
+    static let steelLine = Color(white: 0.45)
+    static let steelDark = Color(white: 0.30)
+    static let glyphMid = Color(white: 0.55)
+    static let glyphDeep = Color(white: 0.20)
+    static let glyphLight = Color(white: 0.90)
     static let payloadGold = Color(red: 0.86, green: 0.66, blue: 0.25)
     static let payloadPanel = Color(red: 0.15, green: 0.2, blue: 0.4)
+    /// Translucent cyan "selected part" wash on 2-D glyphs; the 3-D highlight shell uses the same accent.
+    static let selectShell = accent.opacity(0.28)
 
     /// Propellant colour (fuel bars, inspector pills).
     static func fuel(_ name: String) -> Color {
         switch name.lowercased() {
-        case "kerolox": return Color(red: 0.95, green: 0.62, blue: 0.15)
-        case "hydrolox": return Color(red: 0.55, green: 0.40, blue: 0.95)
-        default: return Color(red: 0.18, green: 0.70, blue: 0.95)          // methalox
+        case "kerolox": return warn
+        case "hydrolox": return Color(red: 0.62, green: 0.52, blue: 0.98)
+        default: return accent          // methalox
         }
     }
 
-    // MARK: type (rounded, bold display)
-    static func display(_ s: CGFloat) -> Font { .system(size: s, weight: .heavy, design: .rounded) }
-    static func title(_ s: CGFloat) -> Font { .system(size: s, weight: .bold, design: .rounded) }
-    static func label(_ s: CGFloat) -> Font { .system(size: s, weight: .semibold, design: .rounded) }
-    static func body(_ s: CGFloat) -> Font { .system(size: s, weight: .medium, design: .rounded) }
-    static func number(_ s: CGFloat) -> Font { .system(size: s, weight: .bold, design: .rounded) }
-    /// SF Symbol glyphs (icon buttons, close / chevron, steppers).
-    static func icon(_ s: CGFloat, _ w: Font.Weight = .bold) -> Font { .system(size: s, weight: w, design: .rounded) }
+    // MARK: type — SF Pro (default design), medium weights, small caps labels with tracking, mono digits
+    static func display(_ s: CGFloat) -> Font { .system(size: s, weight: .semibold, design: .default) }
+    static func title(_ s: CGFloat) -> Font { .system(size: s, weight: .medium, design: .default) }
+    static func label(_ s: CGFloat) -> Font { .system(size: s, weight: .medium, design: .default) }
+    static func body(_ s: CGFloat) -> Font { .system(size: s, weight: .regular, design: .default) }
+    static func number(_ s: CGFloat) -> Font { .system(size: s, weight: .medium, design: .monospaced) }
+    /// SF Symbol glyphs: thin line icons (light / regular).
+    static func icon(_ s: CGFloat, _ w: Font.Weight = .regular) -> Font {
+        let weight: Font.Weight = (w == .bold || w == .heavy || w == .black) ? .medium : (w == .semibold ? .regular : w)
+        return .system(size: s, weight: weight, design: .default)
+    }
+    /// Small-caps caption tracking.
+    static let tracking: CGFloat = 1.1
 
     // MARK: metrics (multiplied by the UI scale)
-    static let cardRadius: CGFloat = 16
-    static let tileRadius: CGFloat = 13
-    static let buttonRadius: CGFloat = 12
+    static let cardRadius: CGFloat = 6
+    static let tileRadius: CGFloat = 5
+    static let buttonRadius: CGFloat = 5
     static let minTap: CGFloat = 44
-    static let spring = Animation.spring(response: 0.28, dampingFraction: 0.72)
+    /// Edge rails (builder tools / flight edge controls): width and button size.
+    static let railWidth: CGFloat = 40
+    static let railButton: CGFloat = 34
+    static let spring = Animation.spring(response: 0.3, dampingFraction: 0.82)
 
     /// UI scale from the screen height (375 pt small phones … 440 pt big ones) and the Settings size.
     static func scale(for size: CGSize) -> CGFloat {
         let h = min(size.width, size.height)
-        let base = min(max(h / 414, 0.82), 1.08)
+        let base = min(max(h / 414, 0.86), 1.05)
         return base * CGFloat(GameSettings.uiScale)
+    }
+
+    /// Panel background: dark translucent fill over a light blur + 1 px border (one place for every panel).
+    static func panel(_ r: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: r, style: .continuous)
+            .fill(.ultraThinMaterial)
+            .environment(\.colorScheme, .dark)
+            .overlay(RoundedRectangle(cornerRadius: r, style: .continuous).fill(card))
+            .overlay(RoundedRectangle(cornerRadius: r, style: .continuous).strokeBorder(cardStroke, lineWidth: 1))
     }
 }
 
@@ -165,19 +190,15 @@ struct Card<Content: View>: View {
     }
     var body: some View {
         content
-            .padding(padding * s)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.cardRadius * s, style: .continuous)
-                    .fill(Theme.card)
-                    .shadow(color: Theme.shadow, radius: 8 * s, x: 0, y: 3 * s)
-            )
-            .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius * s, style: .continuous).stroke(Theme.cardStroke, lineWidth: 1))
+            .padding(padding * 0.8 * s)
+            .background(Theme.panel(Theme.cardRadius * s).shadow(color: Theme.shadow, radius: 6 * s, x: 0, y: 2 * s))
     }
 }
 
 // MARK: buttons
 
-/// Chunky rounded-square icon button with a small label under it (top bars).
+/// Rail / bar icon button: thin line glyph in a small flat square; cyan when active (Juno). The label is shown as a
+/// tiny caption only where a screen passes one.
 struct IconButton: View {
     @Environment(\.uiScale) private var s
     let symbol: String
@@ -193,18 +214,20 @@ struct IconButton: View {
             if toggles { Haptics.toggle(!active) } else if Theme.isBackSymbol(symbol) { Haptics.back() } else { Haptics.tap() }
             action()
         } label: {
-            VStack(spacing: 2 * s) {
+            VStack(spacing: 1 * s) {
                 Image(systemName: symbol)
-                    .font(Theme.icon(16 * s))
-                    .foregroundColor(active ? Theme.onAccent : Theme.accent)
-                    .frame(width: 38 * s, height: 38 * s)
+                    .font(Theme.icon(15 * s, .light))
+                    .foregroundColor(active ? Theme.onAccent : Theme.ink)
+                    .frame(width: Theme.railButton * s, height: Theme.railButton * s)
                     .background(
                         RoundedRectangle(cornerRadius: Theme.buttonRadius * s, style: .continuous)
-                            .fill(active ? AnyShapeStyle(Theme.primaryGradient) : AnyShapeStyle(Theme.cardStrong))
-                            .shadow(color: Theme.shadow, radius: 4 * s, x: 0, y: 2 * s)
+                            .fill(active ? Theme.accent : Theme.card)
+                            .overlay(RoundedRectangle(cornerRadius: Theme.buttonRadius * s, style: .continuous)
+                                .strokeBorder(active ? Color.clear : Theme.cardStroke, lineWidth: 1))
+                            .shadow(color: active ? Theme.glow : Color.clear, radius: 5 * s)
                     )
                 if let l = label {
-                    Text(l).font(Theme.label(8.5 * s)).foregroundColor(Theme.onScene)
+                    Text(l.uppercased()).font(Theme.label(6.5 * s)).tracking(0.6).foregroundColor(Theme.onSceneSoft)
                         .shadow(color: Theme.sceneShadow, radius: 2)
                         .lineLimit(1).fixedSize()
                 }
@@ -218,22 +241,23 @@ struct IconButton: View {
     }
 }
 
-/// Press feedback: squash + spring back.
+/// Press feedback: a small press-in + spring back (subtle, no cartoon squash).
 struct BouncyStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.9 : 1)
+            .scaleEffect(configuration.isPressed ? 0.95 : 1)
+            .brightness(configuration.isPressed ? 0.06 : 0)
             .animation(Theme.spring, value: configuration.isPressed)
     }
 }
 
-/// The big glowing primary action (LAUNCH, PLAY).
+/// The primary action (LAUNCH, PLAY, STAGE): flat cyan, crisp, slight glow.
 struct GlowButton: View {
     @Environment(\.uiScale) private var s
     let title: String
     var symbol: String? = nil
     var enabled = true
-    var height: CGFloat = 44
+    var height: CGFloat = 36
     let action: () -> Void
 
     var body: some View {
@@ -242,21 +266,17 @@ struct GlowButton: View {
             action()
         } label: {
             HStack(spacing: 6 * s) {
-                Text(title).font(Theme.display(16 * s)).foregroundColor(Theme.onAccent).lineLimit(1).fixedSize()
-                if let sy = symbol { Image(systemName: sy).font(Theme.icon(14 * s, .heavy)).foregroundColor(Theme.onAccent) }
+                if let sy = symbol { Image(systemName: sy).font(Theme.icon(12 * s, .medium)).foregroundColor(Theme.onAccent) }
+                Text(title.uppercased()).font(Theme.display(12 * s)).tracking(Theme.tracking).foregroundColor(Theme.onAccent)
+                    .lineLimit(1).fixedSize()
             }
-            .padding(.horizontal, 18 * s)
-            .frame(height: height * s)
+            .padding(.horizontal, 14 * s)
+            .frame(height: min(height, 40) * s)
             .background(
-                RoundedRectangle(cornerRadius: 14 * s, style: .continuous)
-                    .fill(Theme.primaryGradient)
-                    .overlay(
-                        // bevel: light top edge, darker bottom
-                        RoundedRectangle(cornerRadius: 14 * s, style: .continuous)
-                            .stroke(Theme.bevel, lineWidth: 1.5)
-                    )
-                    .shadow(color: Theme.accentBright.opacity(enabled ? 0.75 : 0), radius: 10 * s)
-                    .shadow(color: Theme.shadow, radius: 4 * s, x: 0, y: 3 * s)
+                RoundedRectangle(cornerRadius: Theme.buttonRadius * s, style: .continuous)
+                    .fill(Theme.accent)
+                    .overlay(RoundedRectangle(cornerRadius: Theme.buttonRadius * s, style: .continuous).stroke(Theme.bevel, lineWidth: 1))
+                    .shadow(color: Theme.glow.opacity(enabled ? 1 : 0), radius: 8 * s)
             )
             .frame(minHeight: Theme.minTap)
             .contentShape(Rectangle())
@@ -264,11 +284,11 @@ struct GlowButton: View {
         .buttonStyle(BouncyStyle())
         .disabled(!enabled)
         .saturation(enabled ? 1 : 0)
-        .opacity(enabled ? 1 : 0.6)
+        .opacity(enabled ? 1 : 0.5)
     }
 }
 
-/// Flat secondary button (white card style).
+/// Secondary button: flat dark with a hairline border and tinted label (filled = tinted fill).
 struct SoftButton: View {
     @Environment(\.uiScale) private var s
     let title: String
@@ -282,14 +302,17 @@ struct SoftButton: View {
             action()
         } label: {
             HStack(spacing: 4 * s) {
-                if let sy = symbol { Image(systemName: sy).font(Theme.icon(11 * s)) }
-                Text(title).font(Theme.label(11 * s)).lineLimit(1).minimumScaleFactor(0.7)
+                if let sy = symbol { Image(systemName: sy).font(Theme.icon(10.5 * s)) }
+                if !title.isEmpty { Text(title).font(Theme.label(10 * s)).lineLimit(1).minimumScaleFactor(0.7) }
             }
             .foregroundColor(filled ? Theme.onAccent : tint)
-            .padding(.horizontal, 10 * s)
+            .padding(.horizontal, 8 * s)
             .frame(maxWidth: .infinity)
-            .frame(height: 30 * s)
-            .background(RoundedRectangle(cornerRadius: 10 * s, style: .continuous).fill(filled ? AnyShapeStyle(tint) : AnyShapeStyle(tint.opacity(0.12))))
+            .frame(height: 28 * s)
+            .background(RoundedRectangle(cornerRadius: Theme.buttonRadius * s, style: .continuous)
+                .fill(filled ? AnyShapeStyle(tint) : AnyShapeStyle(Theme.cardStrong))
+                .overlay(RoundedRectangle(cornerRadius: Theme.buttonRadius * s, style: .continuous)
+                    .strokeBorder(filled ? Color.clear : Theme.cardStroke, lineWidth: 1)))
             .frame(minHeight: Theme.minTap)
             .contentShape(Rectangle())
         }
@@ -299,7 +322,7 @@ struct SoftButton: View {
 
 // MARK: pills
 
-/// Stat pill (bottom centre): small caption over a bold number.
+/// Stat readout: tiny caps caption over a mono number, in a slim flat cell.
 struct StatPill: View {
     @Environment(\.uiScale) private var s
     let title: String
@@ -307,17 +330,17 @@ struct StatPill: View {
     var tint: Color = Theme.ink
     var body: some View {
         VStack(spacing: 0) {
-            Text(title.uppercased()).font(Theme.label(7.5 * s)).foregroundColor(Theme.inkSoft).lineLimit(1)
-            Text(value).font(Theme.number(13 * s)).monospacedDigit().foregroundColor(tint).lineLimit(1).minimumScaleFactor(0.6)
+            Text(title.uppercased()).font(Theme.label(6.5 * s)).tracking(0.8).foregroundColor(Theme.inkSoft).lineLimit(1)
+            Text(value).font(Theme.number(11 * s)).monospacedDigit().foregroundColor(tint).lineLimit(1).minimumScaleFactor(0.6)
         }
-        .padding(.horizontal, 10 * s)
-        .frame(minWidth: 62 * s)
-        .frame(height: 36 * s)
-        .background(Capsule().fill(Theme.card).shadow(color: Theme.shadow, radius: 5 * s, x: 0, y: 2 * s))
+        .padding(.horizontal, 8 * s)
+        .frame(minWidth: 56 * s)
+        .frame(height: 30 * s)
+        .background(Theme.panel(Theme.tileRadius * s))
     }
 }
 
-/// Segmented pills (fuel type, options).
+/// Segmented choice: flat dark track, cyan (or tinted) selected segment.
 struct SegmentedPills: View {
     @Environment(\.uiScale) private var s
     let options: [String]
@@ -325,7 +348,7 @@ struct SegmentedPills: View {
     var tints: [Color]? = nil
     let pick: (Int) -> Void
     var body: some View {
-        HStack(spacing: 2 * s) {
+        HStack(spacing: 1 * s) {
             ForEach(Array(options.enumerated()), id: \.offset) { i, o in
                 let on = i == selected
                 let tint: Color = tints.map { $0[min(i, $0.count - 1)] } ?? Theme.accent
@@ -333,10 +356,10 @@ struct SegmentedPills: View {
                     Haptics.tap()
                     pick(i)
                 } label: {
-                    Text(o.uppercased()).font(Theme.label(8 * s)).lineLimit(1).minimumScaleFactor(0.6)
+                    Text(o.uppercased()).font(Theme.label(7.5 * s)).tracking(0.5).lineLimit(1).minimumScaleFactor(0.6)
                         .foregroundColor(on ? Theme.onAccent : Theme.inkSoft)
-                        .frame(maxWidth: .infinity).frame(height: 24 * s)
-                        .background(Capsule().fill(on ? tint : Color.clear))
+                        .frame(maxWidth: .infinity).frame(height: 22 * s)
+                        .background(RoundedRectangle(cornerRadius: (Theme.tileRadius - 1) * s, style: .continuous).fill(on ? tint : Color.clear))
                         .frame(minHeight: 34)
                         .contentShape(Rectangle())
                 }
@@ -344,7 +367,7 @@ struct SegmentedPills: View {
             }
         }
         .padding(2 * s)
-        .background(Capsule().fill(Theme.inkFaint))
+        .background(RoundedRectangle(cornerRadius: Theme.tileRadius * s, style: .continuous).fill(Theme.inkFaint))
     }
 }
 
@@ -365,7 +388,7 @@ struct StatRow: View {
 
 // MARK: gauges
 
-/// Chunky circular gauge: thick arc, bold number in the middle.
+/// Compact readout (kept the name: older screens call it a gauge): thin arc + mono number.
 struct RingGauge: View {
     @Environment(\.uiScale) private var s
     let title: String
@@ -373,25 +396,23 @@ struct RingGauge: View {
     let unit: String
     let fraction: Double
     var tint: Color = Theme.accent
-    var size: CGFloat = 64
+    var size: CGFloat = 54
     var body: some View {
         ZStack {
-            Circle().fill(Theme.cardStrong)
-            Circle().trim(from: 0, to: 0.75).stroke(Theme.inkFaint, style: StrokeStyle(lineWidth: 6 * s, lineCap: .round))
-                .rotationEffect(.degrees(135)).padding(5 * s)
+            Circle().trim(from: 0, to: 0.75).stroke(Theme.inkFaint, style: StrokeStyle(lineWidth: 2 * s, lineCap: .round))
+                .rotationEffect(.degrees(135)).padding(3 * s)
             Circle().trim(from: 0, to: 0.75 * max(0, min(1, fraction)))
-                .stroke(tint, style: StrokeStyle(lineWidth: 6 * s, lineCap: .round))
-                .rotationEffect(.degrees(135)).padding(5 * s)
+                .stroke(tint, style: StrokeStyle(lineWidth: 2 * s, lineCap: .round))
+                .rotationEffect(.degrees(135)).padding(3 * s)
                 .animation(.easeOut(duration: 0.3), value: fraction)
             VStack(spacing: 0) {
-                Text(title.uppercased()).font(Theme.label(6.5 * s)).foregroundColor(Theme.inkSoft).lineLimit(1)
-                Text(value).font(Theme.number(13 * s)).monospacedDigit().foregroundColor(Theme.ink).lineLimit(1).minimumScaleFactor(0.5)
-                Text(unit).font(Theme.label(6.5 * s)).foregroundColor(Theme.inkSoft).lineLimit(1)
+                Text(title.uppercased()).font(Theme.label(5.5 * s)).tracking(0.6).foregroundColor(Theme.inkSoft).lineLimit(1)
+                Text(value).font(Theme.number(11 * s)).monospacedDigit().foregroundColor(Theme.ink).lineLimit(1).minimumScaleFactor(0.5)
+                Text(unit).font(Theme.label(5.5 * s)).foregroundColor(Theme.inkSoft).lineLimit(1)
             }
-            .padding(.horizontal, 10 * s)
+            .padding(.horizontal, 8 * s)
         }
-        .frame(width: size * s, height: size * s)
-        .shadow(color: Theme.shadow, radius: 4 * s, x: 0, y: 2 * s)
+        .frame(width: min(size, 56) * s, height: min(size, 56) * s)
     }
 }
 
@@ -509,9 +530,9 @@ struct Toast: View {
     @Environment(\.uiScale) private var s
     let text: String
     var body: some View {
-        Text(text).font(Theme.label(11 * s)).foregroundColor(Theme.ink)
-            .padding(.horizontal, 14 * s).frame(height: 30 * s)
-            .background(Capsule().fill(Theme.cardStrong).shadow(color: Theme.shadow, radius: 6 * s, x: 0, y: 2 * s))
+        Text(text).font(Theme.label(10 * s)).foregroundColor(Theme.ink)
+            .padding(.horizontal, 12 * s).frame(height: 26 * s)
+            .background(Theme.panel(Theme.tileRadius * s))
             .transition(.move(edge: .top).combined(with: .opacity))
     }
 }
@@ -590,25 +611,26 @@ struct PartGlyph: View {
 
 // MARK: shared small widgets (every screen uses these; no screen styles its own)
 
-/// Section caption inside a card ("FUEL", "EVENTS", "THROTTLE").
+/// Section caption ("FUEL", "EVENTS"): small caps, tracked.
 struct SectionLabel: View {
     @Environment(\.uiScale) private var s
     let text: String
     var body: some View {
-        Text(text.uppercased()).font(Theme.label(7.5 * s)).foregroundColor(Theme.inkSoft).lineLimit(1)
+        Text(text.uppercased()).font(Theme.label(7 * s)).tracking(Theme.tracking).foregroundColor(Theme.inkSoft).lineLimit(1)
     }
 }
 
-/// Card title (bold, ink).
+/// Panel title ("PART PROPERTIES"): small caps, tracked, light grey.
 struct CardTitle: View {
     @Environment(\.uiScale) private var s
     let text: String
     var body: some View {
-        Text(text.uppercased()).font(Theme.display(10 * s)).foregroundColor(Theme.ink).lineLimit(1).minimumScaleFactor(0.7)
+        Text(text.uppercased()).font(Theme.label(8.5 * s)).tracking(1.6).foregroundColor(Theme.inkSoft)
+            .lineLimit(1).minimumScaleFactor(0.7)
     }
 }
 
-/// Small glyph-only button inside a card (close, chevron, reorder, remove). Hit area ≥ 36 pt.
+/// Small glyph-only button inside a panel (close, chevron, reorder, remove). Hit area ≥ 36 pt.
 struct SmallIconButton: View {
     @Environment(\.uiScale) private var s
     let symbol: String
@@ -619,14 +641,14 @@ struct SmallIconButton: View {
             if Theme.isBackSymbol(symbol) { Haptics.back() } else { Haptics.tap() }
             action()
         } label: {
-            Image(systemName: symbol).font(Theme.icon(11 * s)).foregroundColor(tint)
+            Image(systemName: symbol).font(Theme.icon(10.5 * s, .light)).foregroundColor(tint)
                 .frame(width: 36, height: 36).contentShape(Rectangle())
         }
         .buttonStyle(BouncyStyle())
     }
 }
 
-/// Card header shared by the builder inspector and the flight part card: glyph tile, name, sub line, collapse, close.
+/// Header shared by the builder properties panel and the flight part card: glyph, name, sub line, collapse, close.
 struct PartCardHeader: View {
     @Environment(\.uiScale) private var s
     let kind: CraftPartKind
@@ -638,11 +660,11 @@ struct PartCardHeader: View {
     var body: some View {
         HStack(spacing: 6 * s) {
             PartGlyph(kind: kind, engine: engine)
-                .frame(width: 34 * s, height: 34 * s)
-                .background(RoundedRectangle(cornerRadius: 10 * s, style: .continuous).fill(Theme.accent.opacity(0.12)))
+                .frame(width: 26 * s, height: 26 * s)
+                .background(RoundedRectangle(cornerRadius: Theme.tileRadius * s, style: .continuous).fill(Theme.cardStrong))
             VStack(alignment: .leading, spacing: 0) {
-                Text(title.uppercased()).font(Theme.display(11.5 * s)).foregroundColor(Theme.ink).lineLimit(1).minimumScaleFactor(0.6)
-                Text(subtitle).font(Theme.body(8.5 * s)).foregroundColor(Theme.inkSoft).lineLimit(1).minimumScaleFactor(0.7)
+                Text(title).font(Theme.title(10.5 * s)).foregroundColor(Theme.ink).lineLimit(1).minimumScaleFactor(0.6)
+                Text(subtitle).font(Theme.body(8 * s)).foregroundColor(Theme.inkSoft).lineLimit(1).minimumScaleFactor(0.7)
             }
             Spacer(minLength: 2)
             if let o = open {
@@ -738,16 +760,17 @@ struct ValueChip: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             SectionLabel(text: title)
-            Text(value.uppercased()).font(Theme.label(9 * s)).foregroundColor(Theme.ink).lineLimit(1).minimumScaleFactor(0.7)
+            Text(value).font(Theme.label(9 * s)).foregroundColor(Theme.ink).lineLimit(1).minimumScaleFactor(0.7)
         }
         .padding(.horizontal, 8 * s).padding(.vertical, 3 * s)
-        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10 * s, style: .continuous).fill(Theme.inkFaint.opacity(0.6)))
+        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Theme.tileRadius * s, style: .continuous).fill(Theme.cardStrong))
     }
 }
 
-/// Chunky vertical slider (altitude on the stand; the flight throttle later): rounded track, gradient fill,
-/// value readout, quick-set taps at the ends, a haptic tick every 10 %.
+/// Slim vertical slider (stand altitude, flight throttle): thin track, cyan fill, mono readout, quick-set taps at the
+/// ends, a detent tick every 10 % (firmer at the end stops). Drag is relative: it moves the value by the finger's
+/// travel from where it touched, never jumps to the touch point.
 struct VerticalSlider: View {
     @Environment(\.uiScale) private var s
     let title: String
@@ -757,66 +780,75 @@ struct VerticalSlider: View {
     var bottomLabel: String = "0"
     var height: CGFloat = 120
     @State private var lastTick = -1
+    @State private var startValue: Double? = nil
     var body: some View {
-        VStack(spacing: 4 * s) {
+        VStack(spacing: 3 * s) {
             SectionLabel(text: title)
-            Text(valueText).font(Theme.number(10 * s)).monospacedDigit().foregroundColor(Theme.ink).lineLimit(1).minimumScaleFactor(0.6)
+            Text(valueText).font(Theme.number(9.5 * s)).monospacedDigit().foregroundColor(Theme.ink).lineLimit(1).minimumScaleFactor(0.6)
             quick(topLabel, 1)
             GeometryReader { g in
                 let h = g.size.height
+                let f = CGFloat(min(max(value, 0), 1))
                 ZStack(alignment: .bottom) {
-                    Capsule().fill(Theme.inkFaint)
-                    Capsule().fill(Theme.primaryGradient)
-                        .frame(height: max(14 * s, h * CGFloat(min(max(value, 0), 1))))
-                        .shadow(color: Theme.accentBright.opacity(0.5), radius: 4 * s)
+                    RoundedRectangle(cornerRadius: 2 * s).fill(Theme.inkFaint).frame(width: 6 * s)
+                    RoundedRectangle(cornerRadius: 2 * s).fill(Theme.accent).frame(width: 6 * s, height: max(2, h * f))
+                        .shadow(color: Theme.glow, radius: 3 * s)
+                    // thumb line
+                    RoundedRectangle(cornerRadius: 1.5 * s).fill(Theme.ink).frame(width: 22 * s, height: 3 * s)
+                        .offset(y: -(h * f - 1.5 * s))
                 }
+                .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0).onChanged { d in
-                    let v = Double(min(1, max(0, 1 - d.location.y / max(h, 1))))
+                    if startValue == nil { startValue = value }
+                    let v = Double(min(1, max(0, CGFloat(startValue ?? 0) - d.translation.height / max(h, 1))))
                     value = v
-                    // a tick + click every 10 % (pitch rises with the value), a firmer one at the end stops
                     let tick = Int((v * 10).rounded(.down))
                     if tick != lastTick {
                         if lastTick >= 0 { if tick == 0 || tick == 10 { Haptics.lock() } else { Haptics.detent(v) } }
                         lastTick = tick
                     }
-                }.onEnded { _ in lastTick = -1 })
+                }.onEnded { _ in lastTick = -1; startValue = nil })
             }
             .frame(width: 30 * s)
             .frame(height: height * s)
             quick(bottomLabel, 0)
         }
-        .padding(.vertical, 6 * s).padding(.horizontal, 6 * s)
-        .background(RoundedRectangle(cornerRadius: Theme.cardRadius * s, style: .continuous).fill(Theme.card)
-            .shadow(color: Theme.shadow, radius: 6 * s, x: 0, y: 2 * s))
+        .padding(.vertical, 5 * s).padding(.horizontal, 4 * s)
+        .background(Theme.panel(Theme.cardRadius * s))
     }
     private func quick(_ t: String, _ v: Double) -> some View {
         Button {
             Haptics.lock()
             value = v
         } label: {
-            Text(t).font(Theme.label(8 * s)).foregroundColor(Theme.accent)
+            Text(t).font(Theme.number(7.5 * s)).foregroundColor(Theme.accent)
                 .frame(minWidth: 36, minHeight: 24).contentShape(Rectangle())
         }
         .buttonStyle(BouncyStyle())
     }
 }
 
-/// On-screen stick (stand gimbal, TV-1 manual). Output x / y in −1…1 (y up = +); springs back on release.
+/// On-screen stick (stand gimbal, manual flight). Output x / y in −1…1 (y up = +); springs back on release.
 struct Joystick: View {
     @Environment(\.uiScale) private var s
     var title: String = "Gimbal"
     let onChange: (SIMD2<Double>) -> Void
     @State private var knob: CGSize = .zero
     var body: some View {
-        let radius: CGFloat = 40 * s
+        let radius: CGFloat = 38 * s
         ZStack {
-            Circle().fill(Theme.card).shadow(color: Theme.shadow, radius: 6 * s, x: 0, y: 2 * s)
-            Circle().stroke(Theme.inkFaint, lineWidth: 1.5).padding(8 * s)
-            Circle().fill(Theme.primaryGradient).frame(width: 28 * s, height: 28 * s)
-                .shadow(color: Theme.accentBright.opacity(0.6), radius: 5 * s)
+            Circle().fill(Theme.card).overlay(Circle().strokeBorder(Theme.cardStroke, lineWidth: 1))
+            Circle().stroke(Theme.divider, lineWidth: 1).padding(10 * s)
+            Path { p in
+                p.move(to: CGPoint(x: radius, y: 8 * s)); p.addLine(to: CGPoint(x: radius, y: radius * 2 - 8 * s))
+                p.move(to: CGPoint(x: 8 * s, y: radius)); p.addLine(to: CGPoint(x: radius * 2 - 8 * s, y: radius))
+            }
+            .stroke(Theme.divider, lineWidth: 1)
+            Circle().fill(Theme.accent).frame(width: 18 * s, height: 18 * s)
+                .shadow(color: Theme.glow, radius: 4 * s)
                 .offset(knob)
-            VStack { Spacer(); SectionLabel(text: title).padding(.bottom, 3 * s) }
+            VStack { Spacer(); SectionLabel(text: title).padding(.bottom, 2 * s) }
         }
         .frame(width: radius * 2, height: radius * 2)
         .contentShape(Circle())
@@ -906,7 +938,7 @@ struct SceneText: View {
     }
 }
 
-/// Rounded text field (names: actions, the craft).
+/// Text field (names: actions, the craft).
 struct InputField: View {
     @Environment(\.uiScale) private var s
     let placeholder: String
@@ -921,26 +953,28 @@ struct InputField: View {
             .disableAutocorrection(true)
             .submitLabel(.done)
             .onSubmit(onSubmit)
-            .padding(.horizontal, 10 * s)
-            .frame(height: 34 * s)
-            .background(RoundedRectangle(cornerRadius: 10 * s, style: .continuous).fill(Theme.inkFaint.opacity(0.6)))
-            .overlay(RoundedRectangle(cornerRadius: 10 * s, style: .continuous).stroke(Theme.accent.opacity(text.isEmpty ? 0 : 0.6), lineWidth: 1.5))
+            .padding(.horizontal, 8 * s)
+            .frame(height: 30 * s)
+            .background(RoundedRectangle(cornerRadius: Theme.tileRadius * s, style: .continuous).fill(Theme.cardStrong))
+            .overlay(RoundedRectangle(cornerRadius: Theme.tileRadius * s, style: .continuous)
+                .strokeBorder(text.isEmpty ? Theme.cardStroke : Theme.accent.opacity(0.7), lineWidth: 1))
     }
 }
 
-/// Numbered round badge (action groups, stages).
+/// Numbered badge (action groups, stages): small square, mono digit.
 struct NumberBadge: View {
     @Environment(\.uiScale) private var s
     let number: Int
     var tint: Color = Theme.accent
     var size: CGFloat = 18
     var body: some View {
-        Text("\(number)").font(Theme.display(size * 0.56 * s)).foregroundColor(Theme.onAccent)
-            .frame(width: size * s, height: size * s).background(Circle().fill(tint))
+        Text("\(number)").font(Theme.number(size * 0.55 * s)).foregroundColor(Theme.onAccent)
+            .frame(width: size * s, height: size * s)
+            .background(RoundedRectangle(cornerRadius: 3 * s, style: .continuous).fill(tint))
     }
 }
 
-/// Modal card over a soft scrim (tap outside to dismiss): pre-launch check, add-to-action sheet.
+/// Modal panel over a dark scrim (tap outside to dismiss): pre-launch check, sheets, start chooser.
 struct ModalCard<Content: View>: View {
     @Environment(\.uiScale) private var s
     let dismiss: () -> Void
@@ -954,7 +988,7 @@ struct ModalCard<Content: View>: View {
             Theme.scrim.ignoresSafeArea().onTapGesture { Haptics.back(); dismiss() }
             Card(padding: 12) { content }
         }
-        .transition(.scale.combined(with: .opacity))
+        .transition(.opacity.combined(with: .scale(scale: 0.97)))
     }
 }
 
@@ -1010,20 +1044,23 @@ struct HoldTile: View {
 
 private func tileFace(symbol: String, label: String, active: Bool, s: CGFloat) -> some View {
     VStack(spacing: 1) {
-        Image(systemName: symbol).font(Theme.icon(13 * s))
-        Text(label.uppercased()).font(Theme.label(6.5 * s)).lineLimit(1).minimumScaleFactor(0.6)
+        Image(systemName: symbol).font(Theme.icon(12 * s, .light))
+        Text(label.uppercased()).font(Theme.label(5.8 * s)).tracking(0.5).lineLimit(1).minimumScaleFactor(0.6)
     }
-    .foregroundColor(active ? Theme.onAccent : Theme.accent)
-    .frame(width: 44 * s, height: 44 * s)
+    .foregroundColor(active ? Theme.onAccent : Theme.ink)
+    .frame(width: 38 * s, height: 36 * s)
     .background(
         RoundedRectangle(cornerRadius: Theme.buttonRadius * s, style: .continuous)
-            .fill(active ? AnyShapeStyle(Theme.primaryGradient) : AnyShapeStyle(Theme.cardStrong))
-            .shadow(color: active ? Theme.glow : Theme.shadow, radius: 4 * s, x: 0, y: 2 * s)
+            .fill(active ? Theme.accent : Theme.card)
+            .overlay(RoundedRectangle(cornerRadius: Theme.buttonRadius * s, style: .continuous)
+                .strokeBorder(active ? Color.clear : Theme.cardStroke, lineWidth: 1))
+            .shadow(color: active ? Theme.glow : Color.clear, radius: 4 * s)
     )
 }
 
-/// Marker drawn on the steering rings (GameEngine projects them): "pitch" / "heading" = the draggable target knobs
-/// (ring colours), "nose" = where the craft points, "pro" / "retro" = prograde (green) / retrograde.
+/// Marker on the steering rings (GameEngine projects them), Juno style: small flat chevrons / triangles.
+/// "pitch" / "heading" = the draggable target handles (cyan / orange triangles pointing at the ring), "nose" = where
+/// the craft points (small open diamond), "pro" = prograde (green chevron), "retro" = retrograde (pink chevron).
 struct SteeringMarker: View {
     @Environment(\.uiScale) private var s
     let kind: String
@@ -1031,42 +1068,396 @@ struct SteeringMarker: View {
         switch kind {
         case "pitch", "heading":
             let tint: Color = kind == "pitch" ? Theme.accent : Theme.warn
-            Circle().fill(tint)
-                .overlay(Circle().stroke(Theme.onAccent, lineWidth: 2.5))
-                .frame(width: 22 * s, height: 22 * s)
-                .shadow(color: tint.opacity(0.8), radius: 6 * s)
+            MarkerTriangle()
+                .fill(tint)
+                .overlay(MarkerTriangle().stroke(Theme.onScene.opacity(0.55), lineWidth: 0.75))
+                .frame(width: 12 * s, height: 11 * s)
+                .shadow(color: tint.opacity(0.6), radius: 3 * s)
         case "nose":
-            ZStack {
-                Circle().stroke(Theme.onScene, lineWidth: 2).frame(width: 15 * s, height: 15 * s)
-                Circle().fill(Theme.onScene).frame(width: 4 * s, height: 4 * s)
-            }
-            .shadow(color: Theme.sceneShadow, radius: 2)
+            Rectangle().stroke(Theme.onScene, lineWidth: 1.2)
+                .frame(width: 7 * s, height: 7 * s).rotationEffect(.degrees(45))
+                .shadow(color: Theme.sceneShadow, radius: 1.5)
         case "pro":
-            ZStack {
-                Circle().stroke(Theme.good, lineWidth: 2.5).frame(width: 16 * s, height: 16 * s)
-                Circle().fill(Theme.good).frame(width: 4 * s, height: 4 * s)
-                Path { p in
-                    let r: CGFloat = 8 * s, l: CGFloat = 6 * s, c: CGFloat = 14 * s
-                    p.move(to: CGPoint(x: c, y: c - r)); p.addLine(to: CGPoint(x: c, y: c - r - l))
-                    p.move(to: CGPoint(x: c - r, y: c)); p.addLine(to: CGPoint(x: c - r - l, y: c))
-                    p.move(to: CGPoint(x: c + r, y: c)); p.addLine(to: CGPoint(x: c + r + l, y: c))
-                }
-                .stroke(Theme.good, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                .frame(width: 28 * s, height: 28 * s)
-            }
-            .shadow(color: Theme.good.opacity(0.7), radius: 4 * s)
+            MarkerChevron().stroke(Theme.good, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                .frame(width: 12 * s, height: 8 * s)
+                .shadow(color: Theme.good.opacity(0.6), radius: 2.5 * s)
         default:
-            ZStack {
-                Circle().stroke(Theme.danger, lineWidth: 2.5).frame(width: 16 * s, height: 16 * s)
-                Path { p in
-                    let c: CGFloat = 8 * s, d: CGFloat = 4.5 * s
-                    p.move(to: CGPoint(x: c - d, y: c - d)); p.addLine(to: CGPoint(x: c + d, y: c + d))
-                    p.move(to: CGPoint(x: c + d, y: c - d)); p.addLine(to: CGPoint(x: c - d, y: c + d))
-                }
-                .stroke(Theme.danger, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                .frame(width: 16 * s, height: 16 * s)
-            }
-            .shadow(color: Theme.danger.opacity(0.7), radius: 4 * s)
+            MarkerChevron().stroke(Theme.danger, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                .frame(width: 12 * s, height: 8 * s).rotationEffect(.degrees(180))
+                .shadow(color: Theme.danger.opacity(0.6), radius: 2.5 * s)
         }
+    }
+}
+
+/// Flat triangle (steering target handles, gizmo cones).
+struct MarkerTriangle: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.midX, y: r.maxY)); p.addLine(to: CGPoint(x: r.minX, y: r.minY)); p.addLine(to: CGPoint(x: r.maxX, y: r.minY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// Open chevron (prograde / retrograde markers).
+struct MarkerChevron: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX, y: r.maxY)); p.addLine(to: CGPoint(x: r.midX, y: r.minY)); p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
+        return p
+    }
+}
+
+// MARK: Juno-style rails, property panels, tooltips (builder; reusable by any screen)
+
+/// Slim vertical icon rail on a screen edge (Juno): a dark strip holding small square icon buttons.
+struct Rail<Content: View>: View {
+    @Environment(\.uiScale) private var s
+    let content: Content
+    init(@ViewBuilder _ content: () -> Content) { self.content = content() }
+    var body: some View {
+        VStack(spacing: 3 * s) { content }
+            .padding(.vertical, 5 * s)
+            .frame(width: Theme.railWidth * s)
+            .background(Theme.panel(Theme.cardRadius * s))
+    }
+}
+
+/// Rail button: thin line icon, cyan fill when active, optional tiny badge (symmetry ×N). Tooltip on long press.
+struct RailButton: View {
+    @Environment(\.uiScale) private var s
+    let symbol: String
+    var active = false
+    var accent = false                        // the primary glyph (launch ▶) drawn cyan even when idle
+    var badge: String? = nil
+    var enabled = true
+    var toggles = false
+    var tip: String? = nil
+    let action: () -> Void
+    var body: some View {
+        Button {
+            if toggles { Haptics.toggle(!active) } else if Theme.isBackSymbol(symbol) { Haptics.back() } else if accent { Haptics.primary() } else { Haptics.tap() }
+            if let t = tip { Tooltips.shared.show(t) }
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(Theme.icon(accent ? 17 * s : 15 * s, accent ? .medium : .light))
+                .foregroundColor(active ? Theme.onAccent : (accent ? Theme.accent : Theme.ink))
+                .frame(width: (Theme.railButton - 4) * s, height: (Theme.railButton - 4) * s)
+                .background(RoundedRectangle(cornerRadius: (Theme.buttonRadius - 1) * s, style: .continuous)
+                    .fill(active ? Theme.accent : Color.clear)
+                    .shadow(color: active ? Theme.glow : Color.clear, radius: 4 * s))
+                .overlay(alignment: .bottomTrailing) {
+                    if let b = badge {
+                        Text(b).font(Theme.number(6.5 * s)).foregroundColor(active ? Theme.onAccent : Theme.accent)
+                            .padding(.horizontal, 1.5 * s).offset(x: 2 * s, y: 1 * s)
+                    }
+                }
+                .frame(width: Theme.railWidth * s, height: max(Theme.railButton * s, 32))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(BouncyStyle())
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : Theme.dimmed)
+    }
+}
+
+/// Small square toggle (bottom-right cluster: move hand, snap link, undo, redo).
+struct SquareToggle: View {
+    @Environment(\.uiScale) private var s
+    let symbol: String
+    var active = false
+    var enabled = true
+    var toggles = true
+    var tip: String? = nil
+    let action: () -> Void
+    var body: some View {
+        Button {
+            if toggles { Haptics.toggle(!active) } else if Theme.isBackSymbol(symbol) { Haptics.back() } else { Haptics.tap() }
+            if let t = tip { Tooltips.shared.show(t) }
+            action()
+        } label: {
+            Image(systemName: symbol).font(Theme.icon(13 * s, .light))
+                .foregroundColor(active ? Theme.onAccent : Theme.ink)
+                .frame(width: 30 * s, height: 30 * s)
+                .background(RoundedRectangle(cornerRadius: 3 * s, style: .continuous).fill(active ? Theme.accent : Theme.card)
+                    .overlay(RoundedRectangle(cornerRadius: 3 * s, style: .continuous).strokeBorder(active ? Color.clear : Theme.cardStroke, lineWidth: 1)))
+                .frame(minWidth: 38, minHeight: 38)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(BouncyStyle())
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : Theme.dimmed)
+    }
+}
+
+/// Side panel with a tracked small-caps title bar and a close glyph (PART PROPERTIES, STRUCTURAL, STAGES…).
+struct SidePanel<Content: View>: View {
+    @Environment(\.uiScale) private var s
+    let title: String
+    var width: CGFloat = 196
+    var close: (() -> Void)? = nil
+    let content: Content
+    init(title: String, width: CGFloat = 196, close: (() -> Void)? = nil, @ViewBuilder _ content: () -> Content) {
+        self.title = title
+        self.width = width
+        self.close = close
+        self.content = content()
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 2) {
+                CardTitle(text: title)
+                Spacer(minLength: 2)
+                if let c = close { SmallIconButton(symbol: "xmark", action: c).frame(height: 24 * s) }
+            }
+            .padding(.leading, 8 * s)
+            .frame(height: 26 * s)
+            Rectangle().fill(Theme.divider).frame(height: 1)
+            content
+                .padding(.horizontal, 7 * s)
+                .padding(.vertical, 5 * s)
+        }
+        .frame(width: width * s, alignment: .leading)
+        .background(Theme.panel(Theme.cardRadius * s))
+    }
+}
+
+/// Collapsible section inside a properties panel ("▼ RESIZABLE PART"), Juno style: a full-width header strip.
+struct PropSection<Content: View>: View {
+    @Environment(\.uiScale) private var s
+    let title: String
+    @State private var open: Bool
+    let content: Content
+    init(_ title: String, open: Bool = true, @ViewBuilder _ content: () -> Content) {
+        self.title = title
+        self._open = State(initialValue: open)
+        self.content = content()
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4 * s) {
+            Button {
+                Haptics.tap()
+                withAnimation(Theme.spring) { open.toggle() }
+            } label: {
+                HStack(spacing: 5 * s) {
+                    Image(systemName: open ? "arrowtriangle.down.fill" : "arrowtriangle.right.fill")
+                        .font(Theme.icon(6 * s)).foregroundColor(Theme.inkSoft)
+                    Text(title.uppercased()).font(Theme.label(7.5 * s)).tracking(Theme.tracking).foregroundColor(Theme.ink).lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 6 * s)
+                .frame(height: 20 * s)
+                .background(Rectangle().fill(Theme.cardStrong))
+                .frame(minHeight: 30)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open {
+                VStack(alignment: .leading, spacing: 4 * s) { content }
+                    .padding(.horizontal, 3 * s)
+                    .transition(.opacity)
+            }
+        }
+    }
+}
+
+/// Key / value line in a properties panel (Mass 430 kg).
+struct PropRow: View {
+    @Environment(\.uiScale) private var s
+    let k: String
+    let v: String
+    var tint: Color = Theme.ink
+    var tip: String? = nil
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(k).font(Theme.body(8.5 * s)).foregroundColor(Theme.inkSoft).lineLimit(1)
+            Spacer(minLength: 4)
+            Text(v).font(Theme.number(8.5 * s)).monospacedDigit().foregroundColor(tint).lineLimit(1).minimumScaleFactor(0.7)
+        }
+        .frame(minHeight: 18 * s)
+        .contentShape(Rectangle())
+        .onTapGesture { if let t = tip { Tooltips.shared.show(t) } }
+    }
+}
+
+/// "< value >" stepper row (Activation Group < None >, Propellant < Methalox >).
+struct PropStepper: View {
+    @Environment(\.uiScale) private var s
+    let title: String
+    let value: String
+    var tint: Color = Theme.ink
+    var tip: String? = nil
+    let step: (Int) -> Void
+    var body: some View {
+        HStack(spacing: 2 * s) {
+            Text(title).font(Theme.body(8.5 * s)).foregroundColor(Theme.inkSoft).lineLimit(1).minimumScaleFactor(0.7)
+            Spacer(minLength: 2)
+            arrow("chevron.left", -1)
+            Text(value).font(Theme.label(8.5 * s)).foregroundColor(tint).lineLimit(1).minimumScaleFactor(0.6)
+                .frame(minWidth: 64 * s)
+            arrow("chevron.right", 1)
+        }
+        .frame(minHeight: 24 * s)
+    }
+    private func arrow(_ sym: String, _ d: Int) -> some View {
+        Button {
+            Haptics.detent(d > 0 ? 0.7 : 0.4)
+            if let t = tip { Tooltips.shared.show(t) }
+            step(d)
+        } label: {
+            Image(systemName: sym).font(Theme.icon(9 * s, .light)).foregroundColor(Theme.inkSoft)
+                .frame(width: 22 * s, height: 22 * s)
+                .background(RoundedRectangle(cornerRadius: 3 * s).fill(Theme.inkFaint))
+                .frame(minWidth: 32, minHeight: 32).contentShape(Rectangle())
+        }
+        .buttonStyle(BouncyStyle())
+    }
+}
+
+/// Thin cyan slider row with the value at the right (Open Angle 150°). `set(value, phase)`: 0 began, 1 moving,
+/// 2 ended (one undo step per scrub). Tick every 10 %.
+struct PropSlider: View {
+    @Environment(\.uiScale) private var s
+    let title: String
+    let valueText: String
+    let value: Double
+    let range: ClosedRange<Double>
+    var tip: String? = nil
+    let set: (Double, Int) -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(title).font(Theme.body(8.5 * s)).foregroundColor(Theme.inkSoft).lineLimit(1)
+                Spacer()
+                Text(valueText).font(Theme.number(8.5 * s)).monospacedDigit().foregroundColor(Theme.ink)
+            }
+            Slider(value: Binding(get: { min(max(value, range.lowerBound), range.upperBound) }, set: { v in
+                       let span: Double = max(range.upperBound - range.lowerBound, 1e-9)
+                       let a = Int(((value - range.lowerBound) / span * 10).rounded(.down))
+                       let b = Int(((v - range.lowerBound) / span * 10).rounded(.down))
+                       if a != b { Haptics.detent((v - range.lowerBound) / span) }
+                       set(v, 1)
+                   }),
+                   in: range, onEditingChanged: { editing in
+                       if editing, let t = tip { Tooltips.shared.show(t) }
+                       set(value, editing ? 0 : 2)
+                   })
+                .tint(Theme.accent)
+                .controlSize(.mini)
+                .frame(height: 22 * s)
+        }
+    }
+}
+
+/// Switch row (small, cyan when on).
+struct PropToggle: View {
+    @Environment(\.uiScale) private var s
+    let title: String
+    let isOn: Bool
+    var tip: String? = nil
+    let set: (Bool) -> Void
+    var body: some View {
+        Button {
+            Haptics.toggle(!isOn)
+            if let t = tip { Tooltips.shared.show(t) }
+            set(!isOn)
+        } label: {
+            HStack {
+                Text(title).font(Theme.body(8.5 * s)).foregroundColor(Theme.inkSoft).lineLimit(1)
+                Spacer()
+                RoundedRectangle(cornerRadius: 2 * s).fill(isOn ? Theme.accent : Theme.inkFaint)
+                    .frame(width: 14 * s, height: 14 * s)
+                    .overlay(RoundedRectangle(cornerRadius: 2 * s).strokeBorder(Theme.cardStroke, lineWidth: 1))
+            }
+            .frame(minHeight: 28).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Tooltip text shown as a small dark caption at the bottom centre when a setting is touched (Juno).
+final class Tooltips: ObservableObject {
+    static let shared = Tooltips()
+    @Published private(set) var text: String? = nil
+    private var token = 0
+    func show(_ t: String) {
+        token += 1
+        let mine = token
+        text = t
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in
+            guard let self = self, self.token == mine else { return }
+            self.text = nil
+        }
+    }
+}
+
+struct TooltipBar: View {
+    @Environment(\.uiScale) private var s
+    @ObservedObject var tips = Tooltips.shared
+    var body: some View {
+        Group {
+            if let t = tips.text {
+                Text(t).font(Theme.body(8.5 * s)).foregroundColor(Theme.ink).multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .padding(.horizontal, 10 * s).padding(.vertical, 4 * s)
+                    .frame(maxWidth: 300 * s)
+                    .background(Theme.panel(Theme.tileRadius * s))
+                    .transition(.opacity)
+            }
+        }
+        .animation(Theme.spring, value: tips.text)
+        .allowsHitTesting(false)
+    }
+}
+
+/// Part tile in the add-part grid: glyph on a dark square, tiny name.
+struct PartTile: View {
+    @Environment(\.uiScale) private var s
+    let kind: CraftPartKind
+    var engine: EngineModel? = nil
+    var dot: Color? = nil
+    let name: String
+    var carrying = false
+    var body: some View {
+        VStack(spacing: 1) {
+            PartGlyph(kind: kind, engine: engine)
+                .frame(width: 30 * s, height: 30 * s)
+                .overlay(alignment: .bottomTrailing) {
+                    if let d = dot { Circle().fill(d).frame(width: 6 * s, height: 6 * s) }
+                }
+            Text(name).font(Theme.label(6.5 * s)).foregroundColor(Theme.inkSoft).lineLimit(1).minimumScaleFactor(0.6)
+        }
+        .frame(width: 50 * s, height: 50 * s)
+        .background(RoundedRectangle(cornerRadius: Theme.tileRadius * s, style: .continuous)
+            .fill(carrying ? Theme.accentWash : Theme.cardStrong))
+        .overlay(RoundedRectangle(cornerRadius: Theme.tileRadius * s, style: .continuous)
+            .strokeBorder(carrying ? Theme.accent : Theme.cardStroke, lineWidth: 1))
+    }
+}
+
+/// Gizmo cone (Juno handles on the selected part): flat triangle with a soft glow, pointing along `angle` (deg, 0 = up).
+struct GizmoCone: View {
+    @Environment(\.uiScale) private var s
+    var tint: Color = Theme.accent
+    var angle: Double = 0
+    var body: some View {
+        MarkerTriangle().fill(tint)
+            .frame(width: 14 * s, height: 13 * s)
+            .rotationEffect(.degrees(180 + angle))
+            .shadow(color: tint.opacity(0.6), radius: 3 * s)
+    }
+}
+
+/// Small square icon handle in the gizmo cluster (move hand, roll, copy, delete).
+struct GizmoIcon: View {
+    @Environment(\.uiScale) private var s
+    let symbol: String
+    var tint: Color = Theme.ink
+    var body: some View {
+        Image(systemName: symbol).font(Theme.icon(9.5 * s, .regular)).foregroundColor(tint)
+            .frame(width: 20 * s, height: 20 * s)
+            .background(RoundedRectangle(cornerRadius: 3 * s).fill(Theme.card)
+                .overlay(RoundedRectangle(cornerRadius: 3 * s).strokeBorder(Theme.cardStroke, lineWidth: 1)))
     }
 }
