@@ -203,6 +203,17 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     rgb = mix(rgb, foamC, foam);
     alpha = mix(alpha, 1.0, foam);
 
+    // polar sea ice (≳ 74° latitude), broken into floes at the edge
+    float sinLat = dot(up, float3(0.0, 0.43837, -0.89879));
+    float aLat = abs(sinLat);
+    if (aLat > 0.94) {
+        float floes = psFbm(up * 900.0, 3, 0x7a3c1e5u);
+        float ice = smoothstep(0.955, 0.972, aLat + (floes - 0.5) * 0.03);
+        float3 iceC = mix(float3(0.78, 0.84, 0.90), float3(0.93, 0.95, 0.97), floes) * Ein * (1.0 / M_PI_F);
+        rgb = mix(rgb, iceC + skyR * 0.04, ice);
+        alpha = mix(alpha, 1.0, ice);
+    }
+
     // aerial haze, as Terrain.metal (premultiplied: the haze colour is scaled by alpha)
     float camAlt = max(f.earthUp.w, 0.0);
     float column = dist * exp(-0.5 * camAlt / 8000.0);

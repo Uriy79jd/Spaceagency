@@ -1608,8 +1608,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         let pit = box(F9PadSite.center + DVec3(-oh, -pd, -oh), F9PadSite.center + DVec3(oh, 0.5, oh))
         let tc = TV1Site.trenchCenter, th = TV1Site.trenchHalf
         let tr = box(DVec3(tc.x - th.x - 0.02, tc.y - th.y - 1, tc.z - th.z - 0.02), DVec3(tc.x + th.x + 0.02, 0.5, tc.z + th.z + 0.02))
+        // detail-noise origin: camera world mod 4096 m (Double), so the close-range detail stays precise anywhere
+        func wrap(_ x: Double) -> Float { let m = x.truncatingRemainder(dividingBy: 4096); return Float(m < 0 ? m + 4096 : m) }
+        let octaves: Float = quality <= 0 ? 3 : (quality == 1 ? 4 : 5)
         return TerrainParams(cut0Min: pit.0, cut0Max: pit.1, cut1Min: tr.0, cut1Max: tr.1,
-                             earth: SIMD4<Float>((earthCentre - cam).float, Float(PlanetSurface.radius)))
+                             earth: SIMD4<Float>((earthCentre - cam).float, Float(PlanetSurface.radius)),
+                             detail: SIMD4<Float>(wrap(cam.x), wrap(cam.y), wrap(cam.z), octaves))
     }
 
     private func plumeUniforms(_ fs: FrameState, _ inst: PlumeInstance, mode: Int, steps: Int) -> PlumeUniforms {

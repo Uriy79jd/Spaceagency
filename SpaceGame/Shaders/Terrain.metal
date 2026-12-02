@@ -17,6 +17,7 @@ struct TerrainParams {
     float4 cut0Min, cut0Max;    // camera-relative AABBs cut out of the terrain (F9 flame pit, TV-1 trench)
     float4 cut1Min, cut1Max;
     float4 earth;               // xyz Earth centre camera-relative, w radius
+    float4 detail;              // xyz camera world mod 4096 m (detail-noise origin), w detail octaves (tier)
 };
 
 struct TerrainVOut {
@@ -43,6 +44,54 @@ vertex TerrainVOut terrainVertex(uint vid [[vertex_id]],
     o.h = v.pos.w;
     o.slope = v.nrm.w;
     return o;
+}
+
+// ---- close-range detail: tileable value noise with analytic gradient (period 4096 m, camera origin mod 4096) ----
+// iq's formulation; returns (value 0..1, d/dx, d/dy, d/dz) in noise-cell units.
+inline float4 tNoiseD(float3 p, int period, uint seed) {
+    float3 fl = floor(p);
+    float3 f = p - fl;
+    int3 i0 = int3(fl);
+    i0 = ((i0 % period) + period) % period;
+    int3 i1 = (i0 + 1) % period;
+    float3 u = f * f * (3.0 - 2.0 * f);
+    float3 du = 6.0 * f * (1.0 - f);
+    float a = psHash(i0.x, i0.y, i0.z, seed), b = psHash(i1.x, i0.y, i0.z, seed);
+    float c = psHash(i0.x, i1.y, i0.z, seed), d = psHash(i1.x, i1.y, i0.z, seed);
+    float e = psHash(i0.x, i0.y, i1.z, seed), g1 = psHash(i1.x, i0.y, i1.z, seed);
+    float g = psHash(i0.x, i1.y, i1.z, seed), h = psHash(i1.x, i1.y, i1.z, seed);
+    float k1 = b - a, k2 = c - a, k3 = e - a, k4 = a - b - c + d, k5 = a - c - e + g, k6 = a - b - e + g1;
+    float k7 = -a + b + c - d + e - g1 - g + h;
+    float v = a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z;
+    float3 dv = du * float3(k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z,
+                            k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x,
+                            k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y);
+    return float4(v, dv);
+}
+
+/// Detail fbm at world point q (= camera mod 4096 + camera-relative position): cells 64, 16, 4, 1, 0.25 m, each
+/// faded out once it is smaller than ~1.5 px (footprint m/px). Returns (value −0.5..0.5 weighted, gradient per metre).
+inline float4 terrainDetail(float3 q, float footprint, int octaves, uint seed) {
+    float4 acc = float4(0.0);
+    float cell = 64.0, amp = 0.5;
+    for (int o = 0; o < 5; o++) {
+        if (o >= octaves) break;
+        float w = 1.0 - smoothstep(cell * 0.25, cell * 0.7, footprint);
+        if (w > 0.0) {
+            float4 n = tNoiseD(q / cell, int(4096.0 / cell + 0.5), seed + uint(o) * 0x9e3779b9u);
+            acc += float4(n.x - 0.5, n.yzw / cell) * (amp * w);
+        }
+        cell *= 0.25;
+        amp *= 0.55;
+    }
+    return acc;
+}
+
+/// Snow line (m) for the sine of the latitude: ~5.2 km in the tropics, ~3 km at 45°, at sea level by ~72°.
+inline float snowLine(float sinLat) {
+    float lat = asin(clamp(abs(sinLat), 0.0, 1.0)) * (180.0 / M_PI_F);
+    float x = clamp(lat / 72.0, 0.0, 1.0);
+    return 5200.0 * (1.0 - x * sqrt(x));
 }
 
 inline bool inBox(float3 p, float4 lo, float4 hi) {
@@ -76,29 +125,85 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
     float h = in.h;
     float flatness = clamp(in.slope, 0.0, 1.0);
 
-    // ---- placeholder albedo by height / slope ----
-    float3 sand = float3(0.62, 0.55, 0.40);
+    // ---- materials: seafloor, wet / dry sand, dunes, grass & scrub, alpine, rock (strata), snow, polar ice ----
+    float3 n = normalize(in.worldPos - tp.earth.xyz);                    // Earth-centred direction (pad frame)
+    float sinLat = dot(n, float3(0.0, 0.43837, -0.89879));               // pad at 26.0° N (F9Frames.padLatitude)
+    float xd = fma(0.45, n.x, 0.893 * n.z) * tp.earth.w;                  // metres toward the pad's beach
+    float padW = 1.0 - psSmooth(8.869e-07, 253685.25, psPadDist2(n));
+    float dist = length(in.worldPos);
+    float pixAng = 2.0 / max(f.proj[1][1] * f.screen.y, 1.0);
+    float footprint = dist * pixAng / sqrt(max(abs(dot(V, N)), 0.05));
+    float3 q = tp.detail.xyz + in.worldPos;
+    int oct = int(tp.detail.w + 0.5);
+    float4 dA = terrainDetail(q, footprint, oct, 0x51ed270bu);           // albedo / bump detail
+    float macro = tNoiseD(q / 256.0, 16, 0x2545f491u).x;                  // ~250 m patches (period 16 cells = 4096 m)
+    float tme = f.sky.z;
+
+    float3 sandDry = float3(0.78, 0.70, 0.53);
+    float3 sandWet = float3(0.36, 0.31, 0.23);
     float3 grass = float3(0.20, 0.24, 0.10);
-    float3 scrub = float3(0.30, 0.26, 0.16);
+    float3 scrub = float3(0.31, 0.27, 0.16);
+    float3 alpine = float3(0.17, 0.20, 0.11);
     float3 rock = float3(0.36, 0.33, 0.30);
+    float3 rockDark = float3(0.22, 0.21, 0.20);
+    float3 snowC = float3(0.90, 0.92, 0.96);
     float rough = 0.92;
+    float bump = 0.0;
     float3 alb;
     if (h < -0.1) {
-        // seafloor (solid ground under the water): sand on the shelf, darkening + blue-green with depth (no water yet)
+        // seafloor: rippled sand on the shelf, darkening + blue-green with depth, rock on steep slopes
         float dep = -h;
-        alb = mix(sand, float3(0.30, 0.30, 0.26), smoothstep(5.0, 120.0, dep));
+        alb = mix(sandWet * 1.15, float3(0.30, 0.30, 0.26), smoothstep(5.0, 120.0, dep));
         alb = mix(alb, float3(0.04, 0.10, 0.14), smoothstep(20.0, 1500.0, dep));
         alb = mix(alb, rock * 0.6, (1.0 - smoothstep(0.80, 0.92, flatness)) * 0.6);
+        alb *= 0.9 + 0.35 * dA.x;
+        rough = 0.6;
+        bump = 0.6 * (1.0 - smoothstep(2.0, 12.0, dep));
     } else {
-        float beach = 1.0 - smoothstep(1.5, 6.0, h);                    // sand strip at the coast
-        alb = mix(grass, scrub, smoothstep(40.0, 300.0, h));
-        alb = mix(alb, sand, beach);
-        float rocky = 1.0 - smoothstep(0.72, 0.86, flatness);              // steep slopes show rock
-        rocky = max(rocky, smoothstep(900.0, 1200.0, h) * (1.0 - smoothstep(0.95, 0.99, flatness) * 0.5));
-        alb = mix(alb, rock, rocky);
-        rough = mix(0.92, 0.80, rocky);
+        // lowland vegetation with macro patches (greener hollows, drier rises)
+        float veg = smoothstep(0.30, 0.70, macro + dA.x * 0.6);
+        alb = mix(scrub, grass, veg);
+        alb = mix(alb, scrub * 1.1, smoothstep(40.0, 300.0, h) * 0.6);
+        alb = mix(alb, alpine, smoothstep(900.0, 1800.0, h));            // darker montane forest / meadow
+        bump = 0.35;
+        // sand: the pad's dunes + beach, and a beach strip on every other coast
+        float sandy = padW > 0.5 ? smoothstep(214.0, 232.0, xd) : 1.0 - smoothstep(1.5, 6.0, h + dA.x * 3.0);
+        float duneGrass = padW > 0.5 ? smoothstep(222.0, 240.0, xd) * (1.0 - smoothstep(300.0, 322.0, xd)) : 0.0;
+        float3 sand = sandDry * (0.92 + 0.3 * dA.x) * mix(1.0, 0.93, macro);
+        sand = mix(sand, mix(sand, float3(0.50, 0.50, 0.30), 0.55), duneGrass * smoothstep(0.45, 0.7, macro + dA.x));
+        // wet sand: the swash zone just above the waterline, breathing with the surf (as Ocean.metal's runup)
+        float wetTop = 0.30 + 0.25 * (0.5 + 0.5 * sin(tme * 0.45 + dA.x * 3.0));
+        float wet = 1.0 - smoothstep(wetTop, wetTop + 0.35, h);
+        sand = mix(sand, sandWet, wet);
+        alb = mix(alb, sand, sandy);
+        rough = mix(rough, mix(0.85, 0.28, wet), sandy);
+        bump = mix(bump, mix(0.9, 0.4, wet), sandy);
+        // rock: steep faces + high ground, with strata bands and darker veins
+        float steep = 1.0 - smoothstep(0.66, 0.84, flatness + dA.x * 0.12);
+        float high = smoothstep(1800.0, 2800.0, h + dA.x * 400.0) * (1.0 - smoothstep(0.93, 0.99, flatness) * 0.6);
+        float rocky = max(steep, high);
+        float strata = 0.5 + 0.5 * sin(h * 0.045 + dA.x * 6.0 + macro * 9.0);
+        float3 rk = mix(rockDark, rock, strata) * (0.85 + 0.4 * dA.x);
+        rk = mix(rk, rk * float3(1.08, 0.98, 0.88), macro);              // iron-stained patches
+        alb = mix(alb, rk, rocky);
+        rough = mix(rough, 0.78, rocky);
+        bump = mix(bump, 1.4, rocky);
+        // snow & ice: above the latitude snow line on flat-ish ground (steep faces stay rock), polar caps everywhere
+        float sl = snowLine(sinLat);
+        float lineN = sl - 220.0 + (dA.x + macro - 0.5) * 520.0;
+        float snowAlt = smoothstep(lineN, lineN + 260.0, h);
+        float snowSlope = smoothstep(0.55, 0.78, flatness + dA.x * 0.15);
+        float polar = smoothstep(0.92, 0.955, abs(sinLat) + (macro - 0.5) * 0.03);
+        float snow = clamp(max(snowAlt * snowSlope, polar * max(snowSlope, 0.6)), 0.0, 1.0);
+        float3 sn = snowC * (0.94 + 0.12 * dA.x);
+        sn = mix(sn, float3(0.80, 0.88, 0.97), polar * 0.35 * (1.0 - macro));   // blue glacier ice in the caps
+        alb = mix(alb, sn, snow);
+        rough = mix(rough, 0.5, snow);
+        bump = mix(bump, 0.25, snow);
     }
-
+    // detail normal: bump the interpolated normal with the detail gradient (tangential part only)
+    float3 gD = dA.yzw;
+    N = normalize(N - bump * 2.2 * (gD - N * dot(gD, N)));
     float NoV = clamp(dot(N, V), 1e-4, 1.0);
     float a = rough * rough;
     float3 f0 = float3(0.04);
@@ -127,7 +232,6 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
 
     // aerial haze: PBR.metal's outdoor fog (0.0015 /m, 70 %) scaled by the air density along the ray, so the
     // ground near the pad matches the site meshes and the planet seen from orbit is not washed out
-    float dist = length(in.worldPos);
     float camAlt = max(f.earthUp.w, 0.0);
     float avgAlt = 0.5 * (camAlt + max(h, 0.0));
     float column = dist * exp(-avgAlt / 8000.0);

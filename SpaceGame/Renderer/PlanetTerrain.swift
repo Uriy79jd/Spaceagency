@@ -36,6 +36,7 @@ struct TerrainParams {
     var cut1Min: SIMD4<Float>
     var cut1Max: SIMD4<Float>
     var earth: SIMD4<Float>   // xyz Earth centre camera-relative, w radius
+    var detail: SIMD4<Float>  // xyz camera world position mod 4096 m (detail-noise origin), w detail octaves (tier: 3/4/5)
 }
 
 final class PlanetTerrain {
