@@ -1,0 +1,64 @@
+import Foundation
+import simd
+
+// Manual flight (Juno-style, Ren 2026-12-02): the player's throttle, target attitude (steering rings), roll, RCS
+// translation and stage, read by F9Flight (F9Flight.swift, "manual flight" extension). Foundation + simd only; the
+// renderer (steering rings) and the UI (throttle slider, Stage, AP toggle) read and write it through GameEngine.
+// `F9Flight.manual == nil` is the autopilot path, untouched (the TSR harness cases stay byte-identical).
+
+/// What the player commands while the autopilot is off.
+struct ManualInput: Equatable {
+    /// 0…1 of the stage's engines (0 = shut down; any value above 0 runs at least the engine's minimum throttle).
+    var throttle: Double = 1
+    /// Target nose direction in the local horizon frame of the vehicle: pitch above the horizon (−90…90°), heading
+    /// from north, clockwise (0…360°). The attitude controller turns the craft to it and holds it.
+    var targetPitchDeg: Double = 90
+    var targetHeadingDeg: Double = 90
+    /// Roll about the nose relative to the autopilot's roll reference (no jump at handoff), degrees.
+    var targetRollDeg: Double = 0
+    /// Rate commands −1…1 (optional joysticks / roll buttons): x pitch up, y heading right, z roll right. They move the
+    /// target; releasing holds where it is (SAS-style).
+    var stick = DVec3.zero
+    /// RCS translation, body axes −1…1 (x, y = nose, z).
+    var translate = DVec3.zero
+    /// RCS valves on (the RCS toggle). Off: gimbal + reaction torque only.
+    var rcs = true
+}
+
+/// A nose direction in the local horizon frame.
+struct AttitudeAngles: Equatable {
+    var pitchDeg: Double
+    var headingDeg: Double
+}
+
+enum ManualTuning {
+    static let maxRate = 0.12                  // rad/s turn-rate cap (~7°/s)
+    static let rateGain = 2.5                  // 1/s, rate error → angular acceleration
+    static let brakeShare = 0.5                // plan the stop with half the available angular acceleration
+    static let wheelAccel = 0.02               // rad/s² reaction-torque authority per axis (a little help, engines off)
+    static let rcsAssist = 0.5                 // engines firing: share of the turn torque the RCS takes while turning
+    static let rcsAssistAngle = 1.5 * Double.pi / 180   // … when the error is above this
+    static let stickRateDeg = 25.0             // °/s target motion at full stick
+    static let rollRateDeg = 20.0              // °/s target roll at full roll input
+    static let stageSepDelay = 1.0             // s from the player's MECO to the separation pushers
+    static let upperLightDelay = 2.0           // s after separation before the upper stage may light (clear of the booster)
+    static let surfaceFrameAltitude = 30_000.0 // m: below, prograde = air-relative velocity; above, orbital
+    static let translateShare = 0.5            // share of the summed RCS force a full translation asks for
+}
+
+/// Where a launch happens (sim-side hook for the queued launch-site picker: Earth sites first, other bodies later).
+/// F9Frames still flies from Starbase only; this is the type the picker and a future configurable frame will share.
+struct LaunchLocation: Equatable, Identifiable {
+    let id: String
+    let name: String
+    let body: String                           // "earth" (later "moon", …)
+    let latitudeDeg: Double
+    let longitudeDeg: Double
+    let elevationM: Double
+
+    static let starbase = LaunchLocation(id: "starbase", name: "Starbase, Texas", body: "earth",
+                                         latitudeDeg: F9Frames.padLatitude * 180 / Double.pi,
+                                         longitudeDeg: F9Frames.padLongitude * 180 / Double.pi, elevationM: 0)
+    /// Sites the sim can fly from today.
+    static let available: [LaunchLocation] = [.starbase]
+}

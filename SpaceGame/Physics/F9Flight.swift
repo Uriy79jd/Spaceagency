@@ -273,6 +273,9 @@ final class F9Body {
     var heatFlux: Double = 0                   // W/m², stagnation (Sutton–Graves, 1 m nose radius) on the leading end
     var plasma: Double = 0                     // 0..1 shock-layer glow strength, smoothed (fades in/out over ~0.6 s)
     var leadingTemp: Double = 290              // K, lumped skin/bell temperature of the leading end (radiates)
+    /// Manual flight only: reaction-torque (wheel) torque this step, body frame (the autopilot never sets it).
+    var wheelTorque = DVec3.zero
+    var wheelActive = false
 
     init(name: String, segments: [F9Segment]) {
         self.name = name
@@ -495,6 +498,15 @@ final class F9Flight {
     private(set) var mecoInfo: F9Telemetry? = nil
     private(set) var sesInfo: F9Telemetry? = nil
     private(set) var secoInfo: F9Telemetry? = nil
+    /// Manual flight (ManualControl.swift): nil = the autopilot flies. Set through setAutopilot / the manual API.
+    var manual: ManualInput? = nil
+    /// Autopilot switched off before liftoff: the hold-down / ignition sequence runs, manual takes over at liftoff.
+    private(set) var manualPending = false
+    /// Autopilot re-engaged with the stage's engines relighting: MECO / SES checks wait until this time.
+    private var apGraceUntil = -1.0
+    private var apResumeS2 = false
+    /// Player staged in manual: separation pushers fire at this time (after the booster tail-off).
+    private var manualSepAt: Double? = nil
     /// Test hooks: (T+ seconds, action) run inside step() once T+ passes.
     var scheduled: [(Double, (F9Flight) -> Void)] = []
     private var accumulator = 0.0
@@ -585,7 +597,7 @@ final class F9Flight {
     /// Every part the player can act on, with its state and the actions that fit it now.
     var parts: [F9PartInfo] {
         var out: [F9PartInfo] = []
-        let boosting = ["vertical", "pitchKick", "gravityTurn", "guidedAscent"].contains(phase)
+        let boosting = ["vertical", "pitchKick", "gravityTurn", "guidedAscent", "manual"].contains(phase)
         for e in engines {
             let st: String = !e.enabled ? "disabled" : (e.running ? "running" : (e.sim.phase == .safed ? "off" : e.sim.phase.rawValue))
             let isB = e.segment === segB
@@ -680,6 +692,7 @@ final class F9Flight {
             return true
         case .separate, .deploy:
             if id == "fairing" || id.hasPrefix("fairing") { guard fairing == "attached" else { return false }; separateFairing(by: "player"); return true }
+            if id == "interstage" && phase == "manual" { return manualStageSeparation() }
             if id == "interstage" {
                 guard bodyU == nil, ["vertical", "pitchKick", "gravityTurn", "guidedAscent"].contains(phase) else { return false }
                 // early staging: MECO now, the autopilot separates after the usual 2 s coast and flies S2 from there
@@ -766,7 +779,7 @@ final class F9Flight {
             scheduled = keep + scheduled
         }
         for t in thrusters { t.duty = 0 }
-        autopilot(dt)
+        if manual != nil || (manualPending && tLiftoff != nil) { manualControl(dt) } else { autopilot(dt) }
         syncUpperEngines()
         boosterAttitude()
         for e in engines where e.throttleLimit < 1 {
@@ -833,6 +846,7 @@ final class F9Flight {
             t.segment.n2 = max(0, t.segment.n2 - used)
             n2Used += used
         }
+        if b.wheelActive { Tb += b.wheelTorque }
         let (fa, ta) = aero(b, comW: comW, com: com)
         updateHeating(b, dt)
         fng += fa
@@ -1175,10 +1189,13 @@ final class F9Flight {
                 rv.sim.throttleCmd = 1.0
                 rv.sim.requestRelight()
             }
-            if rv.sim.phase == .mainIgnition && ses == nil {
-                ses = time
-                sesInfo = snapshot(ub)
-                event("SES", "Second-stage engine start")
+            if rv.sim.phase == .mainIgnition && (ses == nil || apResumeS2) {
+                if ses == nil {
+                    ses = time
+                    sesInfo = snapshot(ub)
+                    event("SES", "Second-stage engine start")
+                }
+                apResumeS2 = false
                 pegInit()
                 enterPhase("s2Burn")
             }
@@ -1275,7 +1292,7 @@ final class F9Flight {
         boosterThrottle(b)
         attitudeControl(b, d, dt)
         let anyRunning = boosterEngines.contains { $0.running }
-        if (ph != "vertical" && usable(segB, reserve: F9Tuning.mecoReserve) <= 0) || !anyRunning {
+        if (ph != "vertical" && usable(segB, reserve: F9Tuning.mecoReserve) <= 0) || (!anyRunning && time >= apGraceUntil) {
             for e in boosterEngines { e.sim.requestShutdown() }
             meco = time
             mecoInfo = snapshot(b)
@@ -1955,5 +1972,406 @@ final class F9Flight {
         var d: [String: Double] = [:]
         for t in thrusters { d[t.id] = t.duty }
         return d
+    }
+}
+
+// MARK: - manual flight (Juno-style controls; ManualControl.swift)
+//
+// Autopilot off: the player's throttle drives the current stage's engines, the steering rings set a target attitude
+// the controller turns to and holds (gimbal while the engines fire with the RCS blending in to help turn; RCS +
+// reaction torque with the engines off), STAGE separates / jettisons / deploys, RCS translation pushes along the
+// body axes. Any player input hands off from the autopilot (GameEngine); engageAutopilot() picks the mission up from
+// the current state. Not mirrored in tools/tsr_harness/tsr_model.py (the autopilot path is; manual never runs there).
+
+extension F9Flight {
+    /// True while the autopilot flies (no manual input, none pending for liftoff).
+    var autopilotOn: Bool { manual == nil && !manualPending }
+
+    /// Local horizon frame at an ECI position: up, north, east.
+    static func localFrame(_ p: DVec3) -> (up: DVec3, north: DVec3, east: DVec3) {
+        let up: DVec3 = simd_normalize(p)
+        var east: DVec3 = simd_cross(DVec3(0, 0, 1), up)
+        if simd_length(east) < 1e-9 { east = DVec3(0, 1, 0) }
+        east = simd_normalize(east)
+        let north: DVec3 = simd_cross(up, east)
+        return (up, north, east)
+    }
+
+    /// Unit ECI direction of (pitch above the horizon, heading from north) at an ECI position.
+    static func direction(_ a: AttitudeAngles, at p: DVec3) -> DVec3 {
+        let f = localFrame(p)
+        let pr: Double = a.pitchDeg * Double.pi / 180
+        let hr: Double = a.headingDeg * Double.pi / 180
+        let horiz: DVec3 = f.north * cos(hr) + f.east * sin(hr)
+        let v: DVec3 = f.up * sin(pr) + horiz * cos(pr)
+        return simd_normalize(v)
+    }
+
+    /// Pitch / heading of an ECI direction at an ECI position.
+    static func angles(of d: DVec3, at p: DVec3) -> AttitudeAngles {
+        let f = localFrame(p)
+        let u: DVec3 = simd_normalize(d)
+        let pitch: Double = asin(clampd(simd_dot(u, f.up), -1, 1)) * 180 / Double.pi
+        var hdg: Double = atan2(simd_dot(u, f.east), simd_dot(u, f.north)) * 180 / Double.pi
+        if hdg < 0 { hdg += 360 }
+        return AttitudeAngles(pitchDeg: pitch, headingDeg: hdg)
+    }
+
+    /// The vehicle the player flies (stack, then the upper stage).
+    var controlledBody: F9Body { activeBody }
+
+    /// Nose direction of the controlled vehicle.
+    var noseAngles: AttitudeAngles {
+        let b = controlledBody
+        return F9Flight.angles(of: simd_act(b.orientation, DVec3(0, 1, 0)), at: b.comWorld)
+    }
+
+    /// Prograde of the controlled vehicle: air-relative below ManualTuning.surfaceFrameAltitude, orbital above.
+    /// nil when it is (almost) not moving. Retrograde = the opposite direction.
+    var prograde: (angles: AttitudeAngles, surface: Bool)? {
+        let b = controlledBody
+        let surface = b.altitude < ManualTuning.surfaceFrameAltitude
+        let v: DVec3 = surface ? airVelocity(b) : b.velocity
+        if simd_length(v) < 2 { return nil }
+        return (F9Flight.angles(of: v, at: b.comWorld), surface)
+    }
+
+    static func retrograde(_ a: AttitudeAngles) -> AttitudeAngles {
+        var h: Double = a.headingDeg + 180
+        if h >= 360 { h -= 360 }
+        return AttitudeAngles(pitchDeg: -a.pitchDeg, headingDeg: h)
+    }
+
+    /// Roll of body b about its nose from the autopilot's roll reference (degrees).
+    func rollDeg(_ b: F9Body) -> Double {
+        let yw: DVec3 = simd_act(b.orientation, DVec3(0, 1, 0))
+        let zw: DVec3 = simd_act(b.orientation, DVec3(0, 0, 1))
+        let zref: DVec3 = -nHat
+        var zt: DVec3 = zref - yw * simd_dot(zref, yw)
+        if simd_length(zt) < 1e-6 { return 0 }
+        zt = simd_normalize(zt)
+        return atan2(simd_dot(simd_cross(zt, zw), yw), simd_dot(zt, zw)) * 180 / Double.pi
+    }
+
+    /// Is any engine of the controlled vehicle making thrust?
+    var controlledThrusting: Bool {
+        let b = controlledBody
+        return engines.contains { b.contains($0.segment) && $0.sim.thrust > 0 }
+    }
+
+    /// Engines the throttle drives: the booster while stacked, the upper stage after separation.
+    private var stageSegment: F9Segment { bodyU == nil ? segB : segU }
+
+    /// Player throttle as the engines see it (0…1, nil before any manual input).
+    var stageThrottleCommand: Double {
+        let seg = stageSegment
+        let e = engines.first { $0.segment === seg && $0.enabled && ($0.sim.phase.isRunning || $0.sim.phase.isStarting) }
+        return e?.sim.throttleCmd ?? 0
+    }
+
+    /// Autopilot toggle. Off: manual from now (or from liftoff when still on the pad). On: re-plan from here.
+    func setAutopilot(_ on: Bool) {
+        if on {
+            if manual == nil && !manualPending { return }
+            manualPending = false
+            if manual != nil { engageAutopilot() }
+            return
+        }
+        guard manual == nil else { return }
+        if tLiftoff == nil { manualPending = true; return }
+        takeManual()
+    }
+
+    /// Hand the controls to the player, seeded from the current state (no jump in attitude or throttle).
+    private func takeManual() {
+        let b = controlledBody
+        var m = ManualInput()
+        let nose = noseAngles
+        m.targetPitchDeg = nose.pitchDeg
+        m.targetHeadingDeg = nose.headingDeg
+        m.targetRollDeg = rollDeg(b)
+        let seg = stageSegment
+        let run = engines.first { $0.segment === seg && $0.enabled && ($0.sim.phase.isRunning || $0.sim.phase.isStarting) }
+        m.throttle = run.map { clampd($0.sim.throttleCmd, 0, 1) } ?? 0
+        m.rcs = thrusters.contains { $0.enabled }
+        manual = m
+        manualPending = false
+        if phase == "mecoCoast" && bodyU == nil { manualSepAt = time + max(0, 2.0 - phaseT) }
+        enterPhase("manual")
+        event("manual", "Autopilot off: manual control")
+    }
+
+    /// Autopilot back on: pick the mission up from the current state (booster ascent, staging, S2 burn / coast).
+    private func engageAutopilot() {
+        manual = nil
+        for bd in bodies { bd.wheelActive = false; bd.wheelTorque = .zero }
+        let b = controlledBody
+        cmdDir = simd_act(b.orientation, DVec3(0, 1, 0))
+        if bodyU == nil {
+            if manualSepAt != nil || usable(segB, reserve: F9Tuning.mecoReserve) <= 0 {
+                manualSepAt = nil
+                for e in boosterEngines { e.sim.requestShutdown() }
+                if meco == nil { meco = time; mecoInfo = snapshot(b) }
+                enterPhase("mecoCoast")
+            } else {
+                for e in boosterEngines where e.enabled && !(e.sim.phase.isRunning || e.sim.phase.isStarting) {
+                    e.sim.requestRelight()
+                    apGraceUntil = time + 6
+                }
+                if b.altitude > F9Tuning.guidedAlt {
+                    let (rhat, thHat) = planeFrame(b.comWorld)
+                    gammaRef = atan2(simd_dot(b.velocity, rhat), simd_dot(b.velocity, thHat))
+                    enterPhase("guidedAscent")
+                } else {
+                    enterPhase("gravityTurn")
+                }
+            }
+            event("manual", "Autopilot on: booster ascent resumes from here")
+            return
+        }
+        let rv = rvac
+        let ap = F9Frames.apsides(b.comWorld, b.velocity)
+        let tgtAlt: Double = rT - F9Frames.earthRadius
+        if rv.sim.phase.isRunning {
+            if ses == nil { ses = time; sesInfo = snapshot(b) }
+            pegInit()
+            enterPhase("s2Burn")
+            event("manual", "Autopilot on: second-stage guidance re-planned from here")
+        } else if let peri = ap.periapsis, peri >= tgtAlt - F9Tuning.circTol {
+            secoChecked = true
+            if seco == nil { seco = time }
+            enterPhase(payloadSep ? "done" : "secoCoast")
+            event("manual", "Autopilot on: in orbit, holding attitude")
+        } else if let apo = ap.apoapsis, apo >= tgtAlt - F9Tuning.circTol, rv.enabled, usable(segU, reserve: 0) > 0 {
+            enterPhase("circCoast")
+            event("manual", "Autopilot on: coast to apoapsis and circularize")
+        } else if rv.enabled && usable(segU, reserve: 0) > 0 {
+            apResumeS2 = true
+            enterPhase("s2Coast")
+            phaseT = 4.5
+            event("manual", "Autopilot on: second-stage relight, guidance re-plans")
+        } else {
+            enterPhase("done")
+            event("manual", "Autopilot on: no propellant left, holding attitude")
+        }
+    }
+
+    /// STAGE: next event of the vehicle. On the pad = launch; stacked = MECO + separation; then the fairing, then the
+    /// payload. Returns what happened ("launch", "stage", "fairing", "payload") or nil when nothing is left.
+    @discardableResult
+    func stage() -> String? {
+        if phase == "idle" { launch(); return "launch" }
+        guard tLiftoff != nil else { return nil }
+        if bodyU == nil {
+            if manualSepAt != nil { return nil }
+            if manual == nil { return perform(.separate, on: "interstage") ? "stage" : nil }
+            return manualStageSeparation() ? "stage" : nil
+        }
+        if fairing == "attached" { separateFairing(by: "player"); return "fairing" }
+        if !payloadSep, fairing == "separated", let ub = bodyU, ub.contains(segP) {
+            payloadSeparation()
+            paySepT = time
+            event("payloadSep", "Payload deployed (player)")
+            if manual == nil { enterPhase("done") }
+            return "payload"
+        }
+        return nil
+    }
+
+    /// Manual staging: MECO now, separation pushers after the tail-off (ManualTuning.stageSepDelay).
+    fileprivate func manualStageSeparation() -> Bool {
+        guard bodyU == nil, manualSepAt == nil else { return false }
+        for e in boosterEngines { e.sim.requestShutdown() }
+        if meco == nil {
+            meco = time
+            mecoInfo = snapshot(bodies[0])
+        }
+        event("MECO", "MECO (player staging): booster engines shut down")
+        manualSepAt = time + ManualTuning.stageSepDelay
+        return true
+    }
+
+    /// One manual control step (replaces autopilot(dt) while the player flies).
+    fileprivate func manualControl(_ dt: Double) {
+        if manual == nil { takeManual() }
+        guard var m = manual else { return }
+        // the stick / roll buttons move the target
+        if simd_length(m.stick) > 0.001 {
+            let k: Double = ManualTuning.stickRateDeg * dt
+            m.targetPitchDeg = clampd(m.targetPitchDeg + m.stick.x * k, -90, 90)
+            var h: Double = m.targetHeadingDeg + m.stick.y * k
+            h = h.truncatingRemainder(dividingBy: 360)
+            if h < 0 { h += 360 }
+            m.targetHeadingDeg = h
+            var r: Double = m.targetRollDeg + m.stick.z * ManualTuning.rollRateDeg * dt
+            if r > 180 { r -= 360 }
+            if r < -180 { r += 360 }
+            m.targetRollDeg = r
+            manual = m
+        }
+        if let ts = manualSepAt, time >= ts, bodyU == nil {
+            manualSepAt = nil
+            stageSeparation()
+            sep = time
+            event("stageSep", "Stage separation (player)")
+        }
+        let b = controlledBody
+        manualEngines(m)
+        let rv = rvac
+        if bodyU != nil && ses == nil && rv.sim.phase == .mainIgnition {
+            ses = time
+            sesInfo = snapshot(b)
+            event("SES", "Second-stage engine start")
+        }
+        let starting = engines.contains { b.contains($0.segment) && $0.segment === stageSegment && $0.sim.phase.isStarting && !$0.sim.phase.isRunning }
+        manualAttitude(b, m, dt, ullage: starting && bodyU != nil)
+    }
+
+    /// Throttle → the current stage's engines: 0 shuts them down, above 0 runs (relighting when needed), out of
+    /// propellant shuts them down. Extra upper-stage engines follow the lead one (syncUpperEngines).
+    private func manualEngines(_ m: ManualInput) {
+        let seg = stageSegment
+        let thr: Double = clampd(m.throttle, 0, 1)
+        let fuel: Bool = usable(seg, reserve: 0) > 0
+        let upperClear: Bool = seg !== segU || time - (sep ?? -1e9) >= ManualTuning.upperLightDelay
+        for e in engines where e.segment === seg && e.enabled {
+            if seg === segU && e !== rvac { continue }
+            if thr <= 0.001 || !fuel {
+                if e.sim.phase.isRunning || e.sim.phase.isStarting { e.sim.requestShutdown() }
+                continue
+            }
+            e.sim.throttleCmd = max(thr, e.sim.def.minThrottle)
+            let off = e.sim.phase == .safed || e.sim.phase == .purge || e.sim.phase == .shutdown
+            if off && upperClear { e.sim.requestRelight() }
+        }
+    }
+
+    /// Angular acceleration (body x, y, z) the controller can count on: gimbal (engines firing), RCS (when on),
+    /// reaction torque.
+    private func manualAuthority(_ b: F9Body, rcs: Bool) -> DVec3 {
+        var tq = DVec3.zero
+        let com = b.com
+        for e in engines where b.contains(e.segment) && e.running {
+            let p: DVec3 = e.segment.toBody(e.slot.pivot) - com
+            let arm: Double = abs(p.y)
+            let side: Double = e.sim.thrust * sin(e.sim.gimbal.maxAngle) * arm
+            tq += DVec3(side, 0, side)
+        }
+        let I: DVec3 = simd_max(b.inertia, DVec3(repeating: 1))
+        var a: DVec3 = tq / I
+        if rcs { a += rcsAngularAuthority(b) }
+        a += DVec3(repeating: ManualTuning.wheelAccel)
+        return simd_max(a, DVec3(repeating: 1e-4))
+    }
+
+    /// Turn to the target attitude and hold it: rate command (braking curve from the available authority) → angular
+    /// acceleration → torque, split gimbal / RCS / reaction torque.
+    private func manualAttitude(_ b: F9Body, _ m: ManualInput, _ dt: Double, ullage: Bool) {
+        let tgt = AttitudeAngles(pitchDeg: m.targetPitchDeg, headingDeg: m.targetHeadingDeg)
+        let d: DVec3 = F9Flight.direction(tgt, at: b.comWorld)
+        cmdDir = d
+        let yw: DVec3 = simd_act(b.orientation, DVec3(0, 1, 0))
+        let e: DVec3 = simd_cross(yw, d)
+        let sn: Double = simd_length(e)
+        let c: Double = simd_dot(yw, d)
+        let ang: Double = atan2(sn, c)
+        var ew = DVec3.zero
+        if sn >= 1e-9 {
+            ew = e * (ang / sn)
+        } else if c < 0 {
+            ew = simd_act(b.orientation, DVec3(1, 0, 0)) * Double.pi
+        }
+        let eb: DVec3 = simd_act(b.orientation.inverse, ew)
+        var rollErr: Double = (m.targetRollDeg - rollDeg(b)) * Double.pi / 180
+        if rollErr > Double.pi { rollErr -= 2 * Double.pi }
+        if rollErr < -Double.pi { rollErr += 2 * Double.pi }
+        let auth = manualAuthority(b, rcs: m.rcs)
+        func rateCmd(_ ei: Double, _ ai: Double) -> Double {
+            let brake: Double = (2 * ManualTuning.brakeShare * ai * abs(ei)).squareRoot()
+            let mag: Double = min(ManualTuning.maxRate, min(brake, 1.5 * abs(ei)))
+            return ei < 0 ? -mag : mag
+        }
+        let wc = DVec3(rateCmd(eb.x, auth.x), rateCmd(rollErr, auth.y), rateCmd(eb.z, auth.z))
+        let g: Double = ManualTuning.rateGain
+        let ax: Double = clampd((wc.x - b.omega.x) * g, -auth.x, auth.x)
+        let ay: Double = clampd((wc.y - b.omega.y) * g, -auth.y, auth.y)
+        let az: Double = clampd((wc.z - b.omega.z) * g, -auth.z, auth.z)
+        let tau: DVec3 = b.inertia * DVec3(ax, ay, az) - b.aeroTorque
+        // engines firing: gimbal steers, the RCS takes a share of the pitch / yaw turn torque while turning
+        let firing = engines.contains { b.contains($0.segment) && $0.running && $0.sim.thrust > 0 }
+        var tauRCS = DVec3.zero
+        var tauG: DVec3 = tau
+        if firing && m.rcs && ang > ManualTuning.rcsAssistAngle {
+            let share = DVec3(tau.x, 0, tau.z) * ManualTuning.rcsAssist
+            tauRCS = share
+            tauG = tau - share
+        }
+        let remG: DVec3 = allocateGimbal(b, tauG)
+        let rem: DVec3 = remG + tauRCS
+        // reaction torque: a small, fuel-free share of what is left
+        let wl: DVec3 = b.inertia * ManualTuning.wheelAccel
+        let wheel = DVec3(clampd(rem.x, -wl.x, wl.x), clampd(rem.y, -wl.y, wl.y), clampd(rem.z, -wl.z, wl.z))
+        b.wheelTorque = wheel
+        b.wheelActive = true
+        let rcsTau: DVec3 = rem - wheel
+        if m.rcs {
+            var tr: DVec3 = simd_clamp(m.translate, DVec3(repeating: -1), DVec3(repeating: 1))
+            if ullage { tr.y = max(tr.y, 1) }
+            allocateRCSWrench(b, rcsTau, translate: tr)
+        } else {
+            for t in thrusters where b.contains(t.segment) { t.duty = 0 }
+        }
+    }
+
+    /// Cold-gas RCS for a wanted torque AND a wanted body force (translation; −1…1 per axis of
+    /// ManualTuning.translateShare × the summed thrust): the same projected-gradient NNLS as allocateRCS with the force
+    /// target instead of zero. Manual flight only.
+    private func allocateRCSWrench(_ b: F9Body, _ tau: DVec3, translate: DVec3) {
+        let ths = thrusters.filter { b.contains($0.segment) }
+        let act = ths.filter { $0.enabled && $0.segment.n2 > 0.1 }
+        for t in ths where !act.contains(where: { $0 === t }) { t.duty = 0 }
+        if act.isEmpty { return }
+        let com = b.com
+        var tq: [DVec3] = [], fv: [DVec3] = [], fm: [Double] = []
+        var auth = 0.0, fsum = 0.0
+        for t in act {
+            let f: DVec3 = t.segment.vecToBody(-t.spec.exhaust)
+            let p: DVec3 = t.segment.toBody(t.spec.position)
+            let tj: DVec3 = simd_cross(p - com, f)
+            tq.append(tj); fv.append(f); fm.append(t.spec.force)
+            auth += simd_length(tj) * t.spec.force
+            fsum += t.spec.force
+        }
+        let n = act.count
+        let fWant: DVec3 = translate * (fsum * ManualTuning.translateShare)
+        var u = [Double](repeating: 0, count: n)
+        let tn = simd_length(tau)
+        let wantForce = simd_length(translate) > 0.01
+        let solved = wantForce || tn > F9Tuning.rcsDeadband * auth / Double(n)
+        if solved {
+            let w2: Double = F9Tuning.rcsForceWeight * F9Tuning.rcsForceWeight
+            var Lc = 0.0
+            for j in 0..<n { Lc += fm[j] * fm[j] * (simd_dot(tq[j], tq[j]) + w2 * simd_dot(fv[j], fv[j])) }
+            let stepSize: Double = 1.0 / max(Lc, 1e-9)
+            for j in 0..<n { u[j] = act[j].warm }
+            for _ in 0..<F9Tuning.rcsIters {
+                var res: DVec3 = -tau
+                var resf: DVec3 = -fWant
+                for j in 0..<n {
+                    res += tq[j] * (u[j] * fm[j])
+                    resf += fv[j] * (u[j] * fm[j])
+                }
+                for j in 0..<n {
+                    let g: Double = fm[j] * (simd_dot(tq[j], res) + w2 * simd_dot(fv[j], resf))
+                    u[j] = clampd(u[j] - stepSize * g * 1.8, 0, 1)
+                }
+            }
+        }
+        for j in 0..<n {
+            var v: Double = solved ? u[j] : 0
+            act[j].warm = v
+            if v < 0.02 { v = 0 }
+            act[j].duty = v
+        }
     }
 }
