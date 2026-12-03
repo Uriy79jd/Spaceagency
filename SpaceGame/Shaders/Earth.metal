@@ -28,12 +28,15 @@ fragment float4 orbitLineFragment(OrbitVOut in [[stage_in]],
     float3 d = in.worldPos / max(L, 1e-3);
     float t = earthHit(d, f);
     if (t > 0.0 && t < L) discard_fragment();            // behind the planet
-    // w = colour index + fraction along: 0 = focused vehicle (cyan), 1 = other vehicles (amber)
+    // w = colour index + fraction along: 0 = focused vehicle (cyan), 1 = other vehicles (amber), 2 = the Moon's orbit
+    // (soft grey), 3 = a Moon-referenced patch / the predicted patch after an encounter (green) — GameEngine+Orbit
     float idx = floor(in.along);
     float along = in.along - idx;
     // bright ahead of the vehicle, dimmer toward the end of the revolution / the impact point
     float k = mix(1.0, 0.45, along);
-    float3 base = idx < 0.5 ? float3(0.35, 0.80, 1.0) : float3(1.0, 0.62, 0.22);
+    float3 base = idx < 0.5 ? float3(0.35, 0.80, 1.0) : (idx < 1.5 ? float3(1.0, 0.62, 0.22)
+                : (idx < 2.5 ? float3(0.42, 0.44, 0.48) : float3(0.45, 0.95, 0.62)));
+    if (idx > 1.5 && idx < 2.5) k = 1.0;
     float3 c = base * 2.4 * k;
     return float4(c, 1.0);
 }

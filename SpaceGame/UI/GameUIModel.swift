@@ -90,6 +90,51 @@ struct TSRMarker: Equatable, Identifiable {
     var x: Double
     var y: Double
     var focused: Bool
+    /// "vehicle" (tappable: Take Control), or an orbit marker shown on the map: "moon", "ap", "pe", "node", "soi".
+    var kind = "vehicle"
+}
+
+/// Orbit readouts for the HUD / map (GameEngine+Orbit fills it from FlightTelemetry.orbit at the UI rate).
+struct OrbitReadout: Equatable {
+    var body = "Earth"
+    var shape = "elliptic"                 // elliptic, hyperbolic, parabolic, radial, none
+    var apKm: Double? = nil
+    var peKm: Double? = nil
+    var timeToAp: Double? = nil
+    var timeToPe: Double? = nil
+    var inclinationDeg: Double = 0
+    var eccentricity: Double = 0
+    var semiMajorKm: Double? = nil
+    var period: Double? = nil
+    var lanDeg: Double = 0
+    var argPeDeg: Double = 0
+    var trueAnomalyDeg: Double = 0
+    var speed: Double = 0
+    var circularSpeed: Double = 0
+    var escapeSpeed: Double = 0
+    var impacts = false
+    var stageDeltaV: Double = 0
+    var encounter: String? = nil           // "Moon SOI in 3d 14h · Pe 300 km"
+    var canPlan = false
+    var node: NodeReadout? = nil
+    var lastMessage: String? = nil         // the planner's last answer ("Already circular", …)
+}
+
+/// A planned burn as the HUD shows it.
+struct NodeReadout: Equatable {
+    var title: String
+    var deltaV: Double                     // m/s at the node
+    var totalDeltaV: Double                // incl. the follow-up burn
+    var prograde: Double
+    var normal: Double
+    var radial: Double
+    var burnTime: Double
+    var timeToIgnition: Double
+    var remaining: Double                  // m/s still to burn
+    var armed: Bool
+    var burning: Bool
+    var short: Bool                        // more Δv than the stage holds
+    var note: String
 }
 
 /// A flight action-group button (builder craft): toggle state or spent one-shot.
@@ -162,6 +207,9 @@ struct TSRUIState: Equatable {
     var ringsToggle = false
     var fine = false
     var flying = false
+    // orbital mechanics (GameEngine+Orbit)
+    var orbitInfo = OrbitReadout()
+    var warpLevels: [Double] = [1, 5, 20, 50]
 
     static func phaseName(_ p: String) -> String {
         switch p {
@@ -178,6 +226,8 @@ struct TSRUIState: Equatable {
         case "circCoast": return "COAST TO APOAPSIS"
         case "circBurn": return "CIRCULARIZATION"
         case "done": return "PAYLOAD DEPLOYED"
+        case "nodeCoast": return "COAST TO BURN"
+        case "nodeBurn": return "MANEUVER BURN"
         case "manual": return "MANUAL"
         default: return p.uppercased()
         }

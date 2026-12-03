@@ -16,6 +16,7 @@ struct FlightHUD: View {
     let size: CGSize
     @Environment(\.uiScale) private var s
     @State private var showEvents = false
+    @State private var showOrbit = false              // orbit + maneuver panel (OrbitPanels.swift)
     @State private var stripDetail = false
     @State private var toast: String? = nil
     @State private var fore = false
@@ -54,8 +55,18 @@ struct FlightHUD: View {
                 DraggablePanel(id: "flight.events", alignment: .topTrailing, bounds: size) { eventsCard }
                     .transition(.opacity)
             }
+            if showOrbit && !t.idle {
+                DraggablePanel(id: "flight.orbit", alignment: .topLeading, bounds: CGSize(width: size.width - leftW, height: size.height)) {
+                    OrbitPanel(ui: ui, engine: engine) { showOrbit = false }
+                }
+                .padding(.leading, leftW)
+                .padding(.top, 40 * s)
+                .transition(.opacity)
+            }
         }
         .animation(Theme.spring, value: showEvents)
+        .animation(Theme.spring, value: showOrbit)
+        .onChange(of: ui.tsrMapBlend > 0.5) { _, inMap in if inMap && t.flying { showOrbit = true } }
         .animation(Theme.spring, value: toast)
         .animation(Theme.spring, value: controls)
         .onChange(of: t.autopilot) { _, on in
@@ -154,17 +165,18 @@ struct FlightHUD: View {
             IconButton(symbol: ui.tsrMapBlend > 0.5 ? "location.north.circle" : "globe.americas",
                        active: ui.tsrMapBlend > 0.5, toggles: true) { engine.tsrToggleMap() }
             IconButton(symbol: "list.bullet.rectangle", active: showEvents, toggles: true) { showEvents.toggle() }
+            IconButton(symbol: "circle.circle", label: "Orbit", active: showOrbit, toggles: true) { showOrbit.toggle() }
             IconButton(symbol: t.autopilot ? "a.circle" : "steeringwheel", label: t.autopilot ? "Auto" : "Manual",
                        active: t.autopilot, toggles: true) { engine.tsrSetAutopilot(!t.autopilot) }
             if !t.idle {
                 HStack(spacing: 2 * s) {
-                    ForEach([1.0, 5.0, 20.0, 50.0], id: \.self) { w in
+                    ForEach(t.warpLevels, id: \.self) { w in
                         let ok = w <= t.maxWarp
                         Button {
                             Haptics.tap()
                             engine.tsrSetWarp(w)
                         } label: {
-                            Text(String(format: "%.0f×", w)).font(Theme.number(9 * s))
+                            Text(w >= 1000 ? String(format: "%.0fk×", w / 1000) : String(format: "%.0f×", w)).font(Theme.number(9 * s))
                                 .foregroundColor(ui.tsrWarp == w ? Theme.onAccent : Theme.ink)
                                 .frame(width: 28 * s, height: 22 * s)
                                 .background(RoundedRectangle(cornerRadius: 3 * s).fill(ui.tsrWarp == w ? Theme.accent : Color.clear))
