@@ -22,6 +22,10 @@ struct TSRPartBubble: View {
         case .deploy: return "Deploy"
         case .lockGimbal: return "Lock gimbal"
         case .unlockGimbal: return "Unlock gimbal"
+        case .crossfeedOn: return "Open crossfeed"
+        case .crossfeedOff: return "Close crossfeed"
+        case .headerFeedOn: return "Feed from header tanks"
+        case .headerFeedOff: return "Feed from main tanks"
         }
     }
 
@@ -36,6 +40,8 @@ struct TSRPartBubble: View {
         case .deploy: return "shippingbox"
         case .lockGimbal: return "lock"
         case .unlockGimbal: return "lock.open"
+        case .crossfeedOn, .crossfeedOff: return "arrow.triangle.branch"
+        case .headerFeedOn, .headerFeedOff: return "drop.circle"
         }
     }
 

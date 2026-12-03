@@ -294,15 +294,30 @@ struct FlightHUD: View {
 
     // MARK: vehicle (fuel + engines)
 
+    /// "Stage 2 · Methalox" plus the feed note (ULLAGE / HEADER / XFEED / DRY) when there is one.
+    private func stageTitle(_ k: Int, _ fuel: String) -> String {
+        let note: String = k < t.stageFeed.count ? t.stageFeed[k] : ""
+        return "Stage \(k + 1) · " + fuel + (note.isEmpty ? "" : " · " + note)
+    }
+
+    /// "72% · Δv 2.9 km/s · 64 s": load, Δv left (rocket equation) and full-throttle burn time left.
+    private func stageDetail(_ k: Int, _ frac: Double) -> String {
+        let pct: String = String(format: "%.0f%%", frac * 100)
+        guard k < t.stageDeltaV.count, t.stageDeltaV[k] > 0 else { return pct }
+        let dv: String = String(format: "Δv %.1f km/s", t.stageDeltaV[k] / 1000)
+        let bt: String = String(format: "%.0f s", t.stageBurnTime[k])
+        return pct + " · " + dv + " · " + bt
+    }
+
     private var vehicleCard: some View {
         Card(padding: 8) {
             VStack(alignment: .leading, spacing: 6 * s) {
                 CardTitle(text: t.vehicleName)
-                FuelBar(title: "Stage 1 · " + t.boosterFuel, fraction: t.boosterPropFrac,
-                        detail: String(format: "%.0f%%", t.boosterPropFrac * 100), tint: Theme.fuel(t.boosterFuel))
+                FuelBar(title: stageTitle(0, t.boosterFuel), fraction: t.boosterPropFrac,
+                        detail: stageDetail(0, t.boosterPropFrac), tint: Theme.fuel(t.boosterFuel))
                     .opacity(t.staged ? Theme.dimmed : 1)
-                FuelBar(title: "Stage 2 · " + t.upperFuel, fraction: t.upperPropFrac,
-                        detail: String(format: "%.0f%%", t.upperPropFrac * 100), tint: Theme.fuel(t.upperFuel))
+                FuelBar(title: stageTitle(1, t.upperFuel), fraction: t.upperPropFrac,
+                        detail: stageDetail(1, t.upperPropFrac), tint: Theme.fuel(t.upperFuel))
                 HStack(spacing: 8 * s) {
                     ForEach([1, 2], id: \.self) { st in
                         let dots = t.engineDots.filter { $0.stage == st }

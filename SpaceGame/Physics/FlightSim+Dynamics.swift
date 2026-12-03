@@ -98,6 +98,7 @@ extension FlightSim {
         let comNew = comW + b.velocity * dt
         // rotation: Euler's equations with the full inertia tensor (gyroscopic coupling), RK4 (RigidBody.swift)
         let w0 = b.omega
+        Tb = sloshAdjustedTorque(b, Tb, inertia: b.inertia, com: com)   // PROPULSION HOOK: slosh masses ride on springs
         let (qNew, wNew) = RigidBody.step(b.orientation, w0, torque: Tb, inertia: b.inertiaTensor, inverse: b.inertiaInverse, dt: dt)
         b.omega = wNew
         b.angularAccel = (b.omega - w0) / dt

@@ -238,6 +238,12 @@ extension GameEngine {
         let uCap: Double = (f.segU.spec.lox?.capacity ?? 0) + (f.segU.spec.ch4?.capacity ?? 0)
         u.boosterPropFrac = bCap > 0 ? (f.segB.lox + f.segB.ch4) / bCap : 0
         u.upperPropFrac = uCap > 0 ? (f.segU.lox + f.segU.ch4) / uCap : 0
+        // stage Δv / burn time / feed note (FlightSim.stageReadouts via telemetry), rounded so the 10 Hz push only
+        // republishes when the readout visibly changes
+        let sr = t.stages
+        u.stageDeltaV = sr.map { ($0.deltaV / 10).rounded() * 10 }
+        u.stageBurnTime = sr.map { $0.burnTime.rounded() }
+        u.stageFeed = sr.map { $0.feed }
         u.staged = f.bodyU != nil
         // manual flight
         u.autopilot = f.autopilotOn

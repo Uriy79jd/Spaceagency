@@ -112,6 +112,8 @@ final class FlightSim {
     /// Test hooks: (T+ seconds, action) run inside step() once T+ passes.
     var scheduled: [(Double, (FlightSim) -> Void)] = []
     private var accumulator = 0.0
+    /// Propellant system state: slosh / ullage / crossfeed / header feed switches (FlightSim+Propulsion). PROPULSION HOOK.
+    let propulsion = FlightPropulsionState()
     /// Renderer position of the pad-frame origin (GameEngine sets LaunchPadSite.center): the swell is phased in world
     /// coordinates, so the sim must use the same origin to float on the waves that are drawn.
     var waveOrigin = DVec3.zero
@@ -119,7 +121,8 @@ final class FlightSim {
     var waveClock: Double { time }
     /// Wind, pad frame (x east, y up, z south), m/s: constant below 30 km, fading out by 40 km (FlightSim+Aero).
     var windPad = DVec3.zero
-    /// Propulsion model hook (MassProperties.swift): per-tank propellant mass / CoM / slosh. nil = settled fill level.
+    /// Propulsion model hook (MassProperties.swift): per-tank propellant mass / CoM / slosh. Set to `propulsion` (the
+    /// FlightTank model) at init; nil = each segment's own tank samples (the same values).
     var propellantSource: PropellantMassSource? = nil {
         didSet { for s in [segB, segU, segFp, segFm, segP] { s.propellantSource = propellantSource } }
     }
@@ -167,6 +170,10 @@ final class FlightSim {
         for s in upperSpec.engines { engines.append(FlightEngine(slot: s, segment: segU, def: s.def ?? EngineModel.raptor3Vac.def)) }
         for t in boosterSpec.rcs { thrusters.append(FlightThruster(spec: t, segment: segB)) }
         for t in upperSpec.rcs { thrusters.append(FlightThruster(spec: t, segment: segU)) }
+        // propulsion → rigid body: the tank model reports each tank's mass / CoM (with slosh) to the aggregation
+        // (didSet does not run inside init, so push it to the segments here as well)
+        propellantSource = propulsion
+        for s in [segB, segU, segFp, segFm, segP] { s.propellantSource = propulsion }
         placeOnPad(stack, 0)
         stack.held = true
         stack.altitude = simd_length(stack.comWorld) - OrbitFrames.earthRadius
@@ -249,13 +256,17 @@ final class FlightSim {
                 let id = pre + (ox ? ".lox" : ".ch4")
                 let name = (pre == "booster" ? "Booster " : "Upper-stage ") + (ox ? "LOX tank" : "CH4 tank")
                 let st = String(format: "%.1f t%@", mass / 1000, venting ? " · VENTING" : "")
-                out.append(FlightPartInfo(id: id, kind: "tank", name: name, state: st, enabled: true,
-                                      actions: venting ? [.closeValve] : (mass > 1 ? [.vent] : [])))
+                var acts: [FlightPartInfo.Action] = venting ? [.closeValve] : (mass > 1 ? [.vent] : [])
+                acts += headerFeedActions(seg)                  // PROPULSION HOOK
+                out.append(FlightPartInfo(id: id, kind: "tank", name: name, state: st + tankFeedNote(seg, ox: ox), enabled: true,
+                                      actions: acts))
             }
         }
+        var isActs: [FlightPartInfo.Action] = (bodyU == nil && boosting) ? [.separate] : []
+        if bodyU == nil { isActs.append(propulsion.crossfeed ? .crossfeedOff : .crossfeedOn) }   // PROPULSION HOOK
         out.append(FlightPartInfo(id: "interstage", kind: "interstage", name: "Interstage (stage separation)",
-                              state: bodyU == nil ? "attached" : "separated", enabled: true,
-                              actions: (bodyU == nil && boosting) ? [.separate] : []))
+                              state: (bodyU == nil ? "attached" : "separated") + (propulsion.crossfeed && bodyU == nil ? " · crossfeed open" : ""),
+                              enabled: true, actions: isActs))
         out.append(FlightPartInfo(id: "fairing", kind: "fairing", name: "Payload fairing", state: fairing, enabled: true,
                               actions: fairing == "attached" ? [.separate] : []))
         out.append(FlightPartInfo(id: "payload", kind: "payload", name: "Banana (5 t)", state: payloadSep ? "deployed" : "attached", enabled: true,
@@ -305,6 +316,8 @@ final class FlightSim {
                 return true
             }
             return setEnabled(id, false)
+        case .crossfeedOn, .crossfeedOff, .headerFeedOn, .headerFeedOff:
+            return performPropulsion(action, on: id)       // PROPULSION HOOK (FlightSim+Propulsion)
         case .lockGimbal, .unlockGimbal:
             guard let e = engine(id) else { return false }
             e.gimbalLocked = action == .lockGimbal
@@ -415,13 +428,10 @@ final class FlightSim {
             if let b = body(of: e.segment) { e.sim.ambient = Atmosphere.sample(altitude: b.altitude) }
             e.sim.step(dt: dt)
         }
-        for seg in [segB, segU] {
-            var ox = 0.0, fu = 0.0
-            for e in engines where e.segment === seg { ox += e.sim.oxFlow; fu += e.sim.fuelFlow }
-            seg.lox = max(0, seg.lox - ox * dt)
-            seg.ch4 = max(0, seg.ch4 - fu * dt)
-        }
+        propulsionDraw(dt)                              // PROPULSION HOOK: feed lines draw the tanks
         for b in bodies { integrate(b, dt) }
+        propulsionPostStep(dt)                          // PROPULSION HOOK: slosh / settling, feed inputs (measured on
+                                                        // the bodies just integrated, before any breakup splits them)
         applyBreakups()
         fairingStep(dt)
         postStep()
@@ -525,6 +535,7 @@ final class FlightSim {
         t.bodyRateDeg = simd_length(wW) * 180 / Double.pi
         t.gridFinDeploy = b.surfaces.deploy
         if let p = ap.periapsis { t.orbitAchieved = p > 140_000 }
+        t.stages = stageReadouts()                        // PROPULSION HOOK
         return t
     }
 

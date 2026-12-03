@@ -15,6 +15,7 @@ Renderer/   Metal: Renderer, meshes → GPUMesh, terrain / ocean. Reads FrameSta
 Shaders/    .metal + ShaderCommon.h (Metal-shared structs live in Renderer/ShaderTypes.swift; keep both in sync)
 Engine/     GameEngine (mode routing, fixed-step loop, FrameState, UI push), Builder, cameras, clock, settings
 Physics/    SIM CORE: Foundation + simd only. RaptorSim, TV1Flight, FlightSim (+ CraftFlight), Craft, saves
+  Propulsion/ EngineSpec (engine model), PropellantData, FlightTank (+ PropellantMassSample), Slosh, FlightSegment+Tanks
 Parts/      part definitions, assemblies, EngineLook, procedural mesh builders (Foundation + simd)
 Audio/      SynthAudio (AVAudioEngine) fed through the lock-free SynthControlBridge; UI sounds
 ```
@@ -27,7 +28,7 @@ Dependency direction: `UI → Engine → Physics / Parts`, and `Renderer → Eng
 |---|---|---|
 | `Renderer` | `Renderer/Renderer.swift`: stored GPU state, init, `draw(in:)` | `+Pipelines`, `+Resources`, `+SceneDraw`, `+Plumes`, `+Quality` |
 | `GameEngine` | `Engine/GameEngine.swift`: state, init, menu / scene routing, `frame(now:)`, `fixedStep` | `+TSR`, `+Reentry`, `+TSRVehicles`, `+Stand`, `+Input`, `+Particles`, `+FrameState`, `+Camera`, `+UIPush`, `+Builder`, `+Manual`; value types in `FrameState.swift` |
-| `FlightSim` | `Physics/FlightSim.swift`: state, init, player API, main loop, bookkeeping, renderer API | `+Dynamics`, `+Aero`, `+Structure`, `+Staging`, `+Autopilot`, `+PEG`, `+Attitude`, `+Manual`, `FlightGround`, `FlightWater`; types in `OrbitFrames.swift`, `FlightBody.swift`, `FlightTelemetry.swift`; physics modules `MassProperties.swift`, `RigidBody.swift`, `Aero.swift`, `Structure.swift` (see below) |
+| `FlightSim` | `Physics/FlightSim.swift`: state, init, player API, main loop, bookkeeping, renderer API | `+Dynamics`, `+Aero`, `+Structure`, `+Propulsion`, `+Staging`, `+Autopilot`, `+PEG`, `+Attitude`, `+Manual`, `FlightGround`, `FlightWater`; types in `OrbitFrames.swift`, `FlightBody.swift`, `FlightTelemetry.swift`; physics modules `MassProperties.swift`, `RigidBody.swift`, `Aero.swift`, `Structure.swift`, `Physics/Propulsion/` (see below) |
 | `Builder` | `Engine/Builder.swift`: craft / selection / undo / files / tick / picking | `+Placement`, `+Inspector`, `+UIState`; value types in `BuilderState.swift` |
 | `BuilderUI` | `UI/Builder/BuilderUI.swift`: state, body, rails | `+Tray`, `+Inspector`, `+Stages`, `+Library`, `+Preflight`; `BuilderHandlesLayer.swift` |
 
@@ -68,6 +69,20 @@ An engine looks and behaves the same everywhere: test stand, TV-1, the TSR prese
 - mesh: `CraftMesh.engine(model)`
 
 Tweak an engine's look in `EngineLook` or the shared shaders, never per vehicle.
+
+Its performance has one path too: `Physics/Propulsion/EngineSpec.swift`. `EngineSpec.of(def:)` gives every engine
+type its nozzle (throat / exit area from published thrust + vacuum Isp), cycle start profile, and the thrust /
+Isp vs ambient pressure curve (attached F = F_vac − pa·A_exit, Kalt–Badal flow separation). `RaptorSim` evaluates it
+on the stand, on TV-1 and in flight; `EngineModel.performance` (builder stats) and the guidance estimates read the
+same numbers.
+
+## Propellant: tanks, feed, slosh
+
+`FlightSegment.tanks` holds separate oxidiser / fuel `FlightTank`s (real densities; builder crafts get one pair
+per tank part from its geometry). `FlightSim+Propulsion` draws them through feed lines (top → bottom, crossfeed,
+header tanks), runs the slosh / ullage model from the measured tank accelerations, and gates engine starts on
+settled propellant. The rigid body reads the liquid through `PropellantMassSample` (mass, CoM incl. slosh offset,
+inertia, slosh force); per-stage Δv / burn time come out in `FlightTelemetry.stages`.
 
 ## UI style: `UI/Theme`
 

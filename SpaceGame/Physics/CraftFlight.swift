@@ -221,6 +221,7 @@ struct CraftFlightPlan {
         var prop: Propellant = .methalox
         var rcsY = 0.0
         var nPods = 0
+        var layout: [TankSpec] = []
         // stable order: engines by part id (the centre engine first in presets)
         for id in ids.sorted() {
             guard let p = c.part(id), let pose = poses[id] else { continue }
@@ -230,6 +231,7 @@ struct CraftFlightPlan {
             case .tank:
                 let s = p.split(p.propellantMass)
                 ox += s.ox; fuel += s.fuel
+                layout += tankPair(p, pose, origin: origin, prefix: prefix, partID: id)
                 if mainTank == nil || p.propellantCapacity > mainTank!.propellantCapacity {
                     mainTank = p
                     mainBase = pose.point(DVec3(0, p.aftSkirt, 0)).y - origin
@@ -280,11 +282,35 @@ struct CraftFlightPlan {
             spec.lox = StackAssembly.Tank(capacity: ox, baseY: mainBase, density: prop.oxDensity, radius: rl)
             spec.ch4 = StackAssembly.Tank(capacity: fuel, baseY: mainBase + oxH, density: prop.fuelDensity, radius: rl)
         }
+        // PROPULSION HOOK: one oxidiser + fuel tank per tank part, drained top → bottom (header tanks last)
+        let tops: [Double] = Array(Set(layout.map { $0.baseY })).sorted(by: >)
+        for k in layout.indices { layout[k].drainOrder = tops.firstIndex(of: layout[k].baseY) ?? 0 }
+        spec.tankLayout = layout
         if nPods > 0 {
             spec.n2Capacity = 75 * Double(nPods)
             spec.n2Y = rcsY / Double(nPods)
         }
         return Built(spec: spec, engineParts: engineParts)
+    }
+
+    /// The oxidiser (aft) + fuel (forward) tanks of one builder tank part, from its geometry: the barrel split by
+    /// volume at the family mixture ratio, 90 % usable (CraftPart.propellantVolume), loaded to the part's fill.
+    private static func tankPair(_ p: CraftPart, _ pose: CraftPose, origin: Double, prefix: String, partID: Int) -> [TankSpec] {
+        let prop = p.propellant
+        let rl: Double = max(p.radius - 0.02, 0.2)
+        let base: DVec3 = pose.point(DVec3(0, p.aftSkirt, 0))
+        let y0: Double = base.y - origin
+        let vf: Double = prop.oxVolumeFraction
+        let hOx: Double = p.height * vf
+        let cap = p.split(p.propellantCapacity)
+        let header: Bool = p.headerTank ?? false
+        let axis = SIMD2<Double>(base.x, base.z)
+        let baffles = BaffleSpec(spacing: max(0.6, 0.41 * p.diameter), widthRatio: 0.15)
+        let ox = TankSpec(id: "\(prefix).t\(partID).lox", role: .oxidizer, substance: prop.oxSubstance, density: prop.oxDensity, radius: rl,
+                          baseY: y0, axis: axis, height: hOx, capacity: cap.ox, load: p.fill, header: header, baffles: baffles)
+        let fu = TankSpec(id: "\(prefix).t\(partID).fuel", role: .fuel, substance: prop.fuelSubstance, density: prop.fuelDensity, radius: rl,
+                          baseY: y0 + hOx, axis: axis, height: p.height - hOx, capacity: cap.fuel, load: p.fill, header: header, baffles: baffles)
+        return [ox, fu]
     }
 
     /// One clamshell half of a fairing part (its own frame at the fairing base, like StackAssembly.fairingHalf).

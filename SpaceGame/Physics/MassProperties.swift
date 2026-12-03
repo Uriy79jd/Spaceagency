@@ -4,11 +4,11 @@
 // liquid slug), and the propellant input the propulsion model feeds in (PropellantMassSample / PropellantMassSource).
 // Depends on: InertiaTensor (Parts/PartLibrary.swift), DVec3. Foundation + simd only.
 //
-// MERGE HOOK (phys-propulsion): the propulsion branch owns propellant state. It reports what each tank holds as
-// `PropellantMassSample`s through a `PropellantMassSource` set on `FlightSim.propellantSource`. Until that lands,
-// `FlightSegment.fillLevelSamples()` builds the same samples from the current LOX / CH₄ fill (settled liquid at the
-// tank bottom, no slosh). FlightBody.updateMass() aggregates whatever samples it gets every step, so the CoM shifts
-// as the tanks drain and when segments separate.
+// Propellant (physics-round merge): the propulsion model owns propellant state (Propulsion/FlightTank.swift). It reports
+// each tank as a `PropellantMassSample` through the `PropellantMassSource` on `FlightSim.propellantSource` (its
+// FlightPropulsionState). FlightBody.updateMass() aggregates the samples every step, so the CoM shifts as the tanks
+// drain, as the liquid sloshes, and when segments separate. Slosh is counted once: the sample's `com` carries the
+// displacement; the spring reaction is a torque only (FlightSim.sloshAdjustedTorque).
 
 import Foundation
 import simd
@@ -132,8 +132,11 @@ enum MassShapes {
     /// Settled liquid in a cylindrical tank: a slug of the given height at the tank bottom. Liquid does not spin up
     /// with the tank about its own axis (only the boundary layer follows a roll), so the roll inertia is cut to
     /// `rollCoupling` of the frozen value; pitch / yaw use the frozen-slug inertia (the slosh offset carries the rest).
+    /// Share of a liquid column's frozen roll inertia that follows a roll of its tank (boundary layer only).
+    static let liquidRollCoupling: Double = 0.2
+
     static func liquidSlug(mass m: Double, radius r: Double, density rho: Double, baseY: Double,
-                           rollCoupling: Double = 0.2) -> (item: MassItem, height: Double) {
+                           rollCoupling: Double = MassShapes.liquidRollCoupling) -> (item: MassItem, height: Double) {
         let area: Double = Double.pi * r * r
         let h: Double = m / max(rho, 1) / area
         var it = solidCylinder(mass: m, radius: r, height: h, baseY: baseY)
@@ -142,17 +145,9 @@ enum MassShapes {
     }
 }
 
-/// What one propellant tank holds right now, in its segment's frame (propulsion → rigid body interface).
-struct PropellantMassSample {
-    var tankID: String                 // "booster.lox", "upper.ch4", … (FlightSim part ids)
-    var mass: Double                   // kg of liquid (+ ullage gas if the model tracks it)
-    var com: DVec3                     // settled-liquid centre, segment frame
-    var sloshOffset: DVec3             // displacement of the liquid centre from `com` by slosh (segment frame, m)
-    var inertia: InertiaTensor         // about the liquid's own centre, segment frame
-    /// Liquid column bottom / top along the axis (segment frame), for the structural load split at a station.
-    var bottomY: Double
-    var topY: Double
-}
+/// What one propellant tank holds right now: `PropellantMassSample` (Propulsion/FlightTank.swift, one struct for both
+/// sides since the physics-round merge). Its `com` includes the slosh / ullage displacement; `liquidInertia` is the
+/// column's tensor with the roll share cut to `MassShapes.liquidRollCoupling`; `bottomY` / `topY` bound the column.
 
 /// Implemented by the propulsion / tank model. Return every tank of the segment (empty = no propellant).
 protocol PropellantMassSource: AnyObject {

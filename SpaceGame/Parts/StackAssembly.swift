@@ -84,6 +84,9 @@ enum StackAssembly {
         var joints: [StructuralJoint] = []                  // structural stations, segment frame
         var dryInertia: InertiaTensor { inertiaTensor ?? InertiaTensor.diagonal(inertia) }
         var profile: [SIMD2<Double>] { aeroProfile ?? [SIMD2(0, radius), SIMD2(max(length, 0.05), radius)] }
+        /// PROPULSION HOOK: detailed tanks (builder crafts: one oxidiser + fuel pair per tank part). Empty = build the
+        /// tanks from `lox` / `ch4` (the TSR preset). `lox` / `ch4` stay the aggregate (visuals, guidance).
+        var tankLayout: [TankSpec] = []
     }
 
     private static func hull(_ h: Double) -> HullProfile { HullProfile(points: [SIMD2(0, radius), SIMD2(h, radius)]) }

@@ -11,12 +11,13 @@ import Foundation
 import simd
 
 /// A separable piece in flight. Its frame (segment → body) is `offset` + `rotation`; it carries its propellant.
+/// PROPULSION HOOK (physics round): the propellant lives in `tanks` (FlightTank: separate oxidiser / fuel tanks,
+/// slosh, ullage); `lox` / `ch4` are the per-role totals over them (setting one drains / fills in tank order).
 final class FlightSegment {
     let spec: StackAssembly.SegmentSpec
     var offset: DVec3
     var rotation: simd_quatd
-    var lox: Double
-    var ch4: Double
+    let tanks: [FlightTank]
     var n2: Double
     var loxVent = false                        // player opened the tank vent / dump valve
     var ch4Vent = false
@@ -24,44 +25,45 @@ final class FlightSegment {
         self.spec = spec
         self.offset = offset
         self.rotation = rotation
-        lox = fresh ? (spec.lox?.capacity ?? 0) : 0
-        ch4 = fresh ? (spec.ch4?.capacity ?? 0) : 0
+        tanks = FlightSegment.makeTanks(spec).map { FlightTank(spec: $0, fresh: fresh) }
         n2 = fresh ? spec.n2Capacity : 0
     }
     var name: String { spec.name }
     func toBody(_ p: DVec3) -> DVec3 { offset + simd_act(rotation, p) }
     func vecToBody(_ v: DVec3) -> DVec3 { simd_act(rotation, v) }
 
-    /// Propulsion model hook (MassProperties.swift): nil = the settled fill-level samples below.
+    /// Propulsion model hook (MassProperties.swift `PropellantMassSource`; FlightSim sets its FlightPropulsionState).
+    /// nil = this segment's own tanks, which is the same answer.
     weak var propellantSource: PropellantMassSource? = nil
 
-    /// What the tanks hold now, segment frame: the propulsion model's samples, or settled liquid at the tank bottoms.
+    /// What the tanks hold now, segment frame: one sample per FlightTank (Propulsion/FlightTank.swift).
+    /// Slosh convention (physics-round merge): `com` already includes the slosh + ullage displacement, so the mass
+    /// aggregation adds `com` as is and NEVER adds `sloshOffset` again (that field is a readout); the slosh mass's
+    /// spring reaction enters only as a torque (FlightSim.sloshAdjustedTorque).
     func propellantSamples() -> [PropellantMassSample] {
         if let src = propellantSource { return src.propellantSamples(for: self) }
-        return fillLevelSamples()
+        return tankSamples
     }
 
-    /// Default propellant samples from the LOX / CH₄ fill: a liquid slug at each tank bottom, no slosh.
-    func fillLevelSamples() -> [PropellantMassSample] {
-        guard let tl = spec.lox, let tc = spec.ch4 else { return [] }
-        var out: [PropellantMassSample] = []
-        for (mass, t, id) in [(lox, tl, ".lox"), (ch4, tc, ".ch4")] where mass > 1 {
-            let slug = MassShapes.liquidSlug(mass: mass, radius: t.radius, density: t.density, baseY: t.baseY)
-            out.append(PropellantMassSample(tankID: spec.name + id, mass: mass, com: slug.item.center, sloshOffset: .zero,
-                                            inertia: slug.item.inertia, bottomY: t.baseY, topY: t.baseY + slug.height))
-        }
-        return out
+    /// Mass items (mass, CoM in the body frame, diagonal inertia about own CoM): a light view of `appendItems` for
+    /// mass sums (stage readouts, propulsion checks).
+    func items() -> [(Double, DVec3, DVec3)] {
+        var list: [MassItem] = []
+        appendItems(&list)
+        return list.map { ($0.mass, $0.center, $0.inertia.diagonal) }
     }
 
     /// Segment rotation is the identity (every stacked segment; only fairing halves turn).
     var unrotated: Bool { abs(rotation.real) > 1 - 1e-12 }
 
-    /// Mass items in the body frame: dry segment (full tensor), propellant (incl. slosh offset), N₂.
+    /// Mass items in the body frame: dry segment (full tensor, less any entry mass loss), propellant (sample `com`
+    /// already carries the slosh / ullage offset; liquid roll inertia cut to MassShapes.liquidRollCoupling), N₂.
     func appendItems(_ out: inout [MassItem]) {
         let flat = unrotated
         out.append(MassItem(spec.mass, toBody(spec.com), flat ? spec.dryInertia : spec.dryInertia.rotated(rotation)))
         for p in propellantSamples() where p.mass > 0 {
-            out.append(MassItem(p.mass, toBody(p.com + p.sloshOffset), flat ? p.inertia : p.inertia.rotated(rotation)))
+            let li: InertiaTensor = p.liquidInertia
+            out.append(MassItem(p.mass, toBody(p.com), flat ? li : li.rotated(rotation)))
         }
         if n2 > 0.1 { out.append(MassItem(n2, toBody(DVec3(0, spec.n2Y, 0)))) }
     }
@@ -94,7 +96,7 @@ final class FlightSegment {
             out.append(StructuralMass(mass: spec.mass, center: c, bottomY: c.y, topY: c.y)); tags.append(segmentIndex)
         }
         for p in propellantSamples() where p.mass > 0 {
-            let c: DVec3 = toBody(p.com + p.sloshOffset)
+            let c: DVec3 = toBody(p.com)
             out.append(StructuralMass(mass: p.mass, center: c, bottomY: offset.y + p.bottomY, topY: offset.y + p.topY)); tags.append(segmentIndex)
         }
         if n2 > 0.1 {
@@ -213,17 +215,13 @@ final class FlightEngine {
     var id: String { slot.id }
     var running: Bool { sim.phase.isRunning }
 
-    /// Thrust at 100 % in the current ambient (for throttle planning and guidance).
+    /// Thrust at 100 % in the current ambient (for throttle planning and guidance). PROPULSION HOOK: from the shared
+    /// engine model (EngineSpec), separated-flow thrust included.
     var fullThrustEstimate: Double {
         if sim.pcFrac > 0.2 && sim.thrust > 0 { return sim.thrust / sim.pcFrac }
-        let cfm = NozzleFlow.momentumThrustCoefficient(peOverPc: sim.peOverPc, gamma: sim.gamma)
-        let mom = sim.pc100 * sim.throatArea / sim.def.cStar * cfm * sim.def.cStar
-        let pe = sim.pc100 * sim.peOverPc
-        return max(mom + (pe - sim.ambient.pressure) * sim.exitArea, 0.72 * mom)
+        return sim.spec.fullThrottle(ambient: sim.ambient.pressure).thrust
     }
-    var vacuumExhaustVelocity: Double {
-        sim.def.cStar * (NozzleFlow.momentumThrustCoefficient(peOverPc: sim.peOverPc, gamma: sim.gamma) + sim.peOverPc * sim.eps)
-    }
+    var vacuumExhaustVelocity: Double { sim.spec.vacuumExhaustVelocity }
 }
 
 final class FlightThruster {

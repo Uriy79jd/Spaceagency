@@ -263,7 +263,9 @@ extension FlightSim {
             sesInfo = snapshot(b)
             event("SES", "Second-stage engine start")
         }
-        let starting = engines.contains { b.contains($0.segment) && $0.segment === stageSegment && $0.sim.phase.isStarting && !$0.sim.phase.isRunning }
+        // (propulsion round: a start held by the ullage interlock counts as starting, so the ullage RCS settles it)
+        let starting = engines.contains { b.contains($0.segment) && $0.segment === stageSegment
+            && (($0.sim.phase.isStarting && !$0.sim.phase.isRunning) || $0.sim.startPending) }
         manualAttitude(b, m, dt, ullage: starting && bodyU != nil)
     }
 

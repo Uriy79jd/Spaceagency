@@ -135,6 +135,10 @@ extension BuilderUI {
             PropRow(k: "Propellant", v: GameSettings.mass(b.selectedProp), tint: Theme.fuel(p.propellant.name),
                     tip: "Mixed tank, common bulkhead, O/F \(String(format: "%.2f", p.propellant.mixtureRatio))")
             PropRow(k: "Dry mass", v: GameSettings.mass(p.dryMass))
+            PropToggle(title: "Header tank", isOn: p.headerTank ?? false,
+                       tip: "Landing header tank: kept settled, used last — the engines switch to it for a landing burn") { on in
+                engine.builderEdit { $0.setHeaderTank(on) }
+            }
         }
     }
 
