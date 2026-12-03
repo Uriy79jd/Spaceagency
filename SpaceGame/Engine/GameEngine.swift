@@ -267,11 +267,14 @@ final class GameEngine {
     let tsrModel = F9Mesh.build(TSRRender.config)
     var mountPoint: DVec3 { DVec3(0, Double(outdoor ? TestSiteMesh.mountHeight : HangarMesh.mountHeight), 0) }
 
-    // fixed timestep
+    // fixed timestep (policy in Engine/FixedStepClock.swift: fixed 120 Hz steps, clamped frame dt, bounded
+    // backlog caught up over several frames, deliberate drop beyond the bound)
     let simDt = 1.0 / 120.0
-    private var accumulator = 0.0
+    private var clock = FixedStepClock(step: 1.0 / 120.0)
+    /// Leftover fraction of a sim step after this frame's steps (0…1). Render interpolation hook: buildFrameState
+    /// does not interpolate yet (it reads the current sim state directly); see work/round-hardening-notes.md.
+    private(set) var renderAlpha = 0.0
     private(set) var simTime = 0.0
-    private var lastFrame: CFTimeInterval = 0
     private var lastUIPush: CFTimeInterval = 0
     private var fpsAccum = 0.0
     private var fpsFrames = 0
@@ -1500,21 +1503,15 @@ final class GameEngine {
 
     /// Called once per rendered frame. Steps the simulation at a fixed rate, independent of frame rate.
     func frame(now: CFTimeInterval) -> FrameState {
-        if lastFrame == 0 { lastFrame = now }
-        let realDt = min(now - lastFrame, 0.1)
-        lastFrame = now
+        let adv = clock.advance(now: now)
+        // frame-rate animation (camera easing, builder) keeps its old 0.1 s clamp
+        let realDt: Double = min(adv.frameDt, 0.1)
         camAnimDt = realDt
         if builderMode { builderFrame(realDt) }
-        accumulator += realDt
-        var steps = 0
-        while accumulator >= simDt && steps < 12 {
-            fixedStep(simDt)
-            accumulator -= simDt
-            steps += 1
-        }
-        if steps == 12 { accumulator = 0 }
+        for _ in 0..<adv.steps { fixedStep(simDt) }
+        renderAlpha = adv.alpha
 
-        fpsAccum += realDt; fpsFrames += 1
+        fpsAccum += adv.frameDt; fpsFrames += 1
         if now - lastUIPush > 0.1 { pushUI(now: now) }
         return buildFrameState()
     }
