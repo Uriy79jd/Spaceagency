@@ -1,3 +1,11 @@
+// Renderer.swift — the Renderer class: stored GPU state, init, MTKViewDelegate and the frame (draw(in:)).
+// The rest of the renderer lives in extensions next to this file:
+//   Renderer+Pipelines.swift  pipeline factories + buildPipelines, failure bookkeeping
+//   Renderer+Resources.swift  scene meshes, render targets, environment map
+//   Renderer+SceneDraw.swift  opaque scene / bay / craft drawing helpers
+//   Renderer+Plumes.swift     exhaust plumes, reentry plasma, hull heat, plasma trails
+//   Renderer+Quality.swift    thermal cap + adaptive quality
+// Depends on: GameEngine.frame() → FrameState (Engine/), Shaders.metal, Metal-shared structs, Parts/ mesh builders.
 import Metal
 import MetalKit
 import simd
@@ -37,133 +45,133 @@ final class Renderer: NSObject, MTKViewDelegate {
     let device: MTLDevice
     let queue: MTLCommandQueue
     let engine: GameEngine
-    private let library: MTLLibrary
+    let library: MTLLibrary
 
     static let hdrFormat = MTLPixelFormat.rgba16Float
     static let depthFormat = MTLPixelFormat.depth32Float
     static let distortFormat = MTLPixelFormat.r16Float
 
     // pipelines
-    private var pbrPipelines: [Int: MTLRenderPipelineState?] = [:]
-    private var skyPipelines: [Int: MTLRenderPipelineState?] = [:]
-    private var grassPipelines: [Int: MTLRenderPipelineState?] = [:]
-    private var treePipelines: [Int: MTLRenderPipelineState?] = [:]
-    private var treeImpostorPipelines: [Int: MTLRenderPipelineState?] = [:]
-    private var treeMesh: GPUMesh?
-    private var shadowPipeline: MTLRenderPipelineState?
-    private var aoApplyPipeline: MTLRenderPipelineState?
-    private var plumePipeline: MTLRenderPipelineState?
-    private var plumeCorePipeline: MTLRenderPipelineState?   // full-res shock core + Mach diamonds (additive)
+    var pbrPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var skyPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var grassPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var treePipelines: [Int: MTLRenderPipelineState?] = [:]
+    var treeImpostorPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var treeMesh: GPUMesh?
+    var shadowPipeline: MTLRenderPipelineState?
+    var aoApplyPipeline: MTLRenderPipelineState?
+    var plumePipeline: MTLRenderPipelineState?
+    var plumeCorePipeline: MTLRenderPipelineState?   // full-res shock core + Mach diamonds (additive)
     /// The jets themselves (mode 0): same shader as plumePipeline, but MAX blending into the cleared half-res
     /// layer. One plume (test stand) = identical to before (max(0, src) = src); a cluster (TSR, up to 10 jets)
     /// shows each engine exactly as the stand draws it instead of summing overlapping jets into a white blob.
-    private var plumeJetPipeline: MTLRenderPipelineState?
-    private var plasmaPipeline: MTLRenderPipelineState?      // reentry bow shock (half res, premultiplied OVER)
-    private var trailPipeline: MTLRenderPipelineState?       // reentry plasma trail ribbons (half res, premultiplied OVER)
-    private var heatPipelines: [Int: MTLRenderPipelineState?] = [:]   // reentry glow on the hull meshes (additive, per MSAA count)
-    private var trailBuffers: [MTLBuffer] = []
-    private static let trailMaxTrails = 6
-    private static let trailMaxPoints = 256
-    private var particlePipeline: MTLRenderPipelineState?
-    private var compositePipeline: MTLRenderPipelineState?
-    private var compositeDrawablePipeline: MTLRenderPipelineState?
-    private var transCompositePipeline: MTLRenderPipelineState?
-    private var cloudPipeline: MTLRenderPipelineState?
-    private var particleSpawnPipeline: MTLComputePipelineState?
-    private var particleUpdatePipeline: MTLComputePipelineState?
-    private var natureGroundPipeline: MTLComputePipelineState?
-    private var natureGroundBuffer: MTLBuffer?
+    var plumeJetPipeline: MTLRenderPipelineState?
+    var plasmaPipeline: MTLRenderPipelineState?      // reentry bow shock (half res, premultiplied OVER)
+    var trailPipeline: MTLRenderPipelineState?       // reentry plasma trail ribbons (half res, premultiplied OVER)
+    var heatPipelines: [Int: MTLRenderPipelineState?] = [:]   // reentry glow on the hull meshes (additive, per MSAA count)
+    var trailBuffers: [MTLBuffer] = []
+    static let trailMaxTrails = 6
+    static let trailMaxPoints = 256
+    var particlePipeline: MTLRenderPipelineState?
+    var compositePipeline: MTLRenderPipelineState?
+    var compositeDrawablePipeline: MTLRenderPipelineState?
+    var transCompositePipeline: MTLRenderPipelineState?
+    var cloudPipeline: MTLRenderPipelineState?
+    var particleSpawnPipeline: MTLComputePipelineState?
+    var particleUpdatePipeline: MTLComputePipelineState?
+    var natureGroundPipeline: MTLComputePipelineState?
+    var natureGroundBuffer: MTLBuffer?
     /// Nature ground lattice: 72 × 72 nodes, 32 m apart (2.3 km, covers the largest tree impostor grid).
     static let natureNodes = 72
     static let natureSpacing: Float = 32
-    private var noiseBasePipeline: MTLComputePipelineState?
-    private var noiseDetailPipeline: MTLComputePipelineState?
-    private var materialDetailPipeline: MTLComputePipelineState?
-    private var fxaaPipeline: MTLRenderPipelineState?
-    private var envGenPipeline: MTLComputePipelineState?
-    private var envPrefilterPipeline: MTLComputePipelineState?
-    private var ssaoPipeline: MTLComputePipelineState?
-    private var lumPipeline: MTLComputePipelineState?
-    private var bloomDownPipeline: MTLComputePipelineState?
-    private var bloomUpPipeline: MTLComputePipelineState?
-    private var depthWrite: MTLDepthStencilState?        // main pass, reversed-Z (greater)
-    private var depthShadow: MTLDepthStencilState?       // shadow map, conventional orthographic depth (less)
-    private var depthSky: MTLDepthStencilState?
-    private var depthLine: MTLDepthStencilState?         // orbit line: tested, not written
-    private var orbitLinePipelines: [Int: MTLRenderPipelineState?] = [:]
+    var noiseBasePipeline: MTLComputePipelineState?
+    var noiseDetailPipeline: MTLComputePipelineState?
+    var materialDetailPipeline: MTLComputePipelineState?
+    var fxaaPipeline: MTLRenderPipelineState?
+    var envGenPipeline: MTLComputePipelineState?
+    var envPrefilterPipeline: MTLComputePipelineState?
+    var ssaoPipeline: MTLComputePipelineState?
+    var lumPipeline: MTLComputePipelineState?
+    var bloomDownPipeline: MTLComputePipelineState?
+    var bloomUpPipeline: MTLComputePipelineState?
+    var depthWrite: MTLDepthStencilState?        // main pass, reversed-Z (greater)
+    var depthShadow: MTLDepthStencilState?       // shadow map, conventional orthographic depth (less)
+    var depthSky: MTLDepthStencilState?
+    var depthLine: MTLDepthStencilState?         // orbit line: tested, not written
+    var orbitLinePipelines: [Int: MTLRenderPipelineState?] = [:]
     private var orbitLineBuffers: [MTLBuffer] = []
-    private var ringPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var ringPipelines: [Int: MTLRenderPipelineState?] = [:]
     private var ringBuffers: [MTLBuffer] = []
     private var ringUniforms = RingUniforms.fromTokens()
-    private var depthNone: MTLDepthStencilState?
-    private let vertexDescriptor: MTLVertexDescriptor
+    var depthNone: MTLDepthStencilState?
+    let vertexDescriptor: MTLVertexDescriptor
 
     // scene meshes
-    private var hangarMeshes: [GPUMesh] = []
-    private var siteMeshes: [GPUMesh] = []
-    private var f9PadMeshes: [GPUMesh] = []                  // TSR launch pad (pad frame, drawn at F9PadSite.center)
-    private var terrain: PlanetTerrain?                       // whole-world terrain (TSR only), replaces the flat .field planes
-    private var terrainPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var hangarMeshes: [GPUMesh] = []
+    var siteMeshes: [GPUMesh] = []
+    var f9PadMeshes: [GPUMesh] = []                  // TSR launch pad (pad frame, drawn at F9PadSite.center)
+    var terrain: PlanetTerrain?                       // whole-world terrain (TSR only), replaces the flat .field planes
+    var terrainPipelines: [Int: MTLRenderPipelineState?] = [:]
     private var ocean: PlanetOcean?                           // ocean surface (TSR only): wet terrain patches at sea level + near wave grid
-    private var oceanPatchPipelines: [Int: MTLRenderPipelineState?] = [:]
-    private var oceanGridPipelines: [Int: MTLRenderPipelineState?] = [:]
-    private var oceanFogPipelines: [Int: MTLRenderPipelineState?] = [:]
-    private var f9ComponentMeshes: [([GPUMesh], Bool)] = []  // per F9Model.all component: (meshes, double-sided)
-    private var lastEnvOutdoor = true
-    private var engineMeshes: [(GPUMesh, Bool, Bool)] = []    // (mesh, gimballed, interior liner: drawn double-sided)
-    private var unitCylinder: GPUMesh?
-    private var tv1Meshes: [(GPUMesh, Bool, Bool)] = []    // (mesh, double-sided, frosted tank)
-    private var tv1SkirtMesh: GPUMesh?
-    private var tv1SkirtBase: [Vertex] = []
+    var oceanPatchPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var oceanGridPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var oceanFogPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var f9ComponentMeshes: [([GPUMesh], Bool)] = []  // per F9Model.all component: (meshes, double-sided)
+    var lastEnvOutdoor = true
+    var engineMeshes: [(GPUMesh, Bool, Bool)] = []    // (mesh, gimballed, interior liner: drawn double-sided)
+    var unitCylinder: GPUMesh?
+    var tv1Meshes: [(GPUMesh, Bool, Bool)] = []    // (mesh, double-sided, frosted tank)
+    var tv1SkirtMesh: GPUMesh?
+    var tv1SkirtBase: [Vertex] = []
     private var tv1LastDent: Float = 0
     // BUILDER: procedural part meshes by CraftMesh.key (built on demand), the Mega Bay pieces, the weld ring
-    private var craftMeshes: [String: [(GPUMesh, Bool)]] = [:]     // (mesh, double-sided)
-    private var craftMeshLastUse: [String: Int] = [:]
-    private var bayGround: [GPUMesh] = []
-    private var bayWallsIn: [GPUMesh] = []
-    private var bayWallsOut: [GPUMesh] = []
-    private var bayDoors: [GPUMesh] = []
-    private var bayTopIn: [GPUMesh] = []
-    private var bayTopOut: [GPUMesh] = []
-    private var bayPlatform: [GPUMesh] = []
-    private var weldRing: GPUMesh?
+    var craftMeshes: [String: [(GPUMesh, Bool)]] = [:]     // (mesh, double-sided)
+    var craftMeshLastUse: [String: Int] = [:]
+    var bayGround: [GPUMesh] = []
+    var bayWallsIn: [GPUMesh] = []
+    var bayWallsOut: [GPUMesh] = []
+    var bayDoors: [GPUMesh] = []
+    var bayTopIn: [GPUMesh] = []
+    var bayTopOut: [GPUMesh] = []
+    var bayPlatform: [GPUMesh] = []
+    var weldRing: GPUMesh?
 
     // targets
-    private var hdrMSAA: MTLTexture?
-    private var hdr: MTLTexture?
-    private var depthMSAA: MTLTexture?
-    private var depth: MTLTexture?
-    private var distort: MTLTexture?          // half-res heat-haze channel
-    private var trans: MTLTexture?            // half-res premultiplied plume + particles
-    private var cloudTex: [MTLTexture] = []   // half-res volumetric clouds: [0] this frame's march
-    private var cloudHist: [MTLTexture] = []  // resolved clouds, ping-pong (temporal history)
-    private var transHist: [MTLTexture] = []  // resolved plume + particles, ping-pong
+    var hdrMSAA: MTLTexture?
+    var hdr: MTLTexture?
+    var depthMSAA: MTLTexture?
+    var depth: MTLTexture?
+    var distort: MTLTexture?          // half-res heat-haze channel
+    var trans: MTLTexture?            // half-res premultiplied plume + particles
+    var cloudTex: [MTLTexture] = []   // half-res volumetric clouds: [0] this frame's march
+    var cloudHist: [MTLTexture] = []  // resolved clouds, ping-pong (temporal history)
+    var transHist: [MTLTexture] = []  // resolved plume + particles, ping-pong
     private var histIndex = 0
-    private var cloudHistoryValid = false
-    private var transHistoryValid = false
+    var cloudHistoryValid = false
+    var transHistoryValid = false
     private var prevViewProj = matrix_identity_float4x4
     private var prevCamWorld = SIMD3<Double>(0, 0, 0)
-    private var temporalPipeline: MTLRenderPipelineState?
+    var temporalPipeline: MTLRenderPipelineState?
     /// Screen scale of the drawable (px per pt), set by the view.
     var drawableScale: Float = 2
-    private var noiseBaseTex: MTLTexture?
-    private var noiseDetailTex: MTLTexture?
-    private var noiseReady = false
-    private var materialDetailTex: MTLTexture?       // 512² tileable procedural PBR detail map (mipmapped)
-    private var aoTex: MTLTexture?
-    private var ldr: MTLTexture?
-    private var bloomDown: [MTLTexture] = []
-    private var bloomUp: [MTLTexture] = []
-    private var shadowMap: MTLTexture?
-    private var envBase: MTLTexture?
-    private var envSpec: MTLTexture?
-    private var envSpecViews: [MTLTexture] = []
-    private let envSize = 128
-    private let envMips = 6
-    private var targetSize = CGSize.zero
-    private var builtQuality = -1
-    private var lastEnvAltitude: Double = -1
-    private var lastEnvVacuum = false
+    var noiseBaseTex: MTLTexture?
+    var noiseDetailTex: MTLTexture?
+    var noiseReady = false
+    var materialDetailTex: MTLTexture?       // 512² tileable procedural PBR detail map (mipmapped)
+    var aoTex: MTLTexture?
+    var ldr: MTLTexture?
+    var bloomDown: [MTLTexture] = []
+    var bloomUp: [MTLTexture] = []
+    var shadowMap: MTLTexture?
+    var envBase: MTLTexture?
+    var envSpec: MTLTexture?
+    var envSpecViews: [MTLTexture] = []
+    let envSize = 128
+    let envMips = 6
+    var targetSize = CGSize.zero
+    var builtQuality = -1
+    var lastEnvAltitude: Double = -1
+    var lastEnvVacuum = false
 
     // frame pacing / buffers
     private let inFlight = DispatchSemaphore(value: 3)
@@ -171,33 +179,33 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var spawnBuffers: [MTLBuffer] = []
     private var lastDrawTime: CFTimeInterval = 0
     private var shadowKey = SIMD4<Float>(-1, -1, -1, -1)
-    private var shadowValid = false
-    private var thermalCap = 2
-    private var thermalCheck = 0
-    private var frameIndex = 0
+    var shadowValid = false
+    var thermalCap = 2
+    var thermalCheck = 0
+    var frameIndex = 0
     private let lumBuffer: MTLBuffer
 
     // quality / exposure
-    private(set) var quality = 2
-    private var gpuTimes: [Double] = []
-    private var lastQualityChange: CFTimeInterval = 0
-    private var goodSince: CFTimeInterval = 0
+    var quality = 2
+    var gpuTimes: [Double] = []
+    var lastQualityChange: CFTimeInterval = 0
+    var goodSince: CFTimeInterval = 0
     private var exposure: Float = 0.5
-    private let isSimulator: Bool
-    private let lock = NSLock()
-    private var gpuTimeLatest: Double = 0
-    private var frameMsAvg: Double = 16.7
+    let isSimulator: Bool
+    let lock = NSLock()
+    var gpuTimeLatest: Double = 0
+    var frameMsAvg: Double = 16.7
 
     /// Optional features switched off because a resource failed to build (logged once each). Read on the main
     /// thread only (setup / draw).
-    private(set) var disabledFeatures: Set<String> = []
-    private var loggedFailures: Set<String> = []
+    var disabledFeatures: Set<String> = []
+    var loggedFailures: Set<String> = []
     // lazily allocated triple buffers: one attempt each (a failed allocation is not retried every frame)
     private var orbitLineBuffersTried = false
     private var ringBuffersTried = false
-    private var trailBuffersTried = false
+    var trailBuffersTried = false
     /// MSAA sample count of the current HDR / depth targets (rebuildTargets); pipelines are picked to match it.
-    private var builtMSAA = 1
+    var builtMSAA = 1
 
     /// Throws `RendererError` when the required core cannot be built (MetalView surfaces it to the UI instead of
     /// crashing). Optional resources never throw: they log once and disable their feature.
@@ -261,574 +269,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         if terrain == nil { disable("terrain", "PlanetTerrain init failed") }
         if ocean == nil { disable("ocean", "PlanetOcean init failed") }
         makeNoiseTextures()
-    }
-
-    // MARK: failure bookkeeping (setup / lazy creation only, never per frame once a result is cached)
-
-    /// Log a resource failure once per key.
-    private func logOnce(_ key: String, _ message: String) {
-        guard !loggedFailures.contains(key) else { return }
-        loggedFailures.insert(key)
-        print("[Renderer] \(message)")
-    }
-
-    /// Switch an optional feature off (its draw is skipped because its resource is nil) and log it once.
-    private func disable(_ feature: String, _ why: String) {
-        disabledFeatures.insert(feature)
-        logOnce("feature." + feature, "feature '\(feature)' disabled: \(why)")
-    }
-
-    /// Exactly `count` shared buffers of `length`, or [] (and the feature disabled) — attempted once per feature.
-    private func makeFrameBuffers(_ feature: String, length: Int, count: Int = 3, tried: inout Bool) -> [MTLBuffer] {
-        guard !tried else { return [] }
-        tried = true
-        var out: [MTLBuffer] = []
-        for _ in 0..<count {
-            guard let b = device.makeBuffer(length: length, options: .storageModeShared) else {
-                disable(feature, "buffer allocation (\(length) B) failed")
-                return []
-            }
-            out.append(b)
-        }
-        return out
-    }
-
-    // MARK: setup
-
-    private func fn(_ name: String) -> MTLFunction? { library.makeFunction(name: name) }
-
-    private func makeRender(_ v: String, _ f: String?, colors: [MTLPixelFormat], depth: MTLPixelFormat, samples: Int = 1,
-                            vertexDesc: Bool = false, configure: ((MTLRenderPipelineDescriptor) -> Void)? = nil) -> MTLRenderPipelineState? {
-        let d = MTLRenderPipelineDescriptor()
-        guard let vf = fn(v) else {
-            logOnce("fn." + v, "shader function \(v) missing: pipeline \(v)/\(f ?? "-") skipped")
-            return nil
-        }
-        d.vertexFunction = vf
-        if let f = f {
-            guard let ff = fn(f) else {
-                logOnce("fn." + f, "shader function \(f) missing: pipeline \(v)/\(f) skipped")
-                return nil
-            }
-            d.fragmentFunction = ff
-        }
-        for (i, c) in colors.enumerated() { d.colorAttachments[i].pixelFormat = c }
-        d.depthAttachmentPixelFormat = depth
-        d.rasterSampleCount = samples
-        if vertexDesc { d.vertexDescriptor = vertexDescriptor }
-        configure?(d)
-        do { return try device.makeRenderPipelineState(descriptor: d) } catch {
-            logOnce("pso.\(v)/\(f ?? "-")/\(samples)", "pipeline \(v)/\(f ?? "-") ×\(samples) failed: \(error)")
-            return nil
-        }
-    }
-
-    private func makeNoiseTextures() {
-        let b = MTLTextureDescriptor()
-        b.textureType = .type3D
-        b.pixelFormat = .rg16Float
-        b.width = 64; b.height = 64; b.depth = 64
-        b.usage = [.shaderRead, .shaderWrite]
-        b.storageMode = .private
-        noiseBaseTex = device.makeTexture(descriptor: b)
-        let d = MTLTextureDescriptor()
-        d.textureType = .type3D
-        d.pixelFormat = .r16Float
-        d.width = 32; d.height = 32; d.depth = 32
-        d.usage = [.shaderRead, .shaderWrite]
-        d.storageMode = .private
-        noiseDetailTex = device.makeTexture(descriptor: d)
-        let m = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 512, height: 512, mipmapped: true)
-        m.usage = [.shaderRead, .shaderWrite]
-        m.storageMode = .private
-        materialDetailTex = device.makeTexture(descriptor: m)
-        if noiseBaseTex == nil || noiseDetailTex == nil { disable("volumetric noise", "3-D noise texture allocation failed") }
-        if materialDetailTex == nil { disable("material detail", "detail texture allocation failed") }
-    }
-
-    /// Generates the tileable 3D noise once (first frame).
-    private func ensureNoise(_ cb: MTLCommandBuffer) {
-        guard !noiseReady, let bt = noiseBaseTex, let dt = noiseDetailTex,
-              let bp = noiseBasePipeline, let dp = noiseDetailPipeline, let enc = cb.makeComputeCommandEncoder() else { return }
-        enc.setComputePipelineState(bp)
-        enc.setTexture(bt, index: 0)
-        enc.dispatchThreads(MTLSize(width: 64, height: 64, depth: 64), threadsPerThreadgroup: MTLSize(width: 4, height: 4, depth: 4))
-        enc.setComputePipelineState(dp)
-        enc.setTexture(dt, index: 0)
-        enc.dispatchThreads(MTLSize(width: 32, height: 32, depth: 32), threadsPerThreadgroup: MTLSize(width: 4, height: 4, depth: 4))
-        if let mp = materialDetailPipeline, let mt = materialDetailTex {
-            enc.setComputePipelineState(mp)
-            enc.setTexture(mt, index: 0)
-            enc.dispatchThreads(MTLSize(width: mt.width, height: mt.height, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
-        }
-        enc.endEncoding()
-        if let mt = materialDetailTex, let blit = cb.makeBlitCommandEncoder() {
-            blit.generateMipmaps(for: mt)
-            blit.endEncoding()
-        }
-        noiseReady = true
-    }
-
-    private func makeCompute(_ name: String) -> MTLComputePipelineState? {
-        guard let f = fn(name) else {
-            logOnce("fn." + name, "compute function \(name) missing: kernel skipped")
-            return nil
-        }
-        do { return try device.makeComputePipelineState(function: f) } catch {
-            logOnce("cpso." + name, "compute pipeline \(name) failed: \(error)")
-            return nil
-        }
-    }
-
-    private func pbrPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = pbrPipelines[samples] { return p }
-        let p = makeRender("pbrVertex", "pbrFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true)
-        pbrPipelines[samples] = p
-        return p
-    }
-
-    /// Reentry heating on the vehicle's own meshes (ReentryHeat.metal): same vertex layout as the PBR pass, additive
-    /// HDR (rgb only), depth-tested ≥ against the opaque pass (depthLine), no depth write.
-    private func heatPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = heatPipelines[samples] { return p }
-        let p = makeRender("heatVertex", "heatFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples,
-                           vertexDesc: true) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
-            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
-        }
-        heatPipelines[samples] = p
-        return p
-    }
-
-    private func grassPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = grassPipelines[samples] { return p }
-        let p = makeRender("grassVertex", "grassFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
-        grassPipelines[samples] = p
-        return p
-    }
-
-    private func treePipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = treePipelines[samples] { return p }
-        let p = makeRender("treeVertex", "treeFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true)
-        treePipelines[samples] = p
-        return p
-    }
-
-    private func treeImpostorPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = treeImpostorPipelines[samples] { return p }
-        let p = makeRender("treeImpostorVertex", "treeImpostorFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
-            d.isAlphaToCoverageEnabled = samples > 1          // soft silhouette edge with MSAA, no sorting needed
-        }
-        treeImpostorPipelines[samples] = p
-        return p
-    }
-
-    private func orbitLinePipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = orbitLinePipelines[samples] { return p }
-        let p = makeRender("orbitLineVertex", "orbitLineFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
-            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
-        }
-        orbitLinePipelines[samples] = p
-        return p
-    }
-
-    /// Steering rings (SteeringRings.metal): additive glowing lines, no depth test, drawn last in the main pass.
-    private func ringPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = ringPipelines[samples] { return p }
-        let p = makeRender("steeringRingVertex", "steeringRingFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-            // premultiplied alpha: thin translucent lines (Juno), not additive glow
-            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
-        }
-        ringPipelines[samples] = p
-        return p
-    }
-
-    private func terrainPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = terrainPipelines[samples] { return p }
-        let p = makeRender("terrainVertex", "terrainFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
-        terrainPipelines[samples] = p
-        return p
-    }
-
-    /// Ocean surface pipelines: premultiplied-alpha blend over the seafloor (src one, dst 1 − src alpha), depth .greater + write.
-    private func oceanPipeline(grid: Bool, samples: Int) -> MTLRenderPipelineState? {
-        if let p = (grid ? oceanGridPipelines : oceanPatchPipelines)[samples] { return p }
-        let p = makeRender(grid ? "oceanGridVertex" : "oceanPatchVertex", "oceanFragment", colors: [Renderer.hdrFormat],
-                           depth: Renderer.depthFormat, samples: samples) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add
-            c.alphaBlendOperation = .add
-            c.sourceRGBBlendFactor = .one
-            c.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            c.sourceAlphaBlendFactor = .one
-            c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        }
-        if grid { oceanGridPipelines[samples] = p } else { oceanPatchPipelines[samples] = p }
-        return p
-    }
-
-    /// Under-water fog layers (Ocean.metal oceanFogVertex/Fragment): premultiplied-alpha blend, drawn with depthLine.
-    private func oceanFogPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = oceanFogPipelines[samples] { return p }
-        let p = makeRender("oceanFogVertex", "oceanFogFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.sourceRGBBlendFactor = .one
-            c.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            c.sourceAlphaBlendFactor = .one
-            c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        }
-        oceanFogPipelines[samples] = p
-        return p
-    }
-
-    private func skyPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = skyPipelines[samples] { return p }
-        let p = makeRender("skyVertex", "skyFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
-        skyPipelines[samples] = p
-        return p
-    }
-
-    private func buildPipelines() {
-        shadowPipeline = makeRender("shadowVertex", nil, colors: [], depth: Renderer.depthFormat, vertexDesc: true)
-        aoApplyPipeline = makeRender("fullscreenVertex", "aoApplyFragment", colors: [Renderer.hdrFormat], depth: .invalid) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-            c.sourceRGBBlendFactor = .zero; c.destinationRGBBlendFactor = .sourceColor
-            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
-        }
-        transCompositePipeline = makeRender("fullscreenVertex", "transCompositeFragment", colors: [Renderer.hdrFormat], depth: .invalid) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
-        }
-        cloudPipeline = makeRender("fullscreenVertex", "cloudFragment", colors: [Renderer.hdrFormat], depth: .invalid)
-        temporalPipeline = makeRender("fullscreenVertex", "temporalResolveFragment", colors: [Renderer.hdrFormat], depth: .invalid)
-        plumePipeline = makeRender("plumeVertex", "plumeFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
-            // colour: premultiplied emission + absorption (dense far plume partly hides what is behind it)
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-            // heat-haze channel: additive
-            guard let h = d.colorAttachments[1] else { return }
-            h.isBlendingEnabled = true
-            h.rgbBlendOperation = .add; h.alphaBlendOperation = .add
-            h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
-            h.sourceAlphaBlendFactor = .zero; h.destinationAlphaBlendFactor = .one
-        }
-        plumeJetPipeline = makeRender("plumeVertex", "plumeFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
-            // per pixel the strongest jet wins (colour, coverage and haze alike); order-independent, so the
-            // instanced draw renders each engine exactly like the single test-stand plume
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .max; c.alphaBlendOperation = .max
-            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
-            c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .one
-            guard let h = d.colorAttachments[1] else { return }
-            h.isBlendingEnabled = true
-            h.rgbBlendOperation = .max; h.alphaBlendOperation = .add
-            h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
-            h.sourceAlphaBlendFactor = .zero; h.destinationAlphaBlendFactor = .one
-        }
-        plasmaPipeline = makeRender("plasmaVertex", "plasmaFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-            guard let h = d.colorAttachments[1] else { return }
-            h.isBlendingEnabled = true
-            h.rgbBlendOperation = .add; h.alphaBlendOperation = .add
-            h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
-            h.sourceAlphaBlendFactor = .zero; h.destinationAlphaBlendFactor = .one
-        }
-        trailPipeline = makeRender("trailVertex", "trailFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-            guard let h = d.colorAttachments[1] else { return }
-            h.isBlendingEnabled = true
-            h.rgbBlendOperation = .add; h.alphaBlendOperation = .add
-            h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
-            h.sourceAlphaBlendFactor = .zero; h.destinationAlphaBlendFactor = .one
-        }
-        // full-res supersonic core + Mach diamonds: pure emission, additive onto the HDR image
-        plumeCorePipeline = makeRender("plumeVertex", "plumeCoreFragment", colors: [Renderer.hdrFormat], depth: .invalid) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
-            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
-        }
-        particlePipeline = makeRender("particleVertex", "particleFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-            guard let h = d.colorAttachments[1] else { return }
-            h.isBlendingEnabled = true
-            h.rgbBlendOperation = .add; h.alphaBlendOperation = .add
-            h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
-            h.sourceAlphaBlendFactor = .zero; h.destinationAlphaBlendFactor = .one
-        }
-        compositePipeline = makeRender("fullscreenVertex", "compositeFragment", colors: [.rgba8Unorm], depth: .invalid)
-        compositeDrawablePipeline = makeRender("fullscreenVertex", "compositeFragment", colors: [.bgra8Unorm], depth: .invalid)
-        particleSpawnPipeline = makeCompute("particleSpawn")
-        particleUpdatePipeline = makeCompute("particleUpdate")
-        natureGroundPipeline = makeCompute("natureGroundKernel")
-        natureGroundBuffer = device.makeBuffer(length: Renderer.natureNodes * Renderer.natureNodes * MemoryLayout<SIMD4<Float>>.stride,
-                                               options: .storageModePrivate)
-        noiseBasePipeline = makeCompute("noiseBaseKernel")
-        noiseDetailPipeline = makeCompute("noiseDetailKernel")
-        materialDetailPipeline = makeCompute("materialDetailKernel")
-        fxaaPipeline = makeRender("fullscreenVertex", "fxaaFragment", colors: [.bgra8Unorm], depth: .invalid)
-        envGenPipeline = makeCompute("envGenerate")
-        envPrefilterPipeline = makeCompute("envPrefilter")
-        ssaoPipeline = makeCompute("ssaoKernel")
-        lumPipeline = makeCompute("luminanceKernel")
-        bloomDownPipeline = makeCompute("bloomDownsample")
-        bloomUpPipeline = makeCompute("bloomUpsample")
-
-        // main pass: reversed-Z with an infinite far plane (Camera.projection): nearer = larger depth, clear 0
-        let dw = MTLDepthStencilDescriptor()
-        dw.depthCompareFunction = .greater
-        dw.isDepthWriteEnabled = true
-        depthWrite = device.makeDepthStencilState(descriptor: dw)
-        let dsh = MTLDepthStencilDescriptor()
-        dsh.depthCompareFunction = .less
-        dsh.isDepthWriteEnabled = true
-        depthShadow = device.makeDepthStencilState(descriptor: dsh)
-        let ds = MTLDepthStencilDescriptor()
-        ds.depthCompareFunction = .greaterEqual
-        ds.isDepthWriteEnabled = false
-        depthSky = device.makeDepthStencilState(descriptor: ds)
-        let dl = MTLDepthStencilDescriptor()
-        dl.depthCompareFunction = .greaterEqual
-        dl.isDepthWriteEnabled = false
-        depthLine = device.makeDepthStencilState(descriptor: dl)
-        let dn = MTLDepthStencilDescriptor()
-        dn.depthCompareFunction = .always
-        dn.isDepthWriteEnabled = false
-        depthNone = device.makeDepthStencilState(descriptor: dn)
-
-        // optional features: a missing pipeline skips that feature's draw (every use is `if let`); say so once
-        let optional: [(String, Bool)] = [
-            ("shadows", shadowPipeline != nil),
-            ("ssao", ssaoPipeline != nil && aoApplyPipeline != nil),
-            ("plume", plumePipeline != nil),
-            ("plume jets", plumeJetPipeline != nil),
-            ("plume core", plumeCorePipeline != nil),
-            ("plasma", plasmaPipeline != nil),
-            ("plasma trails", trailPipeline != nil),
-            ("particles", particlePipeline != nil && particleSpawnPipeline != nil && particleUpdatePipeline != nil),
-            ("translucent composite", transCompositePipeline != nil),
-            ("clouds", cloudPipeline != nil && temporalPipeline != nil),
-            ("nature ground", natureGroundPipeline != nil && natureGroundBuffer != nil),
-            ("volumetric noise", noiseBasePipeline != nil && noiseDetailPipeline != nil),
-            ("material detail", materialDetailPipeline != nil),
-            ("fxaa", fxaaPipeline != nil && compositePipeline != nil),
-            ("environment map", envGenPipeline != nil && envPrefilterPipeline != nil),
-            ("auto exposure", lumPipeline != nil),
-            ("bloom", bloomDownPipeline != nil && bloomUpPipeline != nil),
-            ("depth states", depthShadow != nil && depthSky != nil && depthLine != nil && depthNone != nil),
-        ]
-        for (name, ok) in optional where !ok { disable(name, "pipeline / resource unavailable") }
-    }
-
-    private func buildScene() {
-        for part in HangarMesh.buildHangar() + HangarMesh.buildStand() {
-            if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { hangarMeshes.append(m) }
-        }
-        for part in TestSiteMesh.buildSite() + TV1SiteMesh.build() {
-            if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { siteMeshes.append(m) }
-        }
-        for part in LaunchPadMesh.build() {
-            if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { f9PadMeshes.append(m) }
-        }
-        for comp in engine.tsrModel.all {
-            var ms: [GPUMesh] = []
-            for part in comp.parts {
-                if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { ms.append(m) }
-            }
-            f9ComponentMeshes.append((ms, comp.doubleSided))
-        }
-        let tv1 = TV1Mesh.build()
-        for (i, (part, twoSided)) in tv1.parts.enumerated() {
-            guard let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) else { continue }
-            tv1Meshes.append((m, twoSided, part.material.kind == .frostedSteel))
-            if i == tv1.skirtIndex { tv1SkirtMesh = m; tv1SkirtBase = part.data.vertices }
-        }
-        let def = EngineModel.raptor3.def
-        for part in PartMeshLibrary.build(def.mesh) {
-            if let m = GPUMesh(device: device, data: part.data, material: part.material) {
-                engineMeshes.append((m, !part.name.hasPrefix("fixed"), part.name == "nozzleInner"))
-            }
-        }
-        unitCylinder = GPUMesh(device: device, data: MeshBuilder.cylinder(radius: 1, height: 1, segments: 20), material: .polishedSteel)
-        func gpu(_ parts: [MeshPart], shadow: Bool = true) -> [GPUMesh] {
-            parts.compactMap { GPUMesh(device: device, data: $0.data, material: $0.material, castsShadow: shadow && $0.castsShadow) }
-        }
-        bayGround = gpu(MegaBayMesh.ground())
-        bayWallsIn = gpu(MegaBayMesh.walls(inner: true))
-        bayWallsOut = gpu(MegaBayMesh.walls(inner: false), shadow: false)
-        bayDoors = gpu(MegaBayMesh.doors())
-        bayTopIn = gpu(MegaBayMesh.top(inner: true))
-        bayTopOut = gpu(MegaBayMesh.top(inner: false))
-        bayPlatform = gpu(MegaBayMesh.platform())
-        weldRing = GPUMesh(device: device, data: MeshBuilder.torus(major: 1, minor: 0.018, majorSegments: 96, minorSegments: 6),
-                           material: Material(baseColor: Vec3(1, 0.7, 0.4), metallic: 0, roughness: 0.5, kind: .emissive), castsShadow: false)
-        treeMesh = GPUMesh(device: device, data: TreeMesh.build(), material: .darkSteel, castsShadow: false)
-    }
-
-    // MARK: targets
-
-    private func makeTex(_ fmt: MTLPixelFormat, _ w: Int, _ h: Int, usage: MTLTextureUsage, samples: Int = 1, memoryless: Bool = false) -> MTLTexture? {
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: fmt, width: max(w, 1), height: max(h, 1), mipmapped: false)
-        d.usage = usage
-        if samples > 1 {
-            d.textureType = .type2DMultisample
-            d.sampleCount = samples
-        }
-        d.storageMode = (memoryless && !isSimulator) ? .memoryless : .private
-        return device.makeTexture(descriptor: d)
-    }
-
-    /// MSAA sample count for a quality level: 1 on the simulator, and 1 when the main pipeline cannot be built at
-    /// the level's count (the core pipeline at 1 sample is guaranteed by init).
-    private func effectiveMSAA(_ q: QualityLevel) -> Int {
-        if isSimulator || q.msaa <= 1 { return 1 }
-        if pbrPipeline(samples: q.msaa) == nil {
-            disable("msaa \(q.msaa)x", "PBR pipeline at \(q.msaa) samples failed; rendering without MSAA")
-            return 1
-        }
-        return q.msaa
-    }
-
-    private func rebuildTargets(drawableSize: CGSize) {
-        let q = QualityLevel.levels[quality]
-        let scale = min(q.renderScale / max(drawableScale, 1), 1)
-        let w = Int(Float(drawableSize.width) * scale)
-        let h = Int(Float(drawableSize.height) * scale)
-        let msaa = effectiveMSAA(q)
-        if msaa > 1 {
-            hdrMSAA = makeTex(Renderer.hdrFormat, w, h, usage: .renderTarget, samples: msaa, memoryless: true)
-            depthMSAA = makeTex(Renderer.depthFormat, w, h, usage: .renderTarget, samples: msaa, memoryless: true)
-            if hdrMSAA == nil || depthMSAA == nil {
-                disable("msaa \(msaa)x", "MSAA target allocation failed; rendering without MSAA")
-                hdrMSAA = nil
-                depthMSAA = nil
-            }
-        } else {
-            hdrMSAA = nil
-            depthMSAA = nil
-        }
-        builtMSAA = hdrMSAA != nil ? msaa : 1
-        hdr = makeTex(Renderer.hdrFormat, w, h, usage: [.renderTarget, .shaderRead])
-        depth = makeTex(Renderer.depthFormat, w, h, usage: [.renderTarget, .shaderRead])
-        let hw = max(w / 2, 1), hh = max(h / 2, 1)
-        distort = makeTex(Renderer.distortFormat, hw, hh, usage: [.renderTarget, .shaderRead])
-        trans = makeTex(Renderer.hdrFormat, hw, hh, usage: [.renderTarget, .shaderRead])
-        cloudTex = (0..<1).compactMap { _ in makeTex(Renderer.hdrFormat, hw, hh, usage: [.renderTarget, .shaderRead]) }
-        cloudHist = (0..<2).compactMap { _ in makeTex(Renderer.hdrFormat, hw, hh, usage: [.renderTarget, .shaderRead]) }
-        transHist = (0..<2).compactMap { _ in makeTex(Renderer.hdrFormat, hw, hh, usage: [.renderTarget, .shaderRead]) }
-        cloudHistoryValid = false
-        transHistoryValid = false
-        aoTex = makeTex(.r16Float, max(w / 2, 1), max(h / 2, 1), usage: [.shaderRead, .shaderWrite])
-        ldr = makeTex(.rgba8Unorm, Int(drawableSize.width), Int(drawableSize.height), usage: [.renderTarget, .shaderRead])
-        bloomDown = []
-        bloomUp = []
-        var bw = w / 2, bh = h / 2
-        for _ in 0..<q.bloomLevels {
-            if let t = makeTex(Renderer.hdrFormat, max(bw, 1), max(bh, 1), usage: [.shaderRead, .shaderWrite]) { bloomDown.append(t) }
-            bw /= 2; bh /= 2
-        }
-        for i in 0..<max(bloomDown.count - 1, 0) {
-            if let t = makeTex(Renderer.hdrFormat, bloomDown[i].width, bloomDown[i].height, usage: [.shaderRead, .shaderWrite]) { bloomUp.append(t) }
-        }
-        if shadowMap?.width != q.shadowSize {
-            shadowMap = makeTex(Renderer.depthFormat, q.shadowSize, q.shadowSize, usage: [.renderTarget, .shaderRead])
-        }
-        if engine.particles.capacity != q.particleCap {
-            engine.particles.capacity = min(q.particleCap, QualityLevel.maxParticles)
-            engine.particles.reset()
-        }
-        engine.particles.rateScale = q.particleRate
-        shadowValid = false
-        targetSize = drawableSize
-        builtQuality = quality
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.engine.ui.qualityName = QualityLevel.levels[self.quality].name
-        }
-    }
-
-    private func ensureEnv(_ cb: MTLCommandBuffer, altitude: Double, vacuum: Bool, time: Double, outdoor: Bool) {
-        if envBase == nil {
-            let d = MTLTextureDescriptor.textureCubeDescriptor(pixelFormat: Renderer.hdrFormat, size: envSize, mipmapped: true)
-            d.usage = [.shaderRead, .shaderWrite]
-            d.storageMode = .private
-            envBase = device.makeTexture(descriptor: d)
-            let s = MTLTextureDescriptor.textureCubeDescriptor(pixelFormat: Renderer.hdrFormat, size: envSize, mipmapped: true)
-            s.mipmapLevelCount = envMips
-            s.usage = [.shaderRead, .shaderWrite]
-            s.storageMode = .private
-            envSpec = device.makeTexture(descriptor: s)
-            if let spec = envSpec {
-                envSpecViews = (0..<envMips).compactMap { lvl in
-                    spec.makeTextureView(pixelFormat: Renderer.hdrFormat, textureType: .typeCube, levels: lvl..<(lvl + 1), slices: 0..<6)
-                }
-            }
-        }
-        let altKm = altitude / 1000
-        let changed = lastEnvAltitude < 0 || abs(altKm - lastEnvAltitude) > 0.8 || vacuum != lastEnvVacuum || outdoor != lastEnvOutdoor
-        guard changed, let base = envBase, let gen = envGenPipeline, let pre = envPrefilterPipeline else { return }
-        lastEnvAltitude = altKm
-        lastEnvVacuum = vacuum
-        lastEnvOutdoor = outdoor
-        var envP: [Vec4] = [Vec4(Float(altKm), vacuum ? 1 : 0, Float(time), outdoor ? 2 : 1), Vec4(Renderer.sunDirection, 0)]
-        if let enc = cb.makeComputeCommandEncoder() {
-            enc.setComputePipelineState(gen)
-            enc.setTexture(base, index: 0)
-            enc.setBytes(&envP, length: MemoryLayout<Vec4>.stride * 2, index: 0)
-            enc.dispatchThreads(MTLSize(width: envSize, height: envSize, depth: 6), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
-            enc.endEncoding()
-        }
-        if let blit = cb.makeBlitCommandEncoder() {
-            blit.generateMipmaps(for: base)
-            blit.endEncoding()
-        }
-        if let enc = cb.makeComputeCommandEncoder() {
-            enc.setComputePipelineState(pre)
-            enc.setTexture(base, index: 0)
-            for (lvl, view) in envSpecViews.enumerated() {
-                var p = Vec4(Float(lvl) / Float(envMips - 1), Float(base.mipmapLevelCount - 1), 0, 0)
-                enc.setTexture(view, index: 1)
-                enc.setBytes(&p, length: MemoryLayout<Vec4>.stride, index: 0)
-                let sz = max(envSize >> lvl, 1)
-                enc.dispatchThreads(MTLSize(width: sz, height: sz, depth: 6), threadsPerThreadgroup: MTLSize(width: min(8, sz), height: min(8, sz), depth: 1))
-            }
-            enc.endEncoding()
-        }
     }
 
     // MARK: MTKViewDelegate
@@ -1567,532 +1007,5 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         cb.commit()
         frameIndex += 1
-    }
-
-    // MARK: drawing helpers
-
-    /// Half-res temporal resolve: `current` (this frame's jittered march) + reprojected `history` → `out`.
-    @discardableResult
-    private func resolveTemporal(_ cb: MTLCommandBuffer, fu: inout FrameUniforms, params: inout TemporalParams,
-                                 current: MTLTexture, history: MTLTexture, out: MTLTexture, pso: MTLRenderPipelineState) -> Bool {
-        let rp = MTLRenderPassDescriptor()
-        rp.colorAttachments[0].texture = out
-        rp.colorAttachments[0].loadAction = .dontCare
-        rp.colorAttachments[0].storeAction = .store
-        guard let enc = cb.makeRenderCommandEncoder(descriptor: rp) else { return false }
-        enc.setRenderPipelineState(pso)
-        enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-        enc.setFragmentBytes(&params, length: MemoryLayout<TemporalParams>.stride, index: 0)
-        enc.setFragmentTexture(current, index: 0)
-        enc.setFragmentTexture(history, index: 1)
-        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        enc.endEncoding()
-        return true
-    }
-
-    /// Engine model on the test stand / TV-1 (EngineLook): the stand goes through the same per-model look as flight.
-    private func standEngineLook(_ fs: FrameState) -> (model: EngineModel, bell: EngineLook.Bell, expansion: Double) {
-        let def: PartDefinition = fs.engineDef ?? EngineModel.raptor3.def
-        let m: EngineModel = GameEngine.engineModel(of: def)
-        return (m, EngineLook.bell(m), def.expansionRatio)
-    }
-
-    private func drawMesh(_ enc: MTLRenderCommandEncoder, _ m: GPUMesh, model: float4x4, highlight: Float = 0, ghost: Bool = false,
-                          wallTemp: Float = 293, materialOverride: Material? = nil, combustion: Float = 0,
-                          extraZW: SIMD2<Float> = .zero, site: Bool = false, propellant: Propellant = .methalox) {
-        let mat = materialOverride ?? m.material
-        var du = DrawUniforms()
-        du.model = model
-        du.normalMatrix = model.upperLeftNormalMatrix
-        // baseColor.w: 1 + propellant code (EngineLook.propellantCode; PBR.metal kind 9 bell glow). 1 = methalox.
-        du.baseColor = Vec4(mat.baseColor, 1 + EngineLook.propellantCode(propellant))
-        du.params = Vec4(mat.metallic, mat.roughness, mat.kind.rawValue, highlight)
-        du.emissive = Vec4(mat.emissive, wallTemp)
-        // extra.x: 1 = ghost, −1 = flat-site mesh (dithered out with altitude on the round Earth, PBR.metal)
-        du.extra = Vec4(ghost ? 1 : (site ? -1 : 0), combustion, extraZW.x, extraZW.y)
-        enc.setVertexBuffer(m.vertexBuffer, offset: 0, index: 0)
-        enc.setVertexBytes(&du, length: MemoryLayout<DrawUniforms>.stride, index: 2)
-        enc.setFragmentBytes(&du, length: MemoryLayout<DrawUniforms>.stride, index: 2)
-        enc.drawIndexedPrimitives(type: .triangle, indexCount: m.indexCount, indexType: .uint32, indexBuffer: m.indexBuffer, indexBufferOffset: 0)
-    }
-
-    private func drawScene(_ enc: MTLRenderCommandEncoder, fs: FrameState, shadowPass: Bool) {
-        let rel = float4x4(translation: -fs.cameraWorld.float)
-        // TSR (round Earth): PlanetTerrain is the ground, so the flat .field planes are skipped and the pads / stands
-        // stay on it for good (no site dither). Flat-site mode keeps the old behaviour.
-        let onPlanet = fs.earthCentre != nil && terrain != nil
-        let siteOn = onPlanet || (fs.siteFade > 0.001 && (!shadowPass || fs.siteFade > 0.5))
-        let dither = fs.outdoor && !onPlanet
-        if siteOn || !fs.outdoor {
-            for m in (fs.outdoor ? siteMeshes : hangarMeshes) where (!shadowPass || m.castsShadow) {
-                if onPlanet && m.material.kind == .field { continue }
-                drawMesh(enc, m, model: rel, site: dither)
-            }
-        }
-        if fs.outdoor && siteOn {
-            let padModel = float4x4(translation: (F9PadSite.center - fs.cameraWorld).float)
-            for m in f9PadMeshes where (!shadowPass || m.castsShadow) { drawMesh(enc, m, model: padModel, site: dither) }
-            if let bay = fs.bay { drawBay(enc, bay, fs: fs, shadowPass: shadowPass, dither: dither) }
-        }
-        drawCraft(enc, fs: fs, shadowPass: shadowPass)
-        let nF9E = engine.tsrModel.engines.count
-        let iF9Rvac = 1 + nF9E + 2
-        for (idx, model) in fs.f9Draws where idx < f9ComponentMeshes.count {
-            let (ms, twoSided) = f9ComponentMeshes[idx]
-            if twoSided && !shadowPass { enc.setCullMode(.none) }
-            // engines: per-engine nozzle wall temperature + combustion → white/orange-hot bell interior (as on the
-            // stand), fading with the wall after shutdown; extra.zw = liner exit / throat y (mesh-local) for kind 9
-            let glow = fs.f9Glow[idx] ?? SIMD2<Float>(293, 0)
-            var liner = SIMD2<Float>.zero
-            if idx >= 1 && idx <= nF9E {
-                liner = EngineLook.bell(.raptor3).liner          // same Raptor (and glow) as the stand / crafts
-            } else if idx == iF9Rvac {
-                liner = EngineLook.bell(.raptor3Vac).liner
-            }
-            for m in ms where (!shadowPass || m.castsShadow) {
-                if liner == .zero {
-                    drawMesh(enc, m, model: model)
-                } else {
-                    drawMesh(enc, m, model: model, wallTemp: glow.x, combustion: glow.y, extraZW: liner)
-                }
-            }
-            if twoSided && !shadowPass { enc.setCullMode(.back) }
-        }
-        if let vm = fs.vehicleModel {
-            for (m, twoSided, frosted) in tv1Meshes {
-                if twoSided && !shadowPass { enc.setCullMode(.none) }
-                drawMesh(enc, m, model: vm, extraZW: frosted ? SIMD2<Float>(1, fs.vehicleFrost) : .zero)
-                if twoSided && !shadowPass { enc.setCullMode(.back) }
-            }
-        }
-        if let fixed = fs.engineFixedModel, let gim = fs.engineGimbalModel {
-            let standLook = standEngineLook(fs)
-            for (m, gimballed, inner) in engineMeshes {
-                if inner && !shadowPass { enc.setCullMode(.none) }
-                defer { if inner && !shadowPass { enc.setCullMode(.back) } }
-                drawMesh(enc, m, model: gimballed ? gim : fixed, highlight: fs.engineHighlight, ghost: fs.engineGhost, wallTemp: fs.wallTemp,
-                         combustion: Float(fs.plume.brightness) + Float(fs.plume.flash), extraZW: standLook.bell.liner,
-                         propellant: standLook.model.propellant)
-            }
-        }
-        // gimbal actuators: housing fixed to the stand, polished rod to the engine
-        if let cyl = unitCylinder {
-            for i in 0..<2 {
-                guard let (a, b) = (i == 0 ? fs.actuator0 : fs.actuator1) else { continue }
-                let d = b - a
-                let len = simd_length(d)
-                guard len > 0.01 else { continue }
-                let dir = d / len
-                let axis = simd_cross(Vec3(0, 1, 0), dir)
-                let s = simd_length(axis)
-                let rot = s > 1e-5 ? float4x4(rotationAxis: axis / s, angle: atan2f(s, simd_dot(Vec3(0, 1, 0), dir))) : matrix_identity_float4x4
-                let housingLen: Float = 0.55
-                let housing = float4x4(translation: a) * rot * float4x4(translation: Vec3(0, housingLen / 2, 0)) * float4x4(scaling: Vec3(0.05, housingLen, 0.05))
-                let rod = float4x4(translation: a) * rot * float4x4(translation: Vec3(0, len / 2, 0)) * float4x4(scaling: Vec3(0.022, len, 0.022))
-                drawMesh(enc, cyl, model: housing, materialOverride: .darkSteel)
-                drawMesh(enc, cyl, model: rod, materialOverride: .polishedSteel)
-                let eye = float4x4(translation: b) * rot * float4x4(scaling: Vec3(0.04, 0.06, 0.04))
-                drawMesh(enc, cyl, model: eye, materialOverride: .darkSteel)
-            }
-        }
-    }
-
-    /// Mega Bay: static floor / mount / apron, unit-height walls and doors scaled to the current height, roof +
-    /// cranes riding on top, a work platform every 10 m. Cutaway (building inside): no outer cladding / roof.
-    private func drawBay(_ enc: MTLRenderCommandEncoder, _ bay: BayState, fs: FrameState, shadowPass: Bool, dither: Bool) {
-        let base = float4x4(translation: (bay.origin - fs.cameraWorld).float)
-        let H = bay.height
-        let doorH = max(H - MegaBayMesh.headerHeight, 1)
-        for m in bayGround where !shadowPass || m.castsShadow { drawMesh(enc, m, model: base, site: dither) }
-        let walls = base * float4x4(scaling: Vec3(1, H, 1))
-        for m in bayWallsIn where !shadowPass || m.castsShadow { drawMesh(enc, m, model: walls, site: dither) }
-        if !bay.cutaway { for m in bayWallsOut where !shadowPass || m.castsShadow { drawMesh(enc, m, model: walls, site: dither) } }
-        if !shadowPass { enc.setCullMode(.none) }
-        let doors = base * float4x4(scaling: Vec3(1, doorH, 1))
-        for m in bayDoors where !shadowPass || m.castsShadow { drawMesh(enc, m, model: doors, site: dither) }
-        if !shadowPass { enc.setCullMode(.back) }
-        let top = base * float4x4(translation: Vec3(0, H, 0))
-        for m in bayTopIn where !shadowPass || m.castsShadow { drawMesh(enc, m, model: top, site: dither) }
-        if !bay.cutaway { for m in bayTopOut where !shadowPass || m.castsShadow { drawMesh(enc, m, model: top, site: dither) } }
-        if !shadowPass {
-            var lv: Float = 10
-            while lv < H - 9 {
-                let pm = base * float4x4(translation: Vec3(0, lv, 0))
-                for m in bayPlatform { drawMesh(enc, m, model: pm, site: dither) }
-                lv += 10
-            }
-        }
-    }
-
-    /// Builder parts (in the bay, or a builder craft in flight) + the weld flash rings.
-    private func drawCraft(_ enc: MTLRenderCommandEncoder, fs: FrameState, shadowPass: Bool) {
-        guard !fs.craftDraws.isEmpty || !fs.welds.isEmpty else { return }
-        for d in fs.craftDraws {
-            if shadowPass && d.ghost { continue }
-            let key = CraftMesh.key(d.part, half: d.half)
-            var list = craftMeshes[key]
-            if list == nil {
-                var built: [(GPUMesh, Bool)] = []
-                for part in CraftMesh.build(d.part, half: d.half) {
-                    guard let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) else { continue }
-                    let twoSided = part.name.contains("Inner") || part.name.contains("Liner") || part.name.contains("fairing")
-                    built.append((m, twoSided))
-                }
-                craftMeshes[key] = built
-                list = built
-            }
-            craftMeshLastUse[key] = frameIndex
-            let em: EngineModel = d.part.engine ?? .raptor3
-            let liner: SIMD2<Float> = d.part.kind == .engine ? EngineLook.bell(em).liner : .zero
-            let hl: Float = d.pulse > 0 ? 2 + d.pulse : 0
-            for (m, twoSided) in list ?? [] where !shadowPass || m.castsShadow {
-                if twoSided && !shadowPass { enc.setCullMode(.none) }
-                if d.part.kind == .engine {
-                    drawMesh(enc, m, model: d.model, highlight: hl, ghost: d.ghost, wallTemp: d.glow.x, combustion: d.glow.y, extraZW: liner,
-                             propellant: em.propellant)
-                } else {
-                    drawMesh(enc, m, model: d.model, highlight: hl, ghost: d.ghost, combustion: d.frost)
-                }
-                if twoSided && !shadowPass { enc.setCullMode(.back) }
-            }
-        }
-        // weld flash: a white-hot ring at the seam that cools to orange and fades (~0.45 s)
-        if !shadowPass, let ring = weldRing {
-            for w in fs.welds {
-                let t = Float(w.age / WeldFX.life)
-                let heat: Float = (1 - t) * (1 - t)
-                let col: Vec3 = simd_mix(Vec3(1.0, 0.45, 0.12), Vec3(1.0, 0.92, 0.8), Vec3(repeating: heat)) * (60 * heat + 2)
-                let ax = simd_normalize(w.axis.float)
-                let up = Vec3(0, 1, 0)
-                let c = simd_cross(up, ax)
-                let sn = simd_length(c)
-                let rot: float4x4 = sn > 1e-5 ? float4x4(rotationAxis: c / sn, angle: atan2f(sn, simd_dot(up, ax))) : matrix_identity_float4x4
-                let r = Float(w.radius) * (1.0 + 0.04 * t) + 0.02
-                let model = float4x4(translation: (w.center - fs.cameraWorld).float) * rot * float4x4(scaling: Vec3(r, 1.5, r))
-                let mat = Material(baseColor: Vec3(1, 0.7, 0.4), metallic: 0, roughness: 0.5, kind: .emissive, emissive: col)
-                drawMesh(enc, ring, model: model, materialOverride: mat)
-            }
-        }
-        // evict meshes unused for ~10 s (resizing makes a new key per size)
-        if !shadowPass && craftMeshes.count > 40 {
-            let stale = craftMeshLastUse.filter { frameIndex - $0.value > 30 }.map { $0.key }
-            for k in stale { craftMeshes[k] = nil; craftMeshLastUse[k] = nil }
-        }
-    }
-
-    /// Terrain cut-outs (camera-relative, double → float): the F9 flame pit and the TV-1 flame trench go below the pad
-    /// plane, so the terrain over them is discarded and the site meshes show their walls and floors.
-    private func terrainParams(fs: FrameState, earthCentre: DVec3) -> TerrainParams {
-        let cam = fs.cameraWorld
-        func box(_ lo: DVec3, _ hi: DVec3) -> (SIMD4<Float>, SIMD4<Float>) {
-            (SIMD4<Float>((lo - cam).float, 1), SIMD4<Float>((hi - cam).float, 1))
-        }
-        let oh = Double(LaunchPadConfig.standard.openingHalf) + 0.02
-        let pd = Double(LaunchPadConfig.standard.openingDepth) + 1
-        let pit = box(F9PadSite.center + DVec3(-oh, -pd, -oh), F9PadSite.center + DVec3(oh, 0.5, oh))
-        let tc = TV1Site.trenchCenter, th = TV1Site.trenchHalf
-        let tr = box(DVec3(tc.x - th.x - 0.02, tc.y - th.y - 1, tc.z - th.z - 0.02), DVec3(tc.x + th.x + 0.02, 0.5, tc.z + th.z + 0.02))
-        // detail-noise origin: camera world mod 4096 m (Double), so the close-range detail stays precise anywhere
-        func wrap(_ x: Double) -> Float { let m = x.truncatingRemainder(dividingBy: 4096); return Float(m < 0 ? m + 4096 : m) }
-        let octaves: Float = quality <= 0 ? 3 : (quality == 1 ? 4 : 5)
-        return TerrainParams(cut0Min: pit.0, cut0Max: pit.1, cut1Min: tr.0, cut1Max: tr.1,
-                             earth: SIMD4<Float>((earthCentre - cam).float, Float(PlanetSurface.radius)),
-                             detail: SIMD4<Float>(wrap(cam.x), wrap(cam.y), wrap(cam.z), octaves))
-    }
-
-    private func plumeUniforms(_ fs: FrameState, _ inst: PlumeInstance, mode: Int, steps: Int) -> PlumeUniforms {
-        let pl = inst.plume
-        var u = PlumeUniforms()
-        let re = inst.exitRadiusVisual
-        let reScale = re / max(inst.exitRadiusPhysical, 0.01)
-        let rjVis = Float(max(pl.jetRadius, Double(inst.exitRadiusPhysical))) * reScale
-        let gf = Float(pl.groundFactor)
-        let zImp = gf > 0.02 ? Float(pl.impingementDistance) : 1e4
-        let L = Float(pl.length)
-        let spreadTan = tanf(clampf(Float(pl.boundaryAngle), 0.05, 1.15)) * 0.85
-        u.exitPos = Vec4(inst.exit, re)
-        u.axis = Vec4(inst.axis, L)
-        u.axisFar = Vec4(inst.axisFar, zImp)
-        // visual shock-cell spacing: sea-level methalox shows diamonds ~1–1.5 exit diameters apart; allow
-        // them to stretch out as the jet becomes under-expanded with altitude
-        let vacF = Float(pl.vacuumness)
-        // altitude look: under-expansion 0 (sea level / near ideal, look unchanged) → 1 (Pe/Pa ≳ 100, ~34 km).
-        // Shock cells stretch and fade, the sheath balloons into a smooth wide glow (Plume.metal, bell.z).
-        let peRatio = pl.exitPressure / max(pl.ambientPressure, 1e-3)
-        let under = Float(smoothstepd(0.15, 2.0, log10(max(peRatio, 1))))
-        let soft = max(under, vacF)
-        var sVis = clampf(Float(pl.shockSpacing) * reScale, 2 * re * 1.0, 2 * re * (1.5 + 4.5 * vacF))
-        sVis *= 1 + 2.0 * under
-        // diamonds: weaker with altitude, none in vacuum
-        let dstr = Float(pl.diamondStrength) * (1 - 0.6 * under) * (1 - vacF)
-        u.shape = Vec4(rjVis, sVis, dstr, spreadTan)
-        u.look = Vec4(vacF, Float(pl.brightness), Float(pl.afterburn), inst.copper)
-        u.anim = Vec4(Float(fs.time.truncatingRemainder(dividingBy: 1000)), Float(pl.flash), Float(steps), Float(mode))
-        u.ground = Vec4(inst.impingement, gf)
-        let h = SIMD2<Float>(inst.axis.x, inst.axis.z)
-        let hl = simd_length(h)
-        let hn = hl > 1e-4 ? h / hl : SIMD2<Float>(1, 0)
-        u.ground2 = Vec4(Float(pl.wallJetRadius), Float(pl.wallJetSpeed) * 0.16, fs.shockRingAge, hl)
-        u.ground3 = Vec4(hn.x, hn.y, Float(fs.cameraWorld.y), inst.rich)
-        // core gain: full at sea level, dimmer with altitude, gone in vacuum (the cores draw is skipped at 0)
-        let coreGain = (1 - vacF) * (1 - 0.75 * under)
-        // cold-gas RCS jets (prop.w < 0) have no shock core
-        u.bell = Vec4(inst.bellLength, inst.throatRadius, under, inst.prop.w < 0 ? 0 : coreGain)
-        u.prop = inst.prop
-        let camY = Float(fs.cameraWorld.y)
-        if mode == 2 {
-            // shock core capsule: first 6 cells at sea level → 2 in thin air / vacuum (ends between two diamonds),
-            // cut short by the pad. The diamonds' width is capped near the exit radius (no giant serrated disks).
-            let cells = Float(Int(6 - 4 * soft + 0.5))
-            let rjCore = min(rjVis, re * (1.15 + 0.5 * under))
-            u.shape.x = rjCore
-            let rc = max(re, rjCore) * 1.05
-            let len = max(min(cells * sVis, zImp - 0.3), 0)
-            u.anim.z = Float(min(max(steps, Int(cells) * 7), 48))
-            let a = inst.exit
-            let b = inst.exit + inst.axis * len
-            u.boundsMin = Vec4(simd_min(a, b) - Vec3(repeating: rc), rc)
-            u.boundsMax = Vec4(simd_max(a, b) + Vec3(repeating: rc), len)
-        } else if mode == 0 {
-            // thin air / vacuum (Plume.metal, same numbers): short visible length, wide fan Re + z·tanFan
-            let lThin: Float = re * (30 - 16 * vacF)
-            let tanFan: Float = 0.5 + 0.5 * under + 0.6 * vacF
-            let lCutThin: Float = min(L, 2.75 * lThin)
-            let lCut: Float = L + (lCutThin - L) * soft
-            let reach = min(lCut, zImp + 1)
-            let rmaxSL: Float = max(re, rjVis) * 4.0 + 0.2 * reach
-            let rFan: Float = 1.5 * (re + reach * tanFan)
-            var rmax: Float = max(rmaxSL, rmaxSL * (1 - soft) + rFan * soft)
-            rmax = min(rmax, 80)
-            // more (jittered) steps through the bigger, softer volume: no step banding
-            u.anim.z = Float(steps) * (1 + 0.6 * soft)
-            let a = inst.exit - inst.axis * (inst.bellLength + 0.16)   // include the bell interior up to the throat
-            let b = inst.exit + inst.axis * reach
-            var lo = simd_min(a, b) - Vec3(repeating: rmax)
-            let hi = simd_max(a, b) + Vec3(repeating: rmax)
-            if !(fs.earthCentre != nil && fs.altitude > 5_000) {
-                lo.y = max(lo.y, -camY - 4.0)      // down into the TV-1 flame trench (flat site only)
-            }
-            u.boundsMin = Vec4(lo, rmax)                       // w: bounding-cylinder radius around the axis
-            u.boundsMax = Vec4(hi, 0)
-        } else {
-            let rw = max(Float(pl.wallJetRadius), 2) * 1.3
-            let c = inst.impingement
-            u.boundsMin = Vec4(c.x - rw, min(c.y - 0.5, -camY - 0.01), c.z - rw, 0)
-            u.boundsMax = Vec4(c.x + rw, c.y + max(3.0, 0.40 * rw), c.z + rw, 0)
-        }
-        return u
-    }
-
-    /// Proxy box + parameters of one body's bow shock (Plasma.metal: same stand-off formulas: shock capsule shifted
-    /// upstream by 0.65 δ, radius R + 0.35 δ, δ ≤ 0.28 R).
-    private func plasmaUniforms(_ fs: FrameState, _ p: PlasmaInstance, octaves: Int) -> PlasmaUniforms {
-        var u = PlasmaUniforms()
-        let I: Float = min(max(p.strength, 0), 1)
-        u.a = Vec4(p.base, p.radius)
-        u.b = Vec4(p.top, I)
-        u.flow = Vec4(p.flow, p.speedKms)
-        let R: Float = max(p.radius, 0.1)
-        let shift: Vec3 = p.flow * (-0.65 * 0.28 * R)                       // upstream = −flow
-        let a2: Vec3 = p.base + shift
-        let b2: Vec3 = p.top + shift
-        let pad = Vec3(repeating: R * 1.35 + 0.5)
-        let lo: Vec3 = simd_min(simd_min(p.base, p.top), simd_min(a2, b2)) - pad
-        let hi: Vec3 = simd_max(simd_max(p.base, p.top), simd_max(a2, b2)) + pad
-        u.boundsMin = Vec4(lo, Float(octaves))
-        u.boundsMax = Vec4(hi, Float(fs.time.truncatingRemainder(dividingBy: 1000)))
-        return u
-    }
-
-    /// Per-body parameters of the hull heating pass (ReentryHeat.metal).
-    private func heatUniforms(_ fs: FrameState, _ p: PlasmaInstance, octaves: Int) -> HeatUniforms {
-        var u = HeatUniforms()
-        let ax: Vec3 = p.top - p.base
-        let L: Float = max(simd_length(ax), 0.1)
-        let ua: Vec3 = ax / L
-        let cw: Float = simd_dot(ua, p.flow)
-        let sw: Float = sqrtf(max(1 - cw * cw, 0))
-        let R: Float = max(p.radius, 0.1)
-        let hAlong: Float = 0.5 * L * abs(cw) + R * sw
-        let centre: Vec3 = (p.base + p.top) * 0.5
-        u.flow = Vec4(p.flow, p.speedKms)
-        u.centre = Vec4(centre, hAlong)
-        u.heat = Vec4(min(max(p.strength, 0), 1), p.skinTemp, p.qNorm, Float(fs.time.truncatingRemainder(dividingBy: 1000)))
-        u.shape = Vec4(R, L, Float(octaves), p.seed)
-        u.axis = Vec4(ua, p.fluxNorm)
-        return u
-    }
-
-    /// Reentry glow ON the vehicle: re-draws every mesh of each hot body (TSR preset components and builder-craft parts
-    /// alike, mapped through FrameState.f9DrawHeat / craftDrawHeat) with the additive heat shader. Meshes come from the
-    /// same caches the opaque pass just used (drawScene / drawCraft), so the glow sits exactly on the hull.
-    private func drawReentryHeat(_ enc: MTLRenderCommandEncoder, fs: FrameState, fu: inout FrameUniforms, samples: Int, octaves: Int) {
-        guard noiseReady, let noise = noiseBaseTex, let pso = heatPipeline(samples: samples) else { return }
-        let hus: [HeatUniforms] = fs.plasmas.map { heatUniforms(fs, $0, octaves: octaves) }
-        enc.setRenderPipelineState(pso)
-        enc.setDepthStencilState(depthLine)
-        enc.setCullMode(.back)
-        enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-        enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-        enc.setFragmentTexture(noise, index: 0)
-        var lastBody: Int = -1
-        func draw(_ m: GPUMesh, _ model: float4x4, _ k: Int, _ twoSided: Bool) {
-            var du = DrawUniforms()
-            du.model = model
-            du.normalMatrix = model.upperLeftNormalMatrix
-            if k != lastBody {
-                var hu: HeatUniforms = hus[k]
-                enc.setFragmentBytes(&hu, length: MemoryLayout<HeatUniforms>.stride, index: 3)
-                lastBody = k
-            }
-            if twoSided { enc.setCullMode(.none) }
-            enc.setVertexBuffer(m.vertexBuffer, offset: 0, index: 0)
-            enc.setVertexBytes(&du, length: MemoryLayout<DrawUniforms>.stride, index: 2)
-            enc.drawIndexedPrimitives(type: .triangle, indexCount: m.indexCount, indexType: .uint32, indexBuffer: m.indexBuffer, indexBufferOffset: 0)
-            if twoSided { enc.setCullMode(.back) }
-        }
-        for (i, entry) in fs.f9Draws.enumerated() {
-            let idx: Int = entry.0
-            let k: Int = i < fs.f9DrawHeat.count ? fs.f9DrawHeat[i] : -1
-            guard k >= 0, k < hus.count, idx < f9ComponentMeshes.count else { continue }
-            let (ms, twoSided) = f9ComponentMeshes[idx]
-            for m in ms { draw(m, entry.1, k, twoSided) }
-        }
-        for (i, d) in fs.craftDraws.enumerated() where !d.ghost {
-            let k: Int = i < fs.craftDrawHeat.count ? fs.craftDrawHeat[i] : -1
-            guard k >= 0, k < hus.count else { continue }
-            guard let list = craftMeshes[CraftMesh.key(d.part, half: d.half)] else { continue }
-            for (m, twoSided) in list { draw(m, d.model, k, twoSided) }
-        }
-        enc.setCullMode(.back)
-    }
-
-    /// Decimate a trail to the tier's point budget, denser near the head (where it is brightest and most detailed).
-    static func trailIndices(count n: Int, budget: Int) -> [Int] {
-        if n <= budget { return Array(0..<n) }
-        var out: [Int] = []
-        out.reserveCapacity(budget)
-        let last: Double = Double(n - 1)
-        var prev = -1
-        for k in 0..<budget {
-            let fr: Double = Double(k) / Double(budget - 1)
-            var idx = Int((pow(fr, 1.6) * last).rounded())
-            idx = max(idx, prev + 1)
-            if idx > n - 1 { break }
-            out.append(idx)
-            prev = idx
-        }
-        if out.last != n - 1 { out[out.count - 1] = n - 1 }
-        return out
-    }
-
-    /// Plasma trail ribbons into the half-res translucent layer (Plasma.metal trailVertex / trailFragment).
-    private func drawPlasmaTrails(_ enc: MTLRenderCommandEncoder, fs: FrameState, fu: inout FrameUniforms, pso: MTLRenderPipelineState,
-                                  budget: Int, octaves: Int) {
-        guard noiseReady, let noise = noiseBaseTex else { return }
-        let perTrail: Int = min(max(budget, 8), Renderer.trailMaxPoints)
-        let stride: Int = MemoryLayout<TrailPoint>.stride
-        let len: Int = stride * Renderer.trailMaxPoints * Renderer.trailMaxTrails
-        if trailBuffers.isEmpty {
-            trailBuffers = makeFrameBuffers("plasma trails", length: len, tried: &trailBuffersTried)
-        }
-        guard !trailBuffers.isEmpty else { return }
-        let buf = trailBuffers[frameIndex % trailBuffers.count]
-        let base = buf.contents().bindMemory(to: TrailPoint.self, capacity: Renderer.trailMaxPoints * Renderer.trailMaxTrails)
-        enc.setRenderPipelineState(pso)
-        enc.setCullMode(.none)
-        enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-        enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-        enc.setFragmentTexture(depth, index: 0)
-        enc.setFragmentTexture(noise, index: 1)
-        let time: Float = Float(fs.time.truncatingRemainder(dividingBy: 1000))
-        for (t, tr) in fs.trails.prefix(Renderer.trailMaxTrails).enumerated() {
-            let ids = Renderer.trailIndices(count: tr.points.count, budget: perTrail)
-            if ids.count < 2 { continue }
-            let slot: Int = t * Renderer.trailMaxPoints
-            for (j, id) in ids.enumerated() { base[slot + j] = tr.points[id] }
-            var tu = TrailUniforms()
-            tu.p = Vec4(Float(ids.count), tr.speedKms, time, tr.seed)
-            tu.q = Vec4(tr.ion, Float(octaves), tr.headGlow, tr.headArc)
-            tu.r = Vec4(1.6, 0, 0, 0)
-            enc.setVertexBuffer(buf, offset: slot * stride, index: 2)
-            enc.setVertexBytes(&tu, length: MemoryLayout<TrailUniforms>.stride, index: 3)
-            enc.setFragmentBytes(&tu, length: MemoryLayout<TrailUniforms>.stride, index: 3)
-            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 2 * ids.count)
-        }
-    }
-
-    static func matricesClose(_ a: float4x4, _ b: float4x4) -> Bool {
-        var d: Float = 0
-        for i in 0..<4 {
-            let ca = a[i], cb = b[i]
-            d = max(d, simd_reduce_max(simd_abs(ca - cb)))
-        }
-        return d < 1e-4
-    }
-
-    // MARK: quality
-
-    /// Simple thermal tiers: fair → at most Medium, serious/critical → Low.
-    private func updateThermalCap() {
-        thermalCheck += 1
-        guard thermalCheck % 30 == 1 else { return }
-        let st = ProcessInfo.processInfo.thermalState
-        var cap = QualityLevel.levels.count - 1
-        var name = "OK"
-        switch st {
-        case .nominal: cap = QualityLevel.levels.count - 1; name = "OK"
-        case .fair: cap = 1; name = "WARM"
-        case .serious: cap = 0; name = "HOT"
-        case .critical: cap = 0; name = "CRIT"
-        @unknown default: cap = 1; name = "?"
-        }
-        thermalCap = cap
-        if quality > cap {
-            quality = cap
-            lastQualityChange = CACurrentMediaTime()
-            gpuTimes.removeAll()
-        }
-        // GPU time from the command buffer; when the driver reports none (simulator, or a frame whose handler
-        // carried no timestamps) show the measured frame interval instead of "0.0 MS"
-        lock.lock(); var gms = gpuTimeLatest * 1000; lock.unlock()
-        if gms < 0.05 { gms = frameMsAvg }
-        DispatchQueue.main.async { [weak self] in
-            guard let ui = self?.engine.ui else { return }
-            if ui.thermalName != name { ui.thermalName = name }
-            if abs(ui.gpuMs - gms) > 0.3 { ui.gpuMs = gms }
-        }
-    }
-
-    private func adaptQuality() {
-        // Settings: a fixed tier overrides the automatic one (still capped by the thermal state)
-        if let fixed = GameSettings.fixedQualityIndex {
-            let q = min(fixed, max(thermalCap, 0))
-            if quality != q { quality = q; lastQualityChange = CACurrentMediaTime() }
-            return
-        }
-        lock.lock(); let t = gpuTimeLatest; lock.unlock()
-        guard t > 0, !isSimulator else { return }
-        gpuTimes.append(t)
-        if gpuTimes.count > 45 { gpuTimes.removeFirst(gpuTimes.count - 45) }
-        guard gpuTimes.count >= 45 else { return }
-        let avg = gpuTimes.reduce(0, +) / Double(gpuTimes.count)
-        let now = CACurrentMediaTime()
-        if avg > 0.0135 && quality > 0 && now - lastQualityChange > 1.5 {
-            quality -= 1
-            lastQualityChange = now
-            gpuTimes.removeAll()
-            goodSince = now
-        } else if avg < 0.0080 && quality < min(QualityLevel.levels.count - 1, thermalCap) {
-            if goodSince == 0 { goodSince = now }
-            if now - goodSince > 6 && now - lastQualityChange > 10 {
-                quality += 1
-                lastQualityChange = now
-                gpuTimes.removeAll()
-                goodSince = now
-            }
-        } else {
-            goodSince = now
-        }
     }
 }
