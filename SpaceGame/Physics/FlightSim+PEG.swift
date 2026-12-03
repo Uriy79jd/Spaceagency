@@ -28,8 +28,9 @@ extension FlightSim {
 
     func pegInit() {
         guard let b = bodyU else { return }
+        if let nt = nHatTarget { nHat = nt }           // inclination target: PEG flies the inertial plane (FlightSim+Orbit)
         let s = pegState(b)
-        let vtT = sqrt(OrbitFrames.mu / rT)
+        let vtT = pegTargetVt                           // sqrt(μ / rT) circular; target-ellipse speed at rT otherwise
         let dv0 = (rT * vtT - s.r * s.vt) / ((s.r + rT) / 2) + 0.6 * abs(s.vr)
         let tau = s.ve / s.a
         peg = PEG()
@@ -45,7 +46,7 @@ extension FlightSim {
         let s = pegState(b)
         let tau = s.ve / s.a
         let T = clampd(Tin, 1.0, tau * 0.98)
-        let vtT = sqrt(OrbitFrames.mu / rT)
+        let vtT = pegTargetVt
         let ve = s.ve, r = s.r, vr = s.vr, vt = s.vt, a = s.a
         let b0 = -ve * log(1 - T / tau)
         let b1 = b0 * tau - ve * T
@@ -108,7 +109,14 @@ extension FlightSim {
         let need = b.mass * (1 - exp(-dv / s.ve))
         let have = usable(segU, reserve: GuidanceTuning.s2Reserve)
         peg.short = (peg.good > 5 && need > have) ? peg.short + 1 : 0
-        if peg.short >= 3 && rT > OrbitFrames.earthRadius + GuidanceTuning.minTargetAlt {
+        if peg.short >= 3, let ra = rApoT {
+            // elliptic insertion target: give up apoapsis first (cheapest), down to circular at rT
+            let raN: Double = ra - GuidanceTuning.retargetStep
+            rApoT = raN > rT + 1 ? raN : nil
+            peg.short = 0
+            event("replan", String(format: "S2 propellant short by %.1f t: target apoapsis %.0f -> %.0f km", (need - have) / 1000,
+                                   (ra - OrbitFrames.earthRadius) / 1000, ((rApoT ?? rT) - OrbitFrames.earthRadius) / 1000))
+        } else if peg.short >= 3 && rT > OrbitFrames.earthRadius + GuidanceTuning.minTargetAlt {
             let old = rT
             rT = max(rT - GuidanceTuning.retargetStep, OrbitFrames.earthRadius + GuidanceTuning.minTargetAlt)
             shortfall = rTNominal - rT
@@ -140,7 +148,7 @@ extension FlightSim {
             fr = clampd(peg.A + peg.B * (time - peg.t0) + C, -0.95, 0.95)
         }
         let tg = max(peg.T - (time - peg.t0), 5.0)
-        let fn = clampd(-st.vn / (st.a * max(tg, 20.0)), -0.05, 0.05)
+        let fn = clampd(-st.vn / (st.a * max(tg, 20.0)), -pegYawMax, pegYawMax)
         let ft = max(1 - fr * fr - fn * fn, 0.0).squareRoot()
         let d = st.rhat * fr + st.thHat * ft + nHat * fn
         let f100 = upperThrust.full
@@ -152,7 +160,7 @@ extension FlightSim {
             if (b.altitude >= 110_000 && fmh < GuidanceTuning.fmhLimit) || b.altitude >= 125_000 { separateFairing(by: "autopilot") }
         }
         var energy = simd_dot(b.velocity, b.velocity) / 2 - OrbitFrames.mu / simd_length(b.comWorld)
-        let eT = -OrbitFrames.mu / (2 * rT)
+        let eT = pegTargetEnergy                        // −μ / 2rT circular, −μ / (rT + ra) elliptic
         energy += simd_length(b.velocity) * (s.thrust / b.mass) * GuidanceTuning.secoTail
         let out = usable(segU, reserve: 0) <= 0 || !e.enabled || !s.phase.isRunning
         var cut = energy >= eT
@@ -200,9 +208,13 @@ extension FlightSim {
         if phase == "circCoast" {
             let ra = (ap.apoapsis ?? 0) + OrbitFrames.earthRadius
             let dv = sqrt(OrbitFrames.mu / ra) - simd_length(ap.h) / ra
-            let tb = max(dv, 0.0) / st.a
+            // burn centred on apoapsis: ignite when the time to deliver half the Δv (rocket equation at the
+            // planned throttle) remains, plus the start transient (ManeuverPlanner.BurnVehicle)
+            let thr: Double = clampd(GuidanceTuning.aMaxUpper * Atmosphere.g0 * b.mass / max(upperThrust.full, 1.0), 0.4, 1.0)
+            let veh = BurnVehicle(thrust: upperThrust.full * thr, exhaustVelocity: st.ve, mass: b.mass, propellant: usable(segU, reserve: 0))
+            let tHalf: Double = veh.burnTime(max(dv, 0.0) / 2) ?? (max(dv, 0.0) / st.a / 2)
             let tApo = OrbitFrames.timeToApoapsis(b.comWorld, b.velocity)
-            let lead = tb / 2 + 1.5
+            let lead = tHalf + OrbitTuning.ignitionLead
             attitudeControl(b, circDir(b), dt, ullage: tApo < lead + 8.0)
             if tApo <= lead && (s.phase == .safed || s.phase == .purge || s.phase == .shutdown) {
                 s.throttleCmd = 1.0
@@ -217,8 +229,14 @@ extension FlightSim {
         let ra: Double = ap.periapsis != nil ? min(rT, (ap.apoapsis ?? 0) + OrbitFrames.earthRadius) : rT
         let energy = simd_dot(b.velocity, b.velocity) / 2 - OrbitFrames.mu / simd_length(b.comWorld)
             + simd_length(b.velocity) * (s.thrust / b.mass) * GuidanceTuning.secoTail
+        // elliptic insertion target: raise the periapsis toward rT from this apoapsis (a = (ra_now + rT) / 2)
+        var eCut: Double = -OrbitFrames.mu / (2 * ra)
+        if rApoT != nil, ap.periapsis != nil {
+            let raNow: Double = (ap.apoapsis ?? 0) + OrbitFrames.earthRadius
+            eCut = -OrbitFrames.mu / (raNow + min(rT, raNow))
+        }
         let out = usable(segU, reserve: 0) <= 0 || !e.enabled || (phaseT > 5.0 && !s.phase.isRunning)
-        if (s.phase.isRunning && energy >= -OrbitFrames.mu / (2 * ra)) || out {
+        if (s.phase.isRunning && energy >= eCut) || out {
             s.requestShutdown()
             seco = time
             secoInfo = snapshot(b)

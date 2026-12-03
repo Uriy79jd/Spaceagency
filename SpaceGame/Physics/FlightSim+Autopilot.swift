@@ -103,6 +103,8 @@ extension FlightSim {
             s2Guidance(dt)
         case "circCoast", "circBurn":
             circularize(dt)
+        case "nodeCoast", "nodeBurn":
+            maneuverStep(dt)                            // maneuver node (FlightSim+Maneuvers)
         case "secoCoast":
             guard let ub = bodyU else { return }
             holdAttitude(ub)

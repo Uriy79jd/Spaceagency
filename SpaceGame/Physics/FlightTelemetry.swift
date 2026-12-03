@@ -49,6 +49,14 @@ struct FlightTelemetry: Equatable {
     var payloadSkinK: Double = 290
     var payloadFlags: [String] = []
     var orbitAchieved = false
+    // orbital mechanics (FlightSim+Orbit.fillOrbit)
+    var referenceBody = "Earth"
+    var orbit = OrbitalElements.none           // osculating elements about referenceBody
+    var encounter: SOI.Encounter? = nil        // next SOI change along the current conic (controlled vehicle)
+    var maneuver: ManeuverNode? = nil          // planned burn (controlled vehicle)
+    var maneuverArmed = false                  // the autopilot will fly it
+    var maneuverRemaining: Double = 0          // m/s still to burn
+    var stageDeltaV: Double = 0                // m/s in the burning stage (rocket equation)
 }
 
 /// A part the player can act on (engines, engine skirt, RCS thrusters, tanks, interstage, fairing, payload).

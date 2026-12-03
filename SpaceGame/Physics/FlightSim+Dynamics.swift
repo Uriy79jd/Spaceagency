@@ -30,7 +30,7 @@ extension FlightSim {
             if !thrusting { FlightGround.carry(b, time: time); return }
             b.resting = false; b.stillTime = 0
         }
-        var F = r * (-OrbitFrames.mu * m / (rr * rr * rr))
+        var F = gravityForce(b, r, mass: m)             // patched conic + J2 (FlightSim+Orbit); was r · (−μ m / r³)
         var Tb = DVec3.zero
         var fng = DVec3.zero
         for e in engines where b.contains(e.segment) {

@@ -54,9 +54,20 @@ final class FlightSim {
     private(set) var fairingT: Double? = nil
     private(set) var fairingBy: String? = nil
     var payloadSep = false
-    let nHat = OrbitFrames.north0
+    /// Guidance plane normal (ECI): the due-east plane through the pad by default; setOrbitTarget(inclination:) turns
+    /// it (booster ascent plane, then the inertial target plane from SES: nHatTarget).
+    var nHat = OrbitFrames.north0
     var rT = OrbitFrames.earthRadius + 275_000
-    let rTNominal = OrbitFrames.earthRadius + 275_000
+    var rTNominal = OrbitFrames.earthRadius + 275_000
+    // orbital mechanics (FlightSim+Orbit / +Maneuvers, Physics/Orbit): insertion apoapsis target (nil = circular),
+    // inertial target plane for PEG, PEG yaw limit, gravity model, Moon ephemeris cache, planned node, encounter cache
+    var rApoT: Double? = nil
+    var nHatTarget: DVec3? = nil
+    var pegYawMax = OrbitTuning.pegYawMax
+    var gravityModel = GravityModel.standard
+    var moonCache: (time: Double, state: BodyState)? = nil
+    var maneuver: ManeuverExecution? = nil
+    var encounterCache: (time: Double, body: ObjectIdentifier, reference: BodyID, value: SOI.Encounter?)? = nil
     var kickT0: Double = 0
     var gammaRef: Double = 0
     private(set) var maxQ: Double = 0
@@ -353,6 +364,12 @@ final class FlightSim {
 
     // MARK: main loop
 
+    /// On-rails warp (FlightSim+Orbit): move the clock without stepping the integrator.
+    func advanceClock(_ h: Double) {
+        time += h
+        phaseT += h
+    }
+
     /// Advance by `dt` real seconds (any size: runs fixed 50 Hz substeps).
     func advance(_ dt: Double) {
         accumulator += dt
@@ -399,6 +416,7 @@ final class FlightSim {
             seg.ch4 = max(0, seg.ch4 - fu * dt)
         }
         for b in bodies { integrate(b, dt) }
+        updateOrbits()                                  // SOI reference + elements (FlightSim+Orbit)
         fairingStep(dt)
         postStep()
     }
@@ -486,6 +504,7 @@ final class FlightSim {
         t.payloadSkinK = heatSkinT
         t.payloadFlags = heatFlags
         if let p = ap.periapsis { t.orbitAchieved = p > 140_000 }
+        fillOrbit(&t, b)                                // elements, reference body, node, Δv (FlightSim+Orbit)
         return t
     }
 
