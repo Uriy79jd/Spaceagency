@@ -165,6 +165,7 @@ final class Builder {
         refresh()
         lift = liftGoal
         bayHeight = bayGoal
+        if let n = CraftStore.takeNotice(CraftStore.currentKey) { say(n) }
     }
 
     var origin: DVec3 { MegaBayMesh.center + DVec3(0, lift, 0) }
@@ -237,7 +238,8 @@ final class Builder {
         let builtIn = key.hasPrefix(CraftStore.builtInPrefix)
         sourceKey = builtIn ? nil : key
         savedCraft = builtIn ? nil : c
-        commit("Loaded “\(c.name)”")
+        // the store may have repaired the file or restored its backup: say so instead of the plain "Loaded"
+        commit(CraftStore.takeNotice(key).map { "“\(c.name)”: \($0)" } ?? "Loaded “\(c.name)”")
         return true
     }
 
