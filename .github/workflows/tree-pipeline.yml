@@ -1,0 +1,36 @@
+name: Tree pipeline
+
+on:
+  push:
+    branches: [tree-test]
+    paths: ['tools/tree/*.py', 'tools/tree/*.c', '.github/workflows/tree-pipeline.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tree-pipeline
+  cancel-in-progress: true
+
+jobs:
+  tree:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy scipy pillow
+      - name: Download the 1K tree from Poly Haven
+        run: python tools/tree/fetch.py "$RUNNER_TEMP/asset"
+      - name: Inspect it
+        run: python tools/tree/inspect_tree.py "$RUNNER_TEMP/asset" tools/tree/out
+      - name: Save results to the branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add tools/tree/out
+          git diff --cached --quiet && exit 0
+          git commit -m "Tree pipeline results [skip ci]"
+          git push
