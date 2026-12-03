@@ -1,9 +1,11 @@
-// FlightBody.swift — the flight sim's physical pieces: FlightSegment (a separable piece + its propellant), FlightBody (a
-// 6-DOF rigid body made of segments: state, mass properties, aero / heating readouts, ground contact), FlightEngine
-// (a RaptorSim through its gimbal slot) and FlightThruster (a cold-gas RCS port).
-// Depends on: StackAssembly specs (Parts/), RaptorSim, Atmosphere, PartDefinition.
+// FlightBody.swift — the flight sim's physical pieces: FlightSegment (a separable piece + its propellant: mass items,
+// propellant samples, structural mass distribution), FlightBody (a 6-DOF rigid body made of segments: state, live
+// mass properties with the full inertia tensor, aero shape / surfaces / readouts, structural stations and loads,
+// heating readouts, ground contact), FlightEngine (a RaptorSim through its gimbal slot) and FlightThruster (a cold-gas
+// RCS port).
+// Depends on: StackAssembly specs (Parts/), MassProperties, Aero, Structure, RaptorSim, Atmosphere, PartDefinition.
 // FlightSim flies every craft: the TSR preset and builder crafts (naming history: docs/ARCHITECTURE.md).
-// Moved verbatim from FlightSim.swift (organize pass); no behaviour change. Foundation + simd only.
+// Foundation + simd only.
 
 import Foundation
 import simd

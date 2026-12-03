@@ -27,7 +27,7 @@ Dependency direction: `UI → Engine → Physics / Parts`, and `Renderer → Eng
 |---|---|---|
 | `Renderer` | `Renderer/Renderer.swift`: stored GPU state, init, `draw(in:)` | `+Pipelines`, `+Resources`, `+SceneDraw`, `+Plumes`, `+Quality` |
 | `GameEngine` | `Engine/GameEngine.swift`: state, init, menu / scene routing, `frame(now:)`, `fixedStep` | `+TSR`, `+Reentry`, `+TSRVehicles`, `+Stand`, `+Input`, `+Particles`, `+FrameState`, `+Camera`, `+UIPush`, `+Builder`, `+Manual`; value types in `FrameState.swift` |
-| `FlightSim` | `Physics/FlightSim.swift`: state, init, player API, main loop, bookkeeping, renderer API | `+Dynamics`, `+Staging`, `+Autopilot`, `+PEG`, `+Attitude`, `+Manual`, `FlightGround`, `FlightWater`; types in `OrbitFrames.swift`, `FlightBody.swift`, `FlightTelemetry.swift` |
+| `FlightSim` | `Physics/FlightSim.swift`: state, init, player API, main loop, bookkeeping, renderer API | `+Dynamics`, `+Aero`, `+Structure`, `+Staging`, `+Autopilot`, `+PEG`, `+Attitude`, `+Manual`, `FlightGround`, `FlightWater`; types in `OrbitFrames.swift`, `FlightBody.swift`, `FlightTelemetry.swift`; physics modules `MassProperties.swift`, `RigidBody.swift`, `Aero.swift`, `Structure.swift` (see below) |
 | `Builder` | `Engine/Builder.swift`: craft / selection / undo / files / tick / picking | `+Placement`, `+Inspector`, `+UIState`; value types in `BuilderState.swift` |
 | `BuilderUI` | `UI/Builder/BuilderUI.swift`: state, body, rails | `+Tray`, `+Inspector`, `+Stages`, `+Library`, `+Preflight`; `BuilderHandlesLayer.swift` |
 
@@ -48,6 +48,16 @@ Every split file starts with a header comment that says what lives in it and wha
 5. `buildFrameState()` assembles one `FrameState` value: camera, meshes, plumes, plasma, particles, overlays. The renderer draws only that, and never reaches into sim objects.
 
 The renderer caps the frame rate at 60 fps (30 when idle; `flightActive` and `noteInteraction` keep it at 60). It adapts quality from GPU time and the thermal state (`Renderer+Quality`).
+
+## Flight physics: rigid body, aero, structure
+
+Each `FlightBody` step (`FlightSim+Dynamics.integrate`, 50 Hz):
+1. **Mass properties** (`MassProperties.swift`): `FlightBody.updateMass()` aggregates every segment's dry item (full tensor from the part templates, `SegmentSpec.inertiaTensor`), its propellant samples and N₂ into mass, CoM and the full inertia tensor. Propellant comes from a `PropellantMassSource` (`FlightSim.propellantSource`, the propulsion model's per-tank mass / CoM / slosh offset) or, when nil, from the settled fill level.
+2. **Aero** (`Aero.swift`, shape + surfaces in `FlightSim+Aero.swift`): component buildup over the body's outer mold line (`SegmentSpec.aeroProfile` envelope, cached per segment list) and its fins / grid fins / flaps (`SegmentSpec.aeroSurfaces`); every section uses its local air velocity, so damping and the CoP come out of the same sums. Wind: `FlightSim.windPad`.
+3. **Rotation** (`RigidBody.swift`): Euler's equations with the full tensor, RK4 on attitude + rate together.
+4. **Structure** (`Structure.swift`, `FlightSim+Structure.swift`): loads at the joint stations (`SegmentSpec.joints`) from the mass distribution, accelerations, aero point loads and thrust → utilisation → flex warning (80 %) → failure → `splitBody` (pieces keep simulating; the ascending vehicle's failure ends the mission, phase `breakup`).
+
+Telemetry: `FlightTelemetry` carries q, Mach, AoA, CoM / CoP, static margin, structural load / joint / warning; the HUD shows AoA + Load in the strip and `StructureBanner` (`UI/Theme/Components/Alerts.swift`). Harness checks: `tools/tsr_harness/rigid_checks.swift` (Python: `tsr_rigid.py`).
 
 ## One engine path: `EngineLook`
 

@@ -1,7 +1,8 @@
 // FlightSim.swift — the FlightSim class: stored sim state, init from a FlightDesign, player API (launch, parts, perform,
 // enable, fairing), the fixed-step main loop (advance → step), bookkeeping (postStep, snapshot) and the renderer API
-// (segmentPoses, engine / thruster states). Extensions: FlightSim+Dynamics, +Staging, +Autopilot, +PEG, +Attitude,
-// +Manual; types: OrbitFrames.swift, FlightBody.swift, FlightTelemetry.swift.
+// (segmentPoses, engine / thruster states). Extensions: FlightSim+Dynamics, +Aero, +Structure, +Staging, +Autopilot,
+// +PEG, +Attitude, +Manual; types: OrbitFrames.swift, FlightBody.swift, FlightTelemetry.swift, MassProperties.swift,
+// RigidBody.swift, Aero.swift, Structure.swift.
 // FlightSim flies every craft: the TSR preset and builder crafts (naming history: docs/ARCHITECTURE.md).
 
 import Foundation
@@ -10,12 +11,16 @@ import simd
 // TSR ("The Stainless Rocket") launch-to-orbit simulation. Foundation + simd only (portable; the renderer and UI read it).
 //
 // Earth-centred inertial frame (double precision): z = spin axis, x through the pad meridian at sim time 0. Spherical
-// Earth (μ = 398600.4418 km³/s², R = 6371 km) rotating at ω⊕, US-1976 atmosphere co-rotating. Every separable piece
-// is a 6-DOF rigid body (semi-implicit Euler at a fixed 50 Hz step): gravity, nine / one RaptorSim engines through
-// their gimbals, cold-gas RCS, axial drag with the transonic rise, linear normal force at a centre of pressure,
-// aerodynamic damping. Pad frame for rendering: x = east, y = up, z = south, origin on the pad deck.
+// Earth (μ = 398600.4418 km³/s², R = 6371 km) rotating at ω⊕, US-1976 atmosphere co-rotating (+ optional wind).
+// Every separable piece is a 6-DOF rigid body at a fixed 50 Hz step: translation semi-implicit Euler, rotation
+// Euler's equations with the full inertia tensor (RigidBody, RK4), mass properties aggregated every step from the
+// parts and propellant (MassProperties); gravity, nine / one RaptorSim engines through their gimbals, cold-gas RCS,
+// component-buildup aerodynamics with Mach-dependent drag, body / fin / grid-fin lift and real static stability
+// (Aero), structural joint loads with flex warning and breakup (Structure). Pad frame for rendering: x = east,
+// y = up, z = south, origin on the pad deck.
 //
-// tools/tsr_harness/tsr_model.py is a line-by-line Python mirror (same constants, same order of operations).
+// tools/tsr_harness/tsr_model.py is a line-by-line Python mirror of the flight (pre-rigid-aero model); the rigid body /
+// aero / structure modules are mirrored in tools/tsr_harness/tsr_rigid.py.
 
 final class FlightSim {
     static let dt = 0.02
