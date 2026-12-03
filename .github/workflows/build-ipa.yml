@@ -2,8 +2,16 @@ name: Build unsigned IPA (Space Agency)
 
 on:
   workflow_dispatch:
+    inputs:
+      build:
+        description: CFBundleVersion (defaults to BUILD_NUMBER, then run number)
+        required: false
   push:
     branches: [space-game]
+
+# CFBundleVersion: dispatch input, else BUILD_NUMBER below, else run number.
+env:
+  BUILD_NUMBER: "191"
 
 jobs:
   build:
@@ -43,8 +51,10 @@ jobs:
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/SpaceGame.app Payload/
           APP=Payload/SpaceGame.app
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" "$APP/Info.plist" 2>/dev/null \
-            || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${{ github.run_number }}" "$APP/Info.plist"
+          BN="${{ inputs.build || env.BUILD_NUMBER || github.run_number }}"
+          echo "CFBundleVersion $BN"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BN" "$APP/Info.plist" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $BN" "$APP/Info.plist"
           codesign --force --sign - "$APP"
           zip -qry SpaceAgency.ipa Payload
 
@@ -52,7 +62,7 @@ jobs:
         if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: SpaceAgency-ipa-${{ github.run_number }}
+          name: SpaceAgency-ipa-${{ inputs.build || env.BUILD_NUMBER || github.run_number }}
           path: SpaceAgency.ipa
 
       - name: Fail if build failed
