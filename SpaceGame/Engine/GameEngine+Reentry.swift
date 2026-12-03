@@ -26,14 +26,9 @@ extension GameEngine {
             let comp = isRvac ? iRvac : 1 + k
             if isRvac || k < nE || tsrPlan != nil {
                 // reentry: bells on the leading (windward) end glow with the sim's leading-end temperature
+                // the engine section's own entry skin temperature (FlightSim+Heating), on top of the firing wall heat
                 var wall: Double = s.wallTemp
-                if let b = fl.body(of: e.segment), b.plasma > 0.001 || b.leadingTemp > 400 {
-                    let vb: DVec3 = b.vRelBody
-                    let vl = simd_length(vb)
-                    let lead: Double = vl > 1 ? smoothstepd(0.3, 0.8, -vb.y / vl) : 0     // engines facing the airflow
-                    let heated: Double = 293 + (b.leadingTemp - 293) * lead
-                    wall = max(wall, heated)
-                }
+                if let skin = fl.engineSkinTemp(e) { wall = max(wall, skin) }
                 let g = SIMD2<Float>(Float(wall), Float(s.plume.brightness + s.plume.flash))
                 if let plan = tsrPlan {
                     if k < plan.engineParts.count { craftGlow[plan.engineParts[k]] = g }
@@ -66,12 +61,16 @@ extension GameEngine {
         if boosterBurning > 1 { f.plume.wallJetRadius *= min(Double(boosterBurning).squareRoot(), 3) }
     }
 
-    /// Reentry heating per hot body (sim FlightBody.plasma / leadingTemp / heatFlux / dynamicPressure, visual only): hull
-    /// axis from the body origin (engine end) to its top, the relative airflow, skin temperature; then which draws belong
-    /// to which body (segment names) and the plasma trails. All in the pad frame, camera-relative at the end.
+    /// Reentry heating per hot body (sim FlightBody.plasma / heatFlux / dynamicPressure and the per-part skin temperatures
+    /// of FlightSim.thermalProfile): hull axis from the body origin (engine end) to its top, the relative airflow, the
+    /// 8-station temperature profile; then which draws belong to which body (segment names) and the plasma trails. All in
+    /// the pad frame, camera-relative at the end. Burnt-up bodies are skipped (nothing left to draw).
     func tsrPlasmas(_ fl: FlightSim, cam: DVec3, into f: inout FrameState) {
         var segHeat: [String: Int] = [:]
-        for b in fl.bodies where !b.landed && (b.plasma > 0.01 || b.leadingTemp > 650) {
+        for b in fl.bodies where !b.landed {
+            if let s0 = b.segments.first, fl.segmentBurnedUp(s0.name) { continue }
+            let prof = fl.thermalProfile(b)
+            guard b.plasma > 0.01 || prof.maxTemp > 650 else { continue }
             let q = OrbitFrames.padOrientation(b.orientation, time: fl.time)
             let p = OrbitFrames.padPosition(b.position, time: fl.time)
             let len: Double = b.length
@@ -94,7 +93,15 @@ extension GameEngine {
             let flux: Double = max(b.heatFlux, 0)
             let tEq: Double = pow(flux / (0.85 * 5.670374e-8), 0.25)
             let gate: Double = smoothstepd(0.05, 0.5, b.plasma)
-            inst.skinTemp = Float(min(max(b.leadingTemp, 0.85 * tEq * gate), 2300))
+            inst.skinTemp = Float(min(max(max(b.leadingTemp, prof.maxTemp), 0.85 * tEq * gate), 2300))
+            // per-part skin temperatures along the axis (the heat pass follows the sim part by part)
+            if prof.y1 > prof.y0 {
+                let t = prof.temps
+                inst.tempLo = Vec4(Float(t[0]), Float(t[1]), Float(t[2]), Float(t[3]))
+                inst.tempHi = Vec4(Float(t[4]), Float(t[5]), Float(t[6]), Float(t[7]))
+                let fq: Double = smoothstepd(4.3, 6.48, log10(max(prof.maxFlux, 1)))
+                inst.profileY = Vec4(Float(prof.y0), Float(prof.y1), Float(fq), 1)
+            }
             let lq: Double = log10(max(b.dynamicPressure, 1))
             inst.qNorm = Float(smoothstepd(2.7, 4.6, lq))
             inst.fluxNorm = Float(smoothstepd(4.3, 6.48, log10(max(flux, 1))))

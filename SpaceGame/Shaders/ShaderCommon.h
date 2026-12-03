@@ -77,13 +77,17 @@ struct PlasmaUniforms {
 };
 
 // Reentry heating ON the vehicle's own surfaces (ReentryHeat.metal: additive pass over the hull meshes, one per
-// glowing body, shared by every draw of that body). Mirrors HeatUniforms in Renderer/ShaderTypes.swift (5 × float4 = 80 B).
+// glowing body, shared by every draw of that body). Mirrors HeatUniforms in Renderer/ShaderTypes.swift (8 × float4 = 128 B).
 struct HeatUniforms {
     float4 flow;             // xyz unit direction the air streams past the body (= −air-relative velocity), w speed km/s
     float4 centre;           // xyz camera-relative hull centre, w hull half extent along the flow (m)
     float4 heat;             // x plasma 0..1 (FlightBody.plasma), y peak skin temperature K, z dynamic pressure 0..1 (log), w time (s, wrapped)
     float4 shape;            // x hull radius (m), y hull length (m), z noise octaves (quality 1..3), w per-body seed
     float4 axis;             // xyz hull axis (engine end → nose), w stagnation heat flux 0..1 (log, 20 kW/m² → 3 MW/m²)
+    float4 tempLo;           // sim skin temperature (K) per part along the axis, stations 0..3 (FlightSim.thermalProfile)
+    float4 tempHi;           // stations 4..7
+    float4 profile;          // x first station's start, y last station's end (m along the axis from the body base),
+                             // z hottest part's absorbed flux 0..1 (log, as axis.w), w 1 = profile valid
 };
 
 // Plasma trail / ionised wake ribbon (Plasma.metal trailVertex/trailFragment). One point of a body's position history,

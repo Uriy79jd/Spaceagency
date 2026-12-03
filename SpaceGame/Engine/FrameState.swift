@@ -22,6 +22,11 @@ struct PlasmaInstance {
     var qNorm: Float = 0                        // dynamic pressure 0..1 (log, 500 Pa → 40 kPa)
     var fluxNorm: Float = 0                     // stagnation heat flux 0..1 (log, 20 kW/m² → 3 MW/m²)
     var seed: Float = 0                         // per-body noise seed (stable)
+    /// Per-part skin temperature from the sim (FlightSim.thermalProfile): 8 stations along the hull axis, from
+    /// profileY.x to profileY.y metres above the body base (engine end); profileY.w = 1 when valid.
+    var tempLo = Vec4.zero
+    var tempHi = Vec4.zero
+    var profileY = Vec4.zero                    // x start, y end (m from the base), z hottest part's flux 0..1, w valid
 }
 
 /// One plasma trail (ionised wake ribbon): the body's position history, camera-relative, head (the body's trailing
