@@ -55,14 +55,14 @@ final class FlightSim {
     private(set) var fairingBy: String? = nil
     var payloadSep = false
     /// Guidance plane normal (ECI): the due-east plane through the pad by default; setOrbitTarget(inclination:) turns
-    /// it (booster ascent plane, then the inertial target plane from SES: nHatTarget).
+    /// it (booster ascent plane, then at SES the plane of that inclination through the stage: incTarget).
     var nHat = OrbitFrames.north0
     var rT = OrbitFrames.earthRadius + 275_000
     var rTNominal = OrbitFrames.earthRadius + 275_000
     // orbital mechanics (FlightSim+Orbit / +Maneuvers, Physics/Orbit): insertion apoapsis target (nil = circular),
-    // inertial target plane for PEG, PEG yaw limit, gravity model, Moon ephemeris cache, planned node, encounter cache
+    // inclination target (rad) for PEG, PEG yaw limit, gravity model, Moon ephemeris cache, planned node, encounter cache
     var rApoT: Double? = nil
-    var nHatTarget: DVec3? = nil
+    var incTarget: Double? = nil
     var pegYawMax = OrbitTuning.pegYawMax
     var gravityModel = GravityModel.standard
     var moonCache: (time: Double, state: BodyState)? = nil

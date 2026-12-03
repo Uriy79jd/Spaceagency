@@ -52,3 +52,8 @@ for c in cases where only == nil || only == c.name {
                  u.upperPropellant / 1000, u.boosterPropellant / 1000, u.boosterN2, u.upperN2))
     print(String(format: "  payload heating: peak %.0f W/m², skin %.0f K, flags %@", f.heatPeakFlux, f.heatPeakSkinT, f.heatFlags.joined(separator: ",")))
 }
+
+// orbital mechanics (tools/tsr_harness/orbit_tests.swift): analytic element checks, planner, Moon SOI crossing, and
+// full-sim missions (insertion target, Hohmann, plane change, TSR to lunar orbit)
+if only == nil || only == "orbit" { runOrbitTests() }
+if only == nil || only == "missions" { runOrbitMissions() }

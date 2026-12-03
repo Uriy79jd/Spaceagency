@@ -257,6 +257,13 @@ enum Kepler {
         let sqmu: Double = mu.squareRoot()
         let rdv: Double = simd_dot(r0, v0)
         let alpha: Double = 2 / rm - v2 / mu                    // 1 / a
+        // whole revolutions of an ellipse change nothing: propagate the remainder only (keeps Newton in range)
+        var dt = dt
+        if alpha > 1e-15 {
+            let period: Double = 2 * Double.pi / (mu * alpha * alpha * alpha).squareRoot()
+            if abs(dt) >= period { dt = dt.truncatingRemainder(dividingBy: period) }
+            if dt == 0 { return (r0, v0) }
+        }
         // initial guess
         var x: Double
         if alpha > 1e-12 {
@@ -289,7 +296,7 @@ enum Kepler {
             x += dx
             if abs(dx) < 1e-10 * max(1, abs(x)) { ok = true; break }
         }
-        guard ok, x.isFinite, r > 0 else { return (r0, v0) }
+        guard ok, x.isFinite, r > 0, r < 1e3 * max(rm, 1 / max(abs(alpha), 1e-30)) + 1e12 else { return (r0, v0) }
         let x2: Double = x * x
         let psi: Double = x2 * alpha
         (c, s) = stumpff(psi)

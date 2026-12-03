@@ -41,9 +41,24 @@ struct BurnGoal: Equatable {
     var planeNormal: DVec3? = nil
     /// Rotate to this inclination (rad) at the current point (keeps the node when burning at AN / DN).
     var inclination: Double? = nil
+    /// Plane-only burns: the horizontal / radial speed to end with (captured from the node state at ignition, so
+    /// steering errors during a long burn are corrected instead of carried); nil = keep the current ones.
+    var horizontalSpeed: Double? = nil
+    var radialSpeed: Double? = nil
+
+    /// With oppositeApsis: keep the new orbit's near apsis on this inertial direction (the node's radius vector), so a
+    /// long burn centred on the node does not rotate the apsis line (TLI: the far apsis must land on the Moon).
+    var periapsisDirection: DVec3? = nil
+
+    /// A fixed impulse (ECI): open loop on the delivered Δv (course corrections).
+    var fixedDeltaV: DVec3? = nil
+
+    /// A plane change only (no change of the in-plane shape intended).
+    var isPlaneOnly: Bool { !circular && oppositeApsis == nil && fixedDeltaV == nil }
 
     /// Velocity to be gained (m/s, ECI axes) from state (r, v) relative to the reference body of parameter μ.
     func velocityToGain(_ r: DVec3, _ v: DVec3, mu: Double) -> DVec3 {
+        if let dv = fixedDeltaV { return dv }
         let rm: Double = simd_length(r)
         guard rm > 1 else { return .zero }
         let rHat: DVec3 = r / rm
@@ -61,18 +76,57 @@ struct BurnGoal: Equatable {
         var target: DVec3
         if circular {
             target = d * (mu / rm).squareRoot()
+        } else if let ro = oppositeApsis, let c = apsisConic(rHat, rm, d, ro) {
+            let k: Double = (mu / c.p).squareRoot()
+            target = rHat * (k * c.e * c.sinNu) + d * (k * (1 + c.e * c.cosNu))
         } else if let ro = oppositeApsis {
             let s: Double = max(2 / rm - 2 / (rm + max(ro, 1)), 0)
             target = d * (mu * s).squareRoot()
         } else {
-            target = rHat * vr + d * vh
+            target = rHat * (radialSpeed ?? vr) + d * (horizontalSpeed ?? vh)
         }
         return target - v
+    }
+
+    /// The conic with its near apsis on periapsisDirection and far apsis at ro through the point (rHat, r), moving
+    /// along d: e = (ro − r) / (ro + r cos ν), p = ro (1 − e) (ν measured from periapsisDirection). nil without a
+    /// direction, or more than 60° from it (then the plain "apsis here" target applies).
+    private func apsisConic(_ rHat: DVec3, _ r: Double, _ d: DVec3, _ ro: Double) -> (e: Double, p: Double, sinNu: Double, cosNu: Double)? {
+        guard let pd = periapsisDirection else { return nil }
+        let h: DVec3 = simd_cross(rHat, d)
+        let pIn: DVec3 = pd - h * simd_dot(pd, h)
+        let pl: Double = simd_length(pIn)
+        guard pl > 1e-9 else { return nil }
+        let pHat: DVec3 = pIn / pl
+        let qHat: DVec3 = simd_cross(h, pHat)
+        let cosNu: Double = simd_dot(rHat, pHat)
+        let sinNu: Double = simd_dot(rHat, qHat)
+        guard cosNu > 0.5 else { return nil }
+        let den: Double = ro + r * cosNu
+        guard den > 0 else { return nil }
+        let e: Double = (ro - r) / den
+        let p: Double = ro * (1 - e)
+        guard p > 0 else { return nil }
+        return (e, p, sinNu, cosNu)
+    }
+
+    /// Specific energy (J/kg) of the target orbit as seen from (r, v) — the cut-off criterion of apsis-setting
+    /// burns; nil for other goals.
+    func targetEnergy(_ r: DVec3, _ v: DVec3, mu: Double) -> Double? {
+        guard !circular, let ro = oppositeApsis else { return nil }
+        let rm: Double = simd_length(r)
+        guard rm > 1 else { return nil }
+        let rHat: DVec3 = r / rm
+        let vh: DVec3 = v - rHat * simd_dot(v, rHat)
+        let vl: Double = simd_length(vh)
+        let d: DVec3 = vl > 1e-6 ? vh / vl : ManeuverPlanner.anyHorizontal(rHat)
+        if let c = apsisConic(rHat, rm, d, ro) { return -mu * (1 - c.e * c.e) / (2 * c.p) }
+        return -mu / (rm + ro)
     }
 }
 
 enum ManeuverKind: String, Equatable {
-    case circularizeAp, circularizePe, orbitChange, orbitChange2, planeChange, planeCircularize, matchPlane, moonTransfer
+    case circularizeAp, circularizePe, orbitChange, orbitChange2, planeChange, planeCircularize, matchPlane, moonTransfer, moonCorrection
 
     var title: String {
         switch self {
@@ -84,6 +138,7 @@ enum ManeuverKind: String, Equatable {
         case .planeCircularize: return "Plane change + circularize"
         case .matchPlane: return "Match plane"
         case .moonTransfer: return "Trans-lunar injection"
+        case .moonCorrection: return "Course correction"
         }
     }
 }
@@ -140,6 +195,8 @@ struct ManeuverContext {
     var maxAccel: Double = 0
     /// Minimum seconds from now to ignition (time to turn to the burn attitude and settle propellant).
     var minLead: Double = 30
+    /// Smallest Δv (m/s) the engines can deliver in one start / stop (start transient + shutdown tail).
+    var minImpulse: Double = 0
 }
 
 enum ManeuverPlanner {
@@ -259,6 +316,9 @@ enum ManeuverPlanner {
                 return .failure(ManeuverFailure(reason: at == .apoapsis ? "No apoapsis: escape trajectory" : "Periapsis already passed"))
             }
             tNode = t
+        }
+        if at == .periapsis && el.periapsisAltitude < 0 {
+            return .failure(ManeuverFailure(reason: "Periapsis is below the surface: raise it first (course correction)"))
         }
         let goal = BurnGoal(circular: true, inclination: inclination)
         let first = node(at == .apoapsis ? .circularizeAp : .circularizePe, ctx: ctx, at: tNode, goal: goal)
@@ -401,32 +461,99 @@ enum ManeuverPlanner {
             if miss.miss < bestMiss { bestMiss = miss.miss; bestT = t }
             t += step
         }
-        // refine: scan ±1 step around the best on the real encounter (Moon-relative periapsis)
+        // refine on the real encounter (Moon-relative periapsis): rp(t) runs from a wide pass through the target down
+        // into the Moon across a few coarse steps; scan ±3 steps, then bisect each crossing of the target
         let target: Double = CelestialBody.moon.radius + periseleneAlt
+        func periselene(_ td: Double) -> (rp: Double, enc: SOI.Encounter, ra: Double)? {
+            let s = Kepler.propagate(ctx.r, ctx.v, dt: td - ctx.time, mu: mu)
+            let m = transferMiss(s.r, departure: td, mu: mu)
+            let dv = BurnGoal(oppositeApsis: m.ra).velocityToGain(s.r, s.v, mu: mu)
+            guard let enc = SOI.nextEncounter(r: s.r, v: s.v + dv, time: td, reference: .earth, horizon: m.tof * 1.6) else { return nil }
+            return (enc.elements.periapsisRadius, enc, m.ra)
+        }
+        let fine: Double = step / 10
+        var samples: [(t: Double, rp: Double?)] = []
+        var tr: Double = max(bestT - 3 * step, t0)
+        while tr <= bestT + 3 * step { samples.append((tr, periselene(tr)?.rp)); tr += fine }
         var best: (t: Double, enc: SOI.Encounter, ra: Double, score: Double)? = nil
-        var tr: Double = bestT - step
-        let fine: Double = max(2, step / 60)
-        while tr <= bestT + step {
-            let s = Kepler.propagate(ctx.r, ctx.v, dt: tr - ctx.time, mu: mu)
-            let m = transferMiss(s.r, departure: tr, mu: mu)
-            let goal = BurnGoal(oppositeApsis: m.ra)
-            let dv = goal.velocityToGain(s.r, s.v, mu: mu)
-            if let enc = SOI.nextEncounter(r: s.r, v: s.v + dv, time: tr, reference: .earth, horizon: m.tof * 1.6) {
-                let rp: Double = enc.elements.periapsisRadius
-                var score: Double = abs(rp - target)
-                if rp < CelestialBody.moon.radius + 20_000 { score += 1e9 }          // impact / too low: last resort
-                if best == nil || score < best!.score { best = (tr, enc, m.ra, score) }
+        for k in 1..<samples.count {
+            guard let ra = samples[k - 1].rp, let rb = samples[k].rp, (ra - target) * (rb - target) <= 0 else { continue }
+            var lo = samples[k - 1].t, hi = samples[k].t
+            let loAbove: Bool = ra > target
+            for _ in 0..<16 {
+                let mid = (lo + hi) / 2
+                guard let pm = periselene(mid)?.rp else { break }
+                if (pm > target) == loAbove { lo = mid } else { hi = mid }
             }
-            tr += fine
+            if let p = periselene((lo + hi) / 2) {
+                let score: Double = abs(p.rp - target)
+                if best == nil || score < best!.score - 1_000 { best = ((lo + hi) / 2, p.enc, p.ra, score) }
+            }
+        }
+        if best == nil {
+            // no crossing of the target: the closest safe pass in the scan
+            for smp in samples {
+                guard let p = periselene(smp.t) else { continue }
+                var score: Double = abs(p.rp - target)
+                if p.rp < CelestialBody.moon.radius + 20_000 { score += 1e12 }
+                if best == nil || score < best!.score { best = (smp.t, p.enc, p.ra, score) }
+            }
         }
         guard let b = best else {
             return .failure(ManeuverFailure(reason: String(format: "No Moon encounter found in the next %.0f h", searchWindow / 3600)))
         }
-        let n0 = node(.moonTransfer, ctx: ctx, at: b.t, goal: BurnGoal(oppositeApsis: b.ra))
+        let rNode = Kepler.propagate(ctx.r, ctx.v, dt: b.t - ctx.time, mu: mu).r
+        let n0 = node(.moonTransfer, ctx: ctx, at: b.t, goal: BurnGoal(oppositeApsis: b.ra, periapsisDirection: simd_normalize(rNode)))
         guard n0.startTime >= ctx.time + 5 else { return .failure(ManeuverFailure(reason: "Too close to the window: plan again")) }
         var n = n0
         n.encounter = b.enc
         n.note = String(format: "Moon encounter in %.1f h, periselene %.0f km", (b.enc.time - b.t) / 3600, (b.enc.elements.periapsisRadius - CelestialBody.moon.radius) / 1000)
+        return .success(n)
+    }
+
+    /// Mid-course correction on the way to the Moon: a small prograde / retrograde impulse soon (≥ 2 min out) that
+    /// puts the predicted periselene at the wanted altitude (scan ±maxDV, then bisect on the encounter).
+    static func moonCorrection(_ ctx: ManeuverContext, periseleneAlt: Double, maxDV: Double = 60) -> Result<ManeuverNode, ManeuverFailure> {
+        guard ctx.body.id == .earth else { return .failure(ManeuverFailure(reason: "Already at the Moon")) }
+        let mu: Double = ctx.body.mu
+        let target: Double = CelestialBody.moon.radius + periseleneAlt
+        let tN: Double = ctx.time + ctx.minLead + 120
+        let s = Kepler.propagate(ctx.r, ctx.v, dt: tN - ctx.time, mu: mu)
+        let pg: DVec3 = simd_normalize(s.v)
+        let el = OrbitalElements.from(s.r, s.v, body: ctx.body)
+        let horizon: Double = min(el.period ?? 12 * 86_400, 12 * 86_400)
+        func rp(_ dv: Double) -> Double? {
+            SOI.nextEncounter(r: s.r, v: s.v + pg * dv, time: tN, reference: .earth, horizon: horizon)?.elements.periapsisRadius
+        }
+        var samples: [(dv: Double, rp: Double?)] = []
+        var x: Double = -maxDV
+        while x <= maxDV + 1e-9 { samples.append((x, rp(x))); x += 2 }
+        var best: (dv: Double, score: Double)? = nil
+        for k in 1..<samples.count {
+            guard let a = samples[k - 1].rp, let b = samples[k].rp, (a - target) * (b - target) <= 0 else { continue }
+            var lo = samples[k - 1].dv, hi = samples[k].dv
+            let loAbove: Bool = a > target
+            for _ in 0..<20 {
+                let mid = (lo + hi) / 2
+                guard let pm = rp(mid) else { break }
+                if (pm > target) == loAbove { lo = mid } else { hi = mid }
+            }
+            let dv = (lo + hi) / 2
+            if best == nil || abs(dv) < abs(best!.dv) { best = (dv, 0) }
+        }
+        guard let b = best else {
+            return .failure(ManeuverFailure(reason: String(format: "Needs more than %.0f m/s: plan a new transfer", maxDV)))
+        }
+        // below the engine's minimum impulse a correction would overshoot: keep a safe course as it is
+        if abs(b.dv) < ctx.minImpulse, let now = samples.first(where: { abs($0.dv) < 1e-9 })?.rp, now > CelestialBody.moon.radius + 50_000 {
+            return .failure(ManeuverFailure(reason: String(format: "On course: periselene %.0f km (%.1f m/s is below the engine's %.1f m/s minimum)",
+                                                           (now - CelestialBody.moon.radius) / 1000, abs(b.dv), ctx.minImpulse)))
+        }
+        var n = node(.moonCorrection, ctx: ctx, at: tN, goal: BurnGoal(fixedDeltaV: pg * b.dv))
+        n.encounter = SOI.nextEncounter(r: s.r, v: s.v + pg * b.dv, time: tN, reference: .earth, horizon: horizon)
+        if let enc = n.encounter {
+            n.note = String(format: "Periselene %.0f km, Moon SOI in %.1f h", (enc.elements.periapsisRadius - CelestialBody.moon.radius) / 1000, (enc.time - ctx.time) / 3600)
+        }
         return .success(n)
     }
 

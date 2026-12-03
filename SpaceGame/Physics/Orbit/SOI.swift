@@ -94,7 +94,7 @@ enum SOI {
             return simd_length(s.r - MoonEphemeris.state(at: t + dt).position) - soi
         }
         // sample finely enough not to step over the SOI (≥ 132,000 km across, crossed at ≲ 3 km/s): ≤ 30 min
-        let step: Double = max(60, min(1800, horizon / 2000))
+        let step: Double = max(60, min(1800, horizon / 400))
         var a = 0.0
         var ga = gap(0)
         if ga < 0 { return nil }

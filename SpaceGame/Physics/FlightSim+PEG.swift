@@ -28,7 +28,7 @@ extension FlightSim {
 
     func pegInit() {
         guard let b = bodyU else { return }
-        if let nt = nHatTarget { nHat = nt }           // inclination target: PEG flies the inertial plane (FlightSim+Orbit)
+        if let inc = incTarget { nHat = targetPlane(inclination: inc, at: b) }   // inclination target (FlightSim+Orbit)
         let s = pegState(b)
         let vtT = pegTargetVt                           // sqrt(μ / rT) circular; target-ellipse speed at rT otherwise
         let dv0 = (rT * vtT - s.r * s.vt) / ((s.r + rT) / 2) + 0.6 * abs(s.vr)
@@ -148,7 +148,15 @@ extension FlightSim {
             fr = clampd(peg.A + peg.B * (time - peg.t0) + C, -0.95, 0.95)
         }
         let tg = max(peg.T - (time - peg.t0), 5.0)
-        let fn = clampd(-st.vn / (st.a * max(tg, 20.0)), -pegYawMax, pegYawMax)
+        var fn = clampd(-st.vn / (st.a * max(tg, 20.0)), -pegYawMax, pegYawMax)
+        if incTarget != nil {
+            // inclination target: null out-of-plane position and speed together by cutoff (linear yaw profile:
+            // a_n = −4 v_n / T − 6 z / T²); the default due-east launch keeps the original line above
+            let T: Double = max(tg, 20.0)
+            let z: Double = simd_dot(b.comWorld, nHat)
+            let an: Double = -4 * st.vn / T - 6 * z / (T * T)
+            fn = clampd(an / st.a, -pegYawMax, pegYawMax)
+        }
         let ft = max(1 - fr * fr - fn * fn, 0.0).squareRoot()
         let d = st.rhat * fr + st.thHat * ft + nHat * fn
         let f100 = upperThrust.full

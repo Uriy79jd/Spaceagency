@@ -160,35 +160,43 @@ extension FlightSim {
         rTNominal = rT
         if let ap = apoapsisAlt, ap > pe + 1 { rApoT = R + ap } else { rApoT = nil }
         if let inc = inclinationDeg {
-            let (nAsc, nTgt) = FlightSim.launchPlanes(inclination: inc * Double.pi / 180)
-            nHat = nAsc
-            nHatTarget = nTgt
+            let lat: Double = OrbitFrames.padLatitude
+            let i: Double = min(max(inc * Double.pi / 180, lat), Double.pi - lat)
+            nHat = FlightSim.ascentPlane(inclination: i)
+            incTarget = i
             pegYawMax = OrbitTuning.pegYawMaxTargeted
         } else {
             nHat = OrbitFrames.north0
-            nHatTarget = nil
+            incTarget = nil
             pegYawMax = OrbitTuning.pegYawMax
         }
         return true
     }
 
-    /// Inclination target → (ascent-plane normal for the booster, inertial target-plane normal for PEG). Inertial
-    /// azimuth sin Az = cos i / cos φ; the booster flies the Earth-relative azimuth that turns into it once the
-    /// pad's eastward speed is added, so the second stage starts nearly in plane.
-    static func launchPlanes(inclination incIn: Double) -> (DVec3, DVec3) {
+    /// Booster ascent plane (normal) for an inclination target: inertial azimuth sin Az = cos i / cos φ
+    /// (ascending-node launch), flown at the Earth-relative azimuth that turns into it once the pad's eastward
+    /// speed is added at a MECO-like speed (OrbitTuning.azimuthReferenceSpeed).
+    static func ascentPlane(inclination inc: Double) -> DVec3 {
         let lat = OrbitFrames.padLatitude
-        let inc: Double = min(max(incIn, lat), Double.pi - lat)
         let up = OrbitFrames.up0, east = OrbitFrames.east0, north = OrbitFrames.north0
         let sAz: Double = clampd(cos(inc) / cos(lat), -1, 1)
-        let az: Double = asin(sAz)                           // from north, toward east (ascending-node launch)
-        let vOrb = 7_800.0
+        let az: Double = asin(sAz)
+        let vRef: Double = OrbitTuning.azimuthReferenceSpeed
         let vPad: Double = OrbitFrames.earthRate * OrbitFrames.earthRadius * cos(lat)
-        let azRel: Double = atan2(vOrb * sin(az) - vPad, vOrb * cos(az))
-        func normal(_ a: Double) -> DVec3 {
-            let d: DVec3 = north * cos(a) + east * sin(a)
-            return simd_normalize(simd_cross(up, d))
-        }
-        return (normal(azRel), normal(az))
+        let azRel: Double = atan2(vRef * sin(az) - vPad, vRef * cos(az))
+        let d: DVec3 = north * cos(azRel) + east * sin(azRel)
+        return simd_normalize(simd_cross(up, d))
+    }
+
+    /// Target plane at SES for an inclination target: the plane of that inclination through the stage's current
+    /// position, heading nearest its current horizontal velocity (so PEG starts with no out-of-plane offset; the
+    /// node falls where the launch time puts it).
+    func targetPlane(inclination inc: Double, at b: FlightBody) -> DVec3 {
+        let r: DVec3 = b.comWorld
+        let up: DVec3 = simd_normalize(r)
+        let vh: DVec3 = b.velocity - up * simd_dot(b.velocity, up)
+        let d: DVec3 = ManeuverPlanner.horizontalDirection(at: r, inclination: inc, near: vh)
+        return simd_normalize(simd_cross(up, d))
     }
 
     /// Insertion target speed for PEG: horizontal speed at rT on the target orbit (circular when no apoapsis
@@ -308,6 +316,20 @@ extension FlightSim {
             b.position = m.position + b.orbit.relPosition - simd_act(b.orientation, b.com)
             b.velocity = m.velocity
         }
+        // the vehicle waiting for a burn is held on its burn attitude while on rails (no gas spent, no slew left)
+        if let mx = maneuver, phase == "nodeCoast" {
+            let b = controlledBody
+            let nose: DVec3 = simd_act(b.orientation, DVec3(0, 1, 0))
+            let ax: DVec3 = simd_cross(nose, mx.direction)
+            let s: Double = simd_length(ax)
+            let ang: Double = atan2(s, simd_dot(nose, mx.direction))
+            if s > 1e-12 {
+                let com = b.comWorld
+                b.orientation = simd_normalize(simd_quatd(angle: ang, axis: ax / s) * b.orientation)
+                b.position = com - simd_act(b.orientation, b.com)
+            }
+            cmdDir = mx.direction
+        }
         for t in thrusters { t.duty = 0 }
         updateOrbits()
     }
@@ -318,6 +340,8 @@ enum OrbitTuning {
     /// PEG out-of-plane steering limit (fraction of thrust): default (due-east launch) and with an inclination target.
     static let pegYawMax = 0.05
     static let pegYawMaxTargeted = 0.25
+    /// Speed (m/s) at which the booster's Earth-relative launch azimuth is matched to the inertial one (≈ MECO).
+    static let azimuthReferenceSpeed = 4_000.0
     /// On-rails warp: sub-step (s), sub-step within reach of the Moon's SOI, top warp, margin before a burn (s).
     static let railsStep = 600.0
     static let railsStepNearMoon = 60.0
@@ -325,8 +349,13 @@ enum OrbitTuning {
     static let railsNodeMargin = 45.0
     /// Maneuver execution: ignition lead (start transient), ullage window before it, final fine-throttle window.
     static let ignitionLead = 1.5
-    static let ullageWindow = 8.0
+    static let ullageWindow = 3.0
     static let fineWindow = 2.0
     /// Seconds before ignition the burn attitude is refreshed from the propagated node state.
     static let nodeRefresh = 1.0
+    /// Equivalent full-impulse time (s at minimum throttle) of one engine start + shutdown: the minimum impulse bit
+    /// (measured on the RVac stage: ≈ 1.7 m/s on 92 t; this gives ≈ 2 m/s).
+    static let impulseBitTime = 0.15
+    /// Slew lead (rad) for the coast to the burn attitude (FlightSim.slewTarget): ≈ 0.5°/s turns.
+    static let slewLead = 1.0 * Double.pi / 180
 }

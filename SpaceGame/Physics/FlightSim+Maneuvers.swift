@@ -16,6 +16,7 @@ enum ManeuverRequest: Equatable {
     case planeChange(inclinationDeg: Double, circularize: Bool)
     case matchMoonPlane
     case moonTransfer(periseleneAlt: Double)
+    case moonCorrection(periseleneAlt: Double)
 }
 
 /// The planned node and how far its execution has got.
@@ -29,6 +30,8 @@ struct ManeuverExecution: Equatable {
     var direction = DVec3(0, 1, 0)
     var initialDirection = DVec3(0, 1, 0)
     var lastRefresh = -1e9
+    /// Δv delivered so far by the engines / RCS (ECI, sensed acceleration integrated) — fixed-impulse burns.
+    var delivered = DVec3.zero
     /// Phase the autopilot returns to when the burn (and its follow-ups) are done.
     var returnPhase = "done"
 }
@@ -53,9 +56,13 @@ extension FlightSim {
         let b = controlledBody
         if !b.orbit.assigned { updateOrbit(b) }
         let ref = b.orbit.reference
+        let veh = burnVehicle(b)
+        var minThr = 1.0
+        for e in burnEngines(b) { minThr = min(minThr, e.sim.def.minThrottle) }
+        let minImpulse: Double = veh.thrust * minThr * OrbitTuning.impulseBitTime / max(b.mass, 1)
         return ManeuverContext(r: b.orbit.relPosition, v: b.orbit.relVelocity, time: time, body: ref.body,
-                               vehicle: burnVehicle(b), maxAccel: GuidanceTuning.aMaxUpper * Atmosphere.g0,
-                               minLead: 30)
+                               vehicle: veh, maxAccel: GuidanceTuning.aMaxUpper * Atmosphere.g0,
+                               minLead: 30, minImpulse: minImpulse)
     }
 
     /// Plan a node (replaces any planned one; does not start it). The result explains a refusal.
@@ -75,6 +82,8 @@ extension FlightSim {
             res = ManeuverPlanner.matchPlane(ctx, normal: MoonEphemeris.normal)
         case .moonTransfer(let alt):
             res = ManeuverPlanner.moonTransfer(ctx, periseleneAlt: alt)
+        case .moonCorrection(let alt):
+            res = ManeuverPlanner.moonCorrection(ctx, periseleneAlt: alt)
         }
         switch res {
         case .success(let n):
@@ -99,6 +108,7 @@ extension FlightSim {
         case .planeChange(_, let c): return c ? ManeuverKind.planeCircularize.title : ManeuverKind.planeChange.title
         case .matchMoonPlane: return ManeuverKind.matchPlane.title
         case .moonTransfer: return ManeuverKind.moonTransfer.title
+        case .moonCorrection: return ManeuverKind.moonCorrection.title
         }
     }
 
@@ -146,6 +156,13 @@ extension FlightSim {
     func maneuverStep(_ dt: Double) {
         let b = controlledBody
         guard var mx = maneuver else { finishManeuverPhase(); return }
+        if b.landed || b.orbit.surfaceContact {
+            for e in burnEngines(b) where e.sim.phase.isRunning || e.sim.phase.isStarting { e.sim.requestShutdown() }
+            maneuver = nil
+            event("maneuver", "Vehicle is down: maneuver cancelled")
+            finishManeuverPhase()
+            return
+        }
         if !b.orbit.assigned { updateOrbit(b) }
         let mu: Double = b.orbit.reference.body.mu
         let r = b.orbit.relPosition, v = b.orbit.relVelocity
@@ -159,7 +176,7 @@ extension FlightSim {
             }
             let tIgn: Double = mx.node.startTime - OrbitTuning.ignitionLead
             let ullage: Bool = time >= tIgn - OrbitTuning.ullageWindow
-            attitudeControl(b, mx.direction, dt, ullage: ullage)
+            attitudeControl(b, slewTarget(b, toward: mx.direction), dt, ullage: ullage)
             if time >= tIgn && !lead.isEmpty {
                 for e in lead {
                     e.sim.throttleCmd = max(mx.node.throttle, e.sim.def.minThrottle)
@@ -168,6 +185,15 @@ extension FlightSim {
                 mx.ignited = true
                 mx.burnStart = time
                 mx.initialDirection = mx.direction
+                if mx.node.goal.isPlaneOnly {
+                    // hold the node's speeds through the burn (FlightSim+Maneuvers: plane change keeps the shape)
+                    let sN = Kepler.propagate(r, v, dt: max(mx.node.time - time, 0), mu: mu)
+                    let rl: Double = simd_length(sN.r)
+                    let vrN: Double = simd_dot(sN.v, sN.r) / rl
+                    let vhN: Double = simd_length(sN.v - sN.r * (vrN / rl))
+                    mx.node.goal.radialSpeed = vrN
+                    mx.node.goal.horizontalSpeed = vhN
+                }
                 maneuver = mx
                 enterPhase("nodeBurn")
                 event("burn", mx.node.kind.title + String(format: ": ignition (%.1f m/s)", mx.node.deltaVMagnitude))
@@ -182,8 +208,10 @@ extension FlightSim {
             maneuver = mx
             return
         }
-        // nodeBurn: closed loop on the velocity to be gained
-        let vg = mx.node.goal.velocityToGain(r, v, mu: mu)
+        // nodeBurn: closed loop on the velocity to be gained (fixed impulses: open loop on the delivered Δv)
+        mx.delivered += simd_act(b.orientation, b.nonGravAccelBody) * dt
+        var vg = mx.node.goal.velocityToGain(r, v, mu: mu)
+        if mx.node.goal.fixedDeltaV != nil { vg -= mx.delivered }
         let g: Double = simd_length(vg)
         var thrust = 0.0
         for e in engines where b.contains(e.segment) { thrust += e.sim.thrust }
@@ -201,7 +229,16 @@ extension FlightSim {
         attitudeControl(b, mx.direction, dt, ullage: !running)
         let since: Double = time - (mx.burnStart ?? time)
         let passed: Bool = simd_dot(vg, mx.initialDirection) <= 0
-        let done: Bool = running && (passed || g <= aNow * GuidanceTuning.secoTail)
+        var done: Bool = running && (passed || g <= aNow * GuidanceTuning.secoTail)
+        if running, let eT = mx.node.goal.targetEnergy(r, v, mu: mu) {
+            // apsis-setting burns cut on energy (like SECO): the far apsis is what matters (TLI: Moon arrival)
+            let rl: Double = simd_length(r)
+            let vl: Double = simd_length(v)
+            let eps: Double = simd_dot(v, v) / 2 - mu / rl
+            let raising: Bool = mx.node.prograde >= 0
+            let tail: Double = vl * aNow * GuidanceTuning.secoTail
+            if raising ? (eps + tail >= eT) : (eps - tail <= eT) { done = true }
+        }
         let fuel: Bool = full.propellant > 0
         let dead: Bool = since > 8 && !running
         maneuver = mx
@@ -216,6 +253,20 @@ extension FlightSim {
                 finishManeuverPhase()
             }
         }
+    }
+
+    /// Gentle slew: the attitude controller is a stiff PD (ω_n 0.9 rad/s) that would empty a cold-gas budget on a
+    /// big turn, so the coast commands a direction at most OrbitTuning.slewLead ahead of the nose along the great
+    /// circle to the burn attitude; the vehicle then turns at ≈ ω_n · lead / 2ζ (~0.5°/s) and coasts between.
+    func slewTarget(_ b: FlightBody, toward d: DVec3) -> DVec3 {
+        let nose: DVec3 = simd_act(b.orientation, DVec3(0, 1, 0))
+        let c: Double = clampd(simd_dot(nose, d), -1, 1)
+        let ang: Double = acos(c)
+        if ang <= OrbitTuning.slewLead { return d }
+        var axis: DVec3 = simd_cross(nose, d)
+        if simd_length(axis) < 1e-9 { axis = simd_cross(nose, abs(nose.x) < 0.9 ? DVec3(1, 0, 0) : DVec3(0, 1, 0)) }
+        let q = simd_quatd(angle: OrbitTuning.slewLead, axis: simd_normalize(axis))
+        return simd_act(q, nose)
     }
 
     /// After a burn with a follow-up (second Hohmann burn, circularize after a plane change): plan it at the new
