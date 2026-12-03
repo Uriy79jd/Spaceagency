@@ -363,9 +363,13 @@ enum Aero {
         let plate: Double = (1.2 + 0.6 * smoothstepd(0.8, 1.5, m)) * sinA * abs(sinA)
         let wgt: Double = smoothstepd(sin(stallLo * Double.pi / 180), sin(stallHi * Double.pi / 180), abs(sinA))
         let cn: Double = cnLin * (1 - wgt) + plate * wgt
-        let fn: DVec3 = n * (-q * area * cn)
-        let fd: DVec3 = u * (-q * area * (cdx + 0.1 * cn * cn) / uL)
-        return (fn + fd, slope * area * (1 - wgt))
+        let qa: Double = q * area
+        let fn: DVec3 = n * (-qa * cn)
+        let cdTot: Double = cdx + 0.1 * cn * cn
+        let dragMag: Double = -qa * cdTot / uL
+        let fd: DVec3 = u * dragMag
+        let lin: Double = slope * area * (1 - wgt)
+        return (fn + fd, lin)
     }
 
     /// Bluff body: isotropic drag + rotary damping (fairing halves tumbling, the banana, shapeless debris).
