@@ -250,6 +250,9 @@ struct CraftPart: Codable, Identifiable, Equatable {
     var gimbalLimit: Double? = nil
     /// Skin finish of stack parts (nil = automatic: by propellant for tanks, stainless otherwise).
     var finish: PartFinish? = nil
+    /// Tanks: a landing header tank (propulsion round). Kept settled by its propellant-management screen and used last:
+    /// the engines switch to it for a landing burn, or when the main tanks are dry / unsettled. nil = an ordinary tank.
+    var headerTank: Bool? = nil
 
     var radius: Double { diameter / 2 }
 

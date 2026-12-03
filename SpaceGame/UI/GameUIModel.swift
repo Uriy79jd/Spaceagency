@@ -117,6 +117,11 @@ struct TSRUIState: Equatable {
     var engineDots: [EngineDot] = []
     var boosterPropFrac: Double = 1
     var upperPropFrac: Double = 1
+    /// Per stage (1, 2): Δv left by the rocket equation (m/s), full-throttle burn time left (s), feed note
+    /// ("", "ULLAGE", "HEADER", "XFEED", "DRY"). Propulsion round.
+    var stageDeltaV: [Double] = [0, 0]
+    var stageBurnTime: [Double] = [0, 0]
+    var stageFeed: [String] = ["", ""]
     var boosterFuel = "Methalox"
     var upperFuel = "Methalox"
     var vehicleName = "TSR"

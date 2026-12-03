@@ -16,6 +16,7 @@ struct TankSpec: Equatable {
     var density: Double                  // kg/m³ as loaded
     var radius: Double                   // m, liquid radius (inside the wall)
     var baseY: Double                    // m, bottom of the liquid column (aft dome / bulkhead)
+    var axis = SIMD2<Double>(0, 0)       // m, (x, z) of the tank axis in the segment frame (side / radial tanks)
     var height: Double                   // m, barrel height the liquid can occupy (full load + ullage)
     var capacity: Double                 // kg at a full load
     var load: Double = 1                 // fill fraction at launch
@@ -90,7 +91,7 @@ final class FlightTank {
         let area: Double = Double.pi * rl * rl
         let h = mass / spec.density / area
         let ii = DVec3(mass * (rl * rl / 4 + h * h / 12), mass * rl * rl / 2, mass * (rl * rl / 4 + h * h / 12))
-        return (mass, DVec3(0, spec.baseY + h / 2, 0) + sloshComOffset, ii)
+        return (mass, DVec3(spec.axis.x, spec.baseY + h / 2, spec.axis.y) + sloshComOffset, ii)
     }
 
     /// CoM shift of the whole liquid from its rest position: the slosh mass's lateral share plus the bulk's lift.
@@ -102,9 +103,13 @@ final class FlightTank {
     func sample(segment: String) -> PropellantMassSample {
         let it = massItem()
         let ms: Double = mass * slosh.massFraction
-        let pY: Double = spec.baseY + slosh.u + slosh.sloshHeight
         return PropellantMassSample(tankID: spec.id, segment: segment, role: spec.role, mass: it.0, com: it.1, inertia: it.2,
                                     sloshMass: ms, sloshOffset: DVec3(slosh.q.x, slosh.u, slosh.q.y), sloshForce: slosh.force, sloshSpringForce: slosh.springForce,
-                                    sloshForcePoint: DVec3(slosh.q.x, pY, slosh.q.y), settled: settled)
+                                    sloshForcePoint: sloshPoint, settled: settled)
+    }
+
+    /// Where the slosh mass rides now (segment frame).
+    var sloshPoint: DVec3 {
+        DVec3(spec.axis.x + slosh.q.x, spec.baseY + slosh.u + slosh.sloshHeight, spec.axis.y + slosh.q.y)
     }
 }

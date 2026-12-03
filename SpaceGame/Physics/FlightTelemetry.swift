@@ -49,11 +49,16 @@ struct FlightTelemetry: Equatable {
     var payloadSkinK: Double = 290
     var payloadFlags: [String] = []
     var orbitAchieved = false
+    /// Per-stage propellant, Δv (rocket equation) and burn time (FlightSim.stageReadouts). PROPULSION HOOK.
+    var stages: [StagePropellantReadout] = []
 }
 
 /// A part the player can act on (engines, engine skirt, RCS thrusters, tanks, interstage, fairing, payload).
 struct FlightPartInfo: Equatable {
-    enum Action: String { case enable, disable, lowerThrottle, vent, closeValve, separate, deploy, lockGimbal, unlockGimbal }
+    enum Action: String {
+        case enable, disable, lowerThrottle, vent, closeValve, separate, deploy, lockGimbal, unlockGimbal
+        case crossfeedOn, crossfeedOff, headerFeedOn, headerFeedOff        // propulsion round
+    }
     var id: String
     var kind: String                           // "engine", "skirt", "rcs", "tank", "interstage", "fairing", "payload"
     var name: String

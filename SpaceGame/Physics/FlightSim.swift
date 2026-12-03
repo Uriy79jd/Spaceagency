@@ -228,13 +228,17 @@ final class FlightSim {
                 let id = pre + (ox ? ".lox" : ".ch4")
                 let name = (pre == "booster" ? "Booster " : "Upper-stage ") + (ox ? "LOX tank" : "CH4 tank")
                 let st = String(format: "%.1f t%@", mass / 1000, venting ? " · VENTING" : "")
-                out.append(FlightPartInfo(id: id, kind: "tank", name: name, state: st, enabled: true,
-                                      actions: venting ? [.closeValve] : (mass > 1 ? [.vent] : [])))
+                var acts: [FlightPartInfo.Action] = venting ? [.closeValve] : (mass > 1 ? [.vent] : [])
+                acts += headerFeedActions(seg)                  // PROPULSION HOOK
+                out.append(FlightPartInfo(id: id, kind: "tank", name: name, state: st + tankFeedNote(seg, ox: ox), enabled: true,
+                                      actions: acts))
             }
         }
+        var isActs: [FlightPartInfo.Action] = (bodyU == nil && boosting) ? [.separate] : []
+        if bodyU == nil { isActs.append(propulsion.crossfeed ? .crossfeedOff : .crossfeedOn) }   // PROPULSION HOOK
         out.append(FlightPartInfo(id: "interstage", kind: "interstage", name: "Interstage (stage separation)",
-                              state: bodyU == nil ? "attached" : "separated", enabled: true,
-                              actions: (bodyU == nil && boosting) ? [.separate] : []))
+                              state: (bodyU == nil ? "attached" : "separated") + (propulsion.crossfeed && bodyU == nil ? " · crossfeed open" : ""),
+                              enabled: true, actions: isActs))
         out.append(FlightPartInfo(id: "fairing", kind: "fairing", name: "Payload fairing", state: fairing, enabled: true,
                               actions: fairing == "attached" ? [.separate] : []))
         out.append(FlightPartInfo(id: "payload", kind: "payload", name: "Banana (5 t)", state: payloadSep ? "deployed" : "attached", enabled: true,
@@ -284,6 +288,8 @@ final class FlightSim {
                 return true
             }
             return setEnabled(id, false)
+        case .crossfeedOn, .crossfeedOff, .headerFeedOn, .headerFeedOff:
+            return performPropulsion(action, on: id)       // PROPULSION HOOK (FlightSim+Propulsion)
         case .lockGimbal, .unlockGimbal:
             guard let e = engine(id) else { return false }
             e.gimbalLocked = action == .lockGimbal
@@ -484,6 +490,7 @@ final class FlightSim {
         t.payloadSkinK = heatSkinT
         t.payloadFlags = heatFlags
         if let p = ap.periapsis { t.orbitAchieved = p > 140_000 }
+        t.stages = stageReadouts()                        // PROPULSION HOOK
         return t
     }
 

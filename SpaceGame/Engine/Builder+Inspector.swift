@@ -67,6 +67,14 @@ extension Builder {
         if live { refresh(); CraftStore.saveCurrent(craft, source: sourceKey) } else { pushUndo(); commit() }
     }
 
+    /// Tanks: mark as a landing header tank (propulsion round). Symmetry siblings follow.
+    func setHeaderTank(_ on: Bool) {
+        guard let s = selected, craft.part(s)?.kind == .tank else { return }
+        pushUndo()
+        for id in siblings(s) { craft.edit(id) { $0.headerTank = on ? true : nil } }
+        commit()
+    }
+
     /// PART STYLE: skin finish (nil = automatic). Symmetry siblings follow.
     func setFinish(_ f: PartFinish?) {
         guard let s = selected else { return }

@@ -213,7 +213,7 @@ extension FlightSim {
             if t.mass <= 1 { t.slosh = SloshState(); continue }
             let h: Double = t.liquidHeight
             let y: Double = t.spec.baseY + t.slosh.u + max(t.slosh.sloshHeight, h * 0.5)
-            let r: DVec3 = seg.toBody(DVec3(0, y, 0)) - b.com
+            let r: DVec3 = seg.toBody(DVec3(t.spec.axis.x, y, t.spec.axis.y)) - b.com
             let tang: DVec3 = simd_cross(alpha, r)
             let cent: DVec3 = simd_cross(w, simd_cross(w, r))
             let aPt: DVec3 = aB + tang + cent
@@ -249,7 +249,7 @@ extension FlightSim {
             for t in s.tanks where t.mass > 1 && t.slosh.massFraction > 0 {
                 any = true
                 let ms: Double = t.mass * t.slosh.massFraction
-                let p: DVec3 = s.toBody(DVec3(t.slosh.q.x, t.spec.baseY + t.slosh.u + t.slosh.sloshHeight, t.slosh.q.y))
+                let p: DVec3 = s.toBody(t.sloshPoint)
                 let r: DVec3 = p - com
                 let f: DVec3 = s.vecToBody(t.slosh.force)
                 tq += simd_cross(r, f)
@@ -281,6 +281,38 @@ extension FlightSim {
     }
 
     var hasHeaderTanks: Bool { [segB, segU].contains { $0.tanks.contains { $0.spec.header } } }
+
+    /// Tank-card actions: switch the stage's engines onto / off its header tanks (only when it has them).
+    func headerFeedActions(_ seg: FlightSegment) -> [FlightPartInfo.Action] {
+        guard seg.tanks.contains(where: { $0.spec.header && $0.mass > 0 }), body(of: seg).map({ !$0.landed }) ?? false else { return [] }
+        return [propulsion.headerFeed.contains(seg.name) ? .headerFeedOff : .headerFeedOn]
+    }
+
+    /// Tank-card state suffix: settling / header / feed notes.
+    func tankFeedNote(_ seg: FlightSegment, ox: Bool) -> String {
+        var settled = 1.0
+        for t in seg.tanks where (t.spec.role == .oxidizer) == ox && t.mass > 1 && !t.spec.header { settled = min(settled, t.settled) }
+        var s = settled < 0.999 ? " · UNSETTLED" : ""
+        if propulsion.headerFeed.contains(seg.name) { s += " · header feed" }
+        return s
+    }
+
+    /// Player crossfeed / header-feed actions (FlightSim.perform routes them here).
+    func performPropulsion(_ action: FlightPartInfo.Action, on id: String) -> Bool {
+        switch action {
+        case .crossfeedOn, .crossfeedOff:
+            guard bodyU == nil else { return false }
+            setCrossfeed(action == .crossfeedOn)
+            return true
+        case .headerFeedOn, .headerFeedOff:
+            let seg: FlightSegment = id.hasPrefix("upper") ? segU : segB
+            guard seg.tanks.contains(where: { $0.spec.header }) else { return false }
+            setHeaderFeed(seg.name, action == .headerFeedOn)
+            return true
+        default:
+            return false
+        }
+    }
 
     /// Every tank's mass report (segment frame) — the rigid-body side's input.
     var propellantSamples: [PropellantMassSample] {
