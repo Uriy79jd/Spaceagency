@@ -49,8 +49,11 @@ struct PlumeState {
 
 /// Raptor-class full-flow staged-combustion engine model: time-based start/shutdown state machine,
 /// isentropic nozzle performance, altitude-dependent thrust, nozzle wall heating and pad heating.
+/// The performance and the cycle timings come from `spec` (Physics/Propulsion/EngineSpec.swift), the one shared
+/// engine model: the stand, TV-1 and every flight engine (TSR preset and builder crafts) run this class.
 final class RaptorSim {
     let def: PartDefinition
+    let spec: EngineSpec
     // nozzle constants
     let gamma: Double
     let eps: Double
@@ -77,7 +80,7 @@ final class RaptorSim {
     private(set) var popEvents: Int = 0          // preburner light / shutdown pop
     var throttleCmd: Double = 1.0
     /// Main-valve throttle slew (fraction / s). The hop controller uses a faster one.
-    var throttleSlew: Double = 0.5
+    var throttleSlew: Double
     private var throttleActual: Double = 1.0
     var fastStart = false                        // compress chill-down (demo / screenshots)
     // propellant run tanks (fractions of a full load) and engine-rich (fuel-starved) state
@@ -102,13 +105,13 @@ final class RaptorSim {
     var ignitionFailures: Int = 0                // slow/failed-ignition scenario: next N main ignitions do not light
     private(set) var noLightEvents: Int = 0
     private(set) var timeSinceIgnition: Double = -1   // s since main ignition (−1 = not lit this run)
-    var chillDuration: Double { fastStart ? 1.2 : 4.0 }
+    var chillDuration: Double { fastStart ? spec.profile.chillFast : spec.profile.chill }
     /// Seconds until main-chamber ignition while starting (for the T− clock), nil otherwise.
     var countdownToIgnition: Double? {
         switch phase {
-        case .chilldown: return max(0, chillDuration - phaseTime) + 0.9 + 0.6
-        case .spinStart: return max(0, 0.9 - phaseTime) + 0.6
-        case .preburnerIgnition: return max(0, 0.6 - phaseTime)
+        case .chilldown: return max(0, chillDuration - phaseTime) + spec.profile.spin + spec.profile.preburner
+        case .spinStart: return max(0, spec.profile.spin - phaseTime) + spec.profile.preburner
+        case .preburnerIgnition: return max(0, spec.profile.preburner - phaseTime)
         default: return nil
         }
     }
@@ -133,19 +136,20 @@ final class RaptorSim {
     private(set) var exitPressure: Double = 0    // Pa
     private(set) var plume = PlumeState()
 
-    init(def: PartDefinition) {
+    /// `spec` defaults to the engine type's shared spec (EngineSpec.of(def:)), so every consumer of a def flies the
+    /// same engine.
+    init(def: PartDefinition, spec sp: EngineSpec? = nil) {
+        let s = sp ?? EngineSpec.of(def: def)
         self.def = def
-        gamma = def.gamma
-        eps = def.expansionRatio
-        exitMach = NozzleFlow.supersonicMach(areaRatio: eps, gamma: gamma)
-        peOverPc = NozzleFlow.pressureRatio(mach: exitMach, gamma: gamma)
-        pc100 = def.chamberPressureBar * 1e5
-        // Size the throat so 100 % throttle at sea level gives the published thrust with the ideal
-        // thrust coefficient for this ε and γ (absorbs real-gas / efficiency effects into Aₜ).
-        let cfm = NozzleFlow.momentumThrustCoefficient(peOverPc: peOverPc, gamma: def.gamma)
-        let cfSL = cfm + (peOverPc - Atmosphere.p0 / pc100) * def.expansionRatio
-        throatArea = def.thrustSeaLevelN / (cfSL * pc100)
-        exitArea = throatArea * def.expansionRatio
+        spec = s
+        gamma = s.gamma
+        eps = s.eps
+        exitMach = s.exitMach
+        peOverPc = s.peOverPc
+        pc100 = s.pc100
+        throatArea = s.throatArea
+        exitArea = s.exitArea
+        throttleSlew = s.profile.throttleSlew
         gimbal.maxAngle = def.maxGimbalDeg * .pi / 180
         gimbal.maxRate = def.gimbalRateDegS * .pi / 180
     }
@@ -197,6 +201,7 @@ final class RaptorSim {
         throttleActual += clampd(thrTarget - throttleActual, -throttleSlew * dt, throttleSlew * dt)
 
         let chillDur = chillDuration
+        let pr = spec.profile
         if timeSinceIgnition >= 0 { timeSinceIgnition += dt }
         func approach(_ x: inout Double, _ target: Double, _ tau: Double) { x += (target - x) * (1 - exp(-dt / tau)) }
 
@@ -215,13 +220,13 @@ final class RaptorSim {
             approach(&vent, 0.55, 0.3)
             approach(&rpmFrac, 0.22, 0.35)
             approach(&pcFrac, 0.02, 0.3)
-            if phaseTime > 0.9 { enter(.preburnerIgnition) }
+            if phaseTime > pr.spin { enter(.preburnerIgnition) }
         case .preburnerIgnition:
             // Ox-rich and fuel-rich preburners light; turbines now driven by their own hot gas (bootstrap).
             approach(&vent, 0.25, 0.3)
             approach(&rpmFrac, 0.48, 0.25)
             approach(&pcFrac, 0.10, 0.25)
-            if phaseTime > 0.6 { enter(.mainIgnition) }
+            if phaseTime > pr.preburner { enter(.mainIgnition) }
         case .mainIgnition:
             if ignitionFailures > 0 {
                 // no light: torch fires but the chamber does not ignite → automatic abort to purge
@@ -235,9 +240,9 @@ final class RaptorSim {
             approach(&pcFrac, 0.28, 0.08)
             approach(&combustion, 1, 0.05)
             approach(&rpmFrac, sqrt(pcFrac), 0.12)
-            if phaseTime > 0.25 { enter(.ramp) }
+            if phaseTime > pr.mainIgnition { enter(.ramp) }
         case .ramp:
-            let t = clampd(phaseTime / 1.4, 0, 1)
+            let t = clampd(phaseTime / pr.ramp, 0, 1)
             let s = t * t * (3 - 2 * t)
             var target = 0.28 + (throttleActual - 0.28) * s
             if startOvershoot > 0 {
@@ -247,7 +252,7 @@ final class RaptorSim {
             approach(&pcFrac, target, 0.06)
             approach(&combustion, 1, 0.05)
             approach(&rpmFrac, sqrt(pcFrac), 0.12)
-            if phaseTime > 1.45 { enter(.mainstage) }
+            if phaseTime > pr.rampHold { enter(.mainstage) }
         case .mainstage:
             // fuel starvation: as the CH4 run tank empties, fuel-pump inlet pressure falls and the
             // mixture ratio climbs oxidiser-rich; chamber pressure sags and becomes rough
@@ -261,10 +266,10 @@ final class RaptorSim {
                 || (richTime > 4.0 && engineRich > 0.85) { enter(.failure) }
         case .shutdown:
             // Main valves close: chamber pressure tail-off of a few hundred ms, pumps spin down.
-            pcFrac *= exp(-dt / 0.12)
+            pcFrac *= exp(-dt / pr.shutdownTau)
             approach(&rpmFrac, 0, 1.1)
             if pcFrac < 0.03 { approach(&combustion, 0, 0.05) }
-            if phaseTime > 0.9 { enter(.purge) }
+            if phaseTime > pr.shutdownTime { enter(.purge) }
         case .failure:
             // Hardware failure: chamber breached, flame-out — pressure collapses, pumps coast down.
             pcFrac *= exp(-dt / 0.05)
@@ -278,7 +283,7 @@ final class RaptorSim {
             combustion = max(0, combustion - dt * 4)
             approach(&rpmFrac, 0, 1.2)
             vent = 0.85 * exp(-phaseTime / 1.8)
-            if phaseTime > 4.0 { enter(.safed) }
+            if phaseTime > pr.purgeTime { enter(.safed) }
         }
         flash *= exp(-dt / 0.09)
         shockRingAge += dt
@@ -315,23 +320,14 @@ final class RaptorSim {
     func refill() { ch4Level = 1; loxLevel = 1; richTime = 0 }
     func starveFuel() { ch4Level = min(ch4Level, 0.12) }
 
+    /// Nozzle performance from the shared engine model (EngineSpec.point).
     private func computePerformance() {
-        let pc = pcFrac * pc100
-        let pa = ambient.pressure
-        exitPressure = pc * peOverPc
-        let flowing = pcFrac > 0.005
-        massFlow = flowing ? pc * throatArea / def.cStar : 0
-        let cfm = NozzleFlow.momentumThrustCoefficient(peOverPc: peOverPc, gamma: gamma)
-        exitVelocity = flowing ? cfm * def.cStar * max(combustion, 0.35) : 0
-        let momentum = massFlow * exitVelocity
-        var f = momentum + (exitPressure - pa) * exitArea
-        // Summerfield criterion: below pe ≈ 0.4 pa the flow separates from the wall and the
-        // pressure deficit no longer acts on the whole exit area.
-        if exitPressure < 0.4 * pa {
-            f = max(f, momentum * 0.72)
-        }
-        thrust = flowing ? max(0, f) : 0
-        isp = massFlow > 1 ? thrust / (massFlow * g0) : 0
+        let o = spec.point(pcFrac: pcFrac, combustion: combustion, ambient: ambient.pressure)
+        exitPressure = o.exitPressure
+        massFlow = o.massFlow
+        exitVelocity = o.exitVelocity
+        thrust = o.thrust
+        isp = o.isp
     }
 
     private func computeThermal(dt: Double) {
