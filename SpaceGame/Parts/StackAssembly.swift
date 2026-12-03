@@ -76,6 +76,9 @@ enum StackAssembly {
         var side: Double = 0          // fairing halves: +1 / −1
         var radius: Double = StackAssembly.radius           // hull radius (aero reference, ground contact, fairing hinge)
         var mixtureRatio: Double = StackAssembly.mixtureRatio
+        /// Outer hull section by section (entry heating + water, Parts/HullSections.swift). nil = a generic stainless
+        /// cylinder of `radius` × `length`; [] = no hull (stand-in pieces that are never drawn).
+        var hull: [HullSection]? = nil
     }
 
     private static func hull(_ h: Double) -> HullProfile { HullProfile(points: [SIMD2(0, radius), SIMD2(h, radius)]) }
@@ -181,6 +184,7 @@ enum StackAssembly {
         s.ch4 = Tank(capacity: boosterPropellant / (1 + mixtureRatio), baseY: boosterSkirt + boosterLOXHeight, density: ch4Density)
         s.n2Capacity = boosterN2
         s.n2Y = boosterTankTop + 3.0
+        s.hull = tsrHull("booster")
         return s
     }
 
@@ -211,6 +215,7 @@ enum StackAssembly {
         s.ch4 = Tank(capacity: upperPropellant / (1 + mixtureRatio), baseY: upperSkirt + upperLOXHeight, density: ch4Density)
         s.n2Capacity = upperN2
         s.n2Y = upperTankTop + 0.6
+        s.hull = tsrHull("upper")
         return s
     }
 
@@ -222,6 +227,7 @@ enum StackAssembly {
               PartTransform(rotation: rot, translation: .zero))
         var s = finish(a, name: side > 0 ? "fairing.plusX" : "fairing.minusX", length: fairingLength)
         s.side = side
+        s.hull = tsrHull(s.name)
         return s
     }
 
@@ -230,6 +236,7 @@ enum StackAssembly {
         a.add("banana", PartLibrary.bananaPayload(mass: payloadMass, length: bananaLength), PartTransform())
         var s = finish(a, name: "payload", length: bananaLength)
         s.radius = 0.02                                   // the banana: thin (aero / ground contact use its own size)
+        s.hull = tsrHull("payload")
         return s
     }
 }

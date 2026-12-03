@@ -1,6 +1,6 @@
 // FlightSim+Dynamics.swift — rigid-body integration of one FlightBody per fixed step (gravity, engines, RCS, aero,
-// ground / water contact), the aero model (axial drag with transonic rise, normal force at the CoP, damping) and
-// reentry heating (Sutton–Graves flux, leading-edge temperature, plasma glow).
+// ground / water contact with hydrodynamic added mass) and the aero model (axial drag with transonic rise, normal force
+// at the CoP, damping). Entry heating per part: FlightSim+Heating.swift (updateThermal); water: FlightWater.swift.
 // Depends on: FlightBody / FlightEngine / FlightThruster (FlightBody.swift), OrbitFrames + GuidanceTuning, Atmosphere, PlanetSurface.
 // FlightSim flies every craft: the TSR preset and builder crafts (naming history: docs/ARCHITECTURE.md).
 // Moved verbatim from FlightSim.swift (organize pass); no behaviour change. Foundation + simd only.
@@ -22,7 +22,7 @@ extension FlightSim {
             placeOnPad(b, time)
             b.altitude = simd_length(b.comWorld) - OrbitFrames.earthRadius
             _ = aero(b, comW: comW, com: com)
-            updateHeating(b, dt)
+            updateThermal(b, dt)
             return
         }
         let thrusting = engines.contains { b.contains($0.segment) && $0.sim.thrust > 0 }
@@ -33,10 +33,12 @@ extension FlightSim {
         var F = r * (-OrbitFrames.mu * m / (rr * rr * rr))
         var Tb = DVec3.zero
         var fng = DVec3.zero
-        for e in engines where b.contains(e.segment) {
+        for (ei, e) in engines.enumerated() where b.contains(e.segment) {
             let s = e.sim
             if s.thrust <= 0 { continue }
-            let fb = e.segment.vecToBody(s.gimbal.exhaustAxis * (-s.thrust))
+            // a nozzle under water makes no thrust (FlightSim.updateEngineWater, FlightWater.submersion)
+            let thrust: Double = s.thrust * (1 - engineWater[ei])
+            let fb = e.segment.vecToBody(s.gimbal.exhaustAxis * (-thrust))
             let pb = e.segment.toBody(e.slot.pivot)
             fng += fb
             Tb += simd_cross(pb - com, fb)
@@ -52,10 +54,11 @@ extension FlightSim {
         }
         if b.wheelActive { Tb += b.wheelTorque }
         let (fa, ta) = aero(b, comW: comW, com: com)
-        updateHeating(b, dt)
+        updateThermal(b, dt)
         fng += fa
         Tb += ta
-        let wr = FlightWater.forces(b, time: time, waveTime: waveClock, padOrigin: waveOrigin)
+        let wr = FlightWater.forces(b, layout: bodyLayout(b), time: time, waveTime: waveClock, padOrigin: waveOrigin)
+        waterDamage(b)
         // everything but the contact, as an ECI acceleration: friction / rolling resistance hold against it
         let extAccel = (F + simd_act(b.orientation, fng) + wr.force) / m
         let gc = FlightGround.contact(b, time: time, extAccel: extAccel)
@@ -89,11 +92,25 @@ extension FlightSim {
         b.wetFraction = wr.wetFraction
         b.nonGravAccelBody = fng / m
         F += simd_act(b.orientation, fng)
-        b.velocity += F * (dt / m)
+        let wet = wr.addedMass.x > 0 || wr.addedMass.y > 0 || wr.addedMass.z > 0
+        if wet {
+            // hydrodynamic added mass (FlightWater): implicit, per body axis — the water set moving with the hull
+            let fBody: DVec3 = simd_act(b.orientation.inverse, F)
+            let mEff: DVec3 = DVec3(repeating: m) + wr.addedMass
+            let dvBody: DVec3 = fBody / mEff * dt
+            b.velocity += simd_act(b.orientation, dvBody)
+        } else {
+            b.velocity += F * (dt / m)
+        }
         let comNew = comW + b.velocity * dt
         let Iw = I * b.omega
         let gyro = simd_cross(b.omega, Iw)
-        b.omega += (Tb - gyro) / I * dt
+        if wet {
+            let iEff: DVec3 = I + wr.addedInertia
+            b.omega += (Tb - gyro) / iEff * dt
+        } else {
+            b.omega += (Tb - gyro) / I * dt
+        }
         if b.landed {
             // tumbling debris guard: cap the spin relative to the Earth (explicit gyro term on slender bodies)
             let wE = simd_act(b.orientation.inverse, FlightGround.earthW)
@@ -172,34 +189,5 @@ extension FlightSim {
         t += DVec3(-damp * b.omega.x, -damp * 0.02 * b.omega.y, -damp * b.omega.z)
         b.aeroTorque = t
         return (f, t)
-    }
-
-    /// Reentry heating of a body from the atmosphere model (Foundation + simd only): stagnation heat flux
-    /// q = 1.7415e-4 · √(ρ / Rn) · v³ (Sutton–Graves, Rn = 1 m) with the air-relative speed, the shock-layer
-    /// glow it drives (b.plasma: needs v ≳ 1.5–2.5 km/s and q ≳ 20–300 kW/m², strongest ~40–70 km, weaker in the
-    /// dense low air where the booster has slowed; smoothed τ 0.6 s) and the lumped temperature of the leading
-    /// end (4 mm steel / bell wall: absorbs q, radiates ε 0.85). Visual + telemetry only (no force).
-    private func updateHeating(_ b: FlightBody, _ dt: Double) {
-        let rho = b.ambient.density
-        let v: Double = simd_length(b.vRelBody)
-        let v3: Double = v * v * v
-        let flux: Double = rho > 0 ? 1.7415e-4 * rho.squareRoot() * v3 : 0
-        b.heatFlux = flux
-        let lf: Double = log10(max(flux, 1))
-        let vGate: Double = smoothstepd(1500, 2500, v)
-        let fGate: Double = smoothstepd(4.3, 5.5, lf)                       // 20 kW/m² → 300 kW/m²
-        let altShape: Double = 0.35 + 0.65 * smoothstepd(15_000, 35_000, b.altitude)
-        let target: Double = vGate * fGate * altShape
-        let k: Double = 1 - exp(-dt / 0.6)
-        b.plasma += (target - b.plasma) * k
-        let sigma = 5.670374e-8
-        let t2: Double = b.leadingTemp * b.leadingTemp
-        let t4: Double = t2 * t2
-        let rad: Double = 0.85 * sigma * (t4 - 250.0 * 250.0 * 250.0 * 250.0)
-        // once slow (subsonic-ish, no more stagnation heating), the dense air cools it by convection
-        let hConv: Double = 12 * pow(max(rho * v, 0), 0.8) * (1 - vGate)
-        let conv: Double = hConv * (b.leadingTemp - b.ambient.temperature)
-        let dT: Double = (flux - rad - conv) / 15_800 * dt                   // 7900 kg/m³ · 500 J/kg/K · 4 mm
-        b.leadingTemp = min(1900, max(250, b.leadingTemp + dT))
     }
 }

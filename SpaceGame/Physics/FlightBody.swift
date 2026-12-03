@@ -18,6 +18,9 @@ final class FlightSegment {
     var n2: Double
     var loxVent = false                        // player opened the tank vent / dump valve
     var ch4Vent = false
+    /// Dry mass lost in flight (kg): ablation, burn-up (FlightSim+Heating sets it from the segment's SegmentEnv).
+    /// Hook for the mass-properties owner: dry mass = spec.mass − massLoss, inertia scaled by the same ratio.
+    var massLoss = 0.0
     init(_ spec: StackAssembly.SegmentSpec, offset: DVec3, rotation: simd_quatd = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), fresh: Bool = true) {
         self.spec = spec
         self.offset = offset
@@ -32,7 +35,9 @@ final class FlightSegment {
 
     /// Mass items (mass, CoM in the body frame, diagonal inertia about own CoM).
     func items() -> [(Double, DVec3, DVec3)] {
-        var out: [(Double, DVec3, DVec3)] = [(spec.mass, toBody(spec.com), spec.inertia)]
+        let dry: Double = max(spec.mass - massLoss, 0.05 * spec.mass)
+        let keep: Double = dry / spec.mass
+        var out: [(Double, DVec3, DVec3)] = [(dry, toBody(spec.com), spec.inertia * keep)]
         if let tl = spec.lox, let tc = spec.ch4 {
             for (mass, t) in [(lox, tl), (ch4, tc)] where mass > 1 {
                 let rl: Double = t.radius

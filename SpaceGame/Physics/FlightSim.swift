@@ -116,6 +116,21 @@ final class FlightSim {
     var splashes: [FlightSplash] = []
     func takeSplashes() -> [FlightSplash] { defer { splashes = [] }; return splashes }
 
+    // entry heating + water, per part (FlightSim+Heating.swift, FlightSim+Failure.swift, FlightWater.swift)
+    /// Heating / water state of every segment by name (SegmentEnv: one entry per hull section).
+    var segEnv: [String: SegmentEnv] = [:]
+    /// Hull-section layout of each body along its axis (rebuilt when its segment list changes).
+    var layouts: [ObjectIdentifier: BodyLayout] = [:]
+    /// Per engine (FlightSim.engines order): share of the nozzle exit under water (thrust × (1 − it)), and how long it
+    /// has been fully under (flame-out after 0.2 s).
+    var engineWater: [Double] = []
+    var engineFlooded: [Double] = []
+    /// Every part failure this flight (heat, water; structure joins through partFailed).
+    var failures: [PartFailure] = []
+    /// Peak absorbed heat flux on any part of any body this flight (W/m²) and where.
+    var peakPartFlux: Double = 0
+    var peakPartFluxSection = ""
+
     // PEG state
     struct PEG {
         var A = 0.0, B = 0.0, T = 300.0, t0 = 0.0, last = -1e9, frozen = false
@@ -145,6 +160,8 @@ final class FlightSim {
         for s in upperSpec.engines { engines.append(FlightEngine(slot: s, segment: segU, def: s.def ?? EngineModel.raptor3Vac.def)) }
         for t in boosterSpec.rcs { thrusters.append(FlightThruster(spec: t, segment: segB)) }
         for t in upperSpec.rcs { thrusters.append(FlightThruster(spec: t, segment: segU)) }
+        engineWater = Array(repeating: 0, count: engines.count)
+        engineFlooded = Array(repeating: 0, count: engines.count)
         placeOnPad(stack, 0)
         stack.held = true
         stack.altitude = simd_length(stack.comWorld) - OrbitFrames.earthRadius
@@ -398,6 +415,7 @@ final class FlightSim {
             seg.lox = max(0, seg.lox - ox * dt)
             seg.ch4 = max(0, seg.ch4 - fu * dt)
         }
+        updateEngineWater(dt)
         for b in bodies { integrate(b, dt) }
         fairingStep(dt)
         postStep()
@@ -486,6 +504,13 @@ final class FlightSim {
         t.payloadSkinK = heatSkinT
         t.payloadFlags = heatFlags
         if let p = ap.periapsis { t.orbitAchieved = p > 140_000 }
+        let th = thermalReadout(b)
+        t.skinTempMax = th.temp
+        t.skinTempLimit = th.limit
+        t.hottestPart = th.section
+        t.heatFlux = th.flux
+        t.peakHeatFlux = th.peakFlux
+        t.heatWarning = th.warning
         return t
     }
 
@@ -502,6 +527,7 @@ final class FlightSim {
             let q = OrbitFrames.padOrientation(b.orientation, time: time)
             let p = OrbitFrames.padPosition(b.position, time: time)
             for s in b.segments {
+                if let env = segEnv[s.name], env.burnedUp { continue }      // burnt up: nothing left to draw
                 var off = s.offset
                 var rot = s.rotation
                 if fairing == "opening" && (s === segFp || s === segFm) {
