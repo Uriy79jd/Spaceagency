@@ -136,17 +136,13 @@ final class FlightEngine {
     var id: String { slot.id }
     var running: Bool { sim.phase.isRunning }
 
-    /// Thrust at 100 % in the current ambient (for throttle planning and guidance).
+    /// Thrust at 100 % in the current ambient (for throttle planning and guidance). PROPULSION HOOK: from the shared
+    /// engine model (EngineSpec), separated-flow thrust included.
     var fullThrustEstimate: Double {
         if sim.pcFrac > 0.2 && sim.thrust > 0 { return sim.thrust / sim.pcFrac }
-        let cfm = NozzleFlow.momentumThrustCoefficient(peOverPc: sim.peOverPc, gamma: sim.gamma)
-        let mom = sim.pc100 * sim.throatArea / sim.def.cStar * cfm * sim.def.cStar
-        let pe = sim.pc100 * sim.peOverPc
-        return max(mom + (pe - sim.ambient.pressure) * sim.exitArea, 0.72 * mom)
+        return sim.spec.fullThrottle(ambient: sim.ambient.pressure).thrust
     }
-    var vacuumExhaustVelocity: Double {
-        sim.def.cStar * (NozzleFlow.momentumThrustCoefficient(peOverPc: sim.peOverPc, gamma: sim.gamma) + sim.peOverPc * sim.eps)
-    }
+    var vacuumExhaustVelocity: Double { sim.spec.vacuumExhaustVelocity }
 }
 
 final class FlightThruster {

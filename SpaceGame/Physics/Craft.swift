@@ -177,22 +177,14 @@ enum EngineModel: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    /// Ideal-nozzle performance at an ambient pressure (Pa): thrust (N) and specific impulse (s) at 100 %.
+    /// The shared engine model of this type (Physics/Propulsion/EngineSpec.swift): the same numbers RaptorSim flies.
+    var spec: EngineSpec { EngineSpec.of(def: def) }
+
+    /// Performance at an ambient pressure (Pa): thrust (N) and specific impulse (s) at 100 %, from the shared engine
+    /// model (separated-flow thrust for a vacuum bell at sea level included).
     func performance(ambient pa: Double) -> (thrust: Double, isp: Double) {
-        let d = def
-        let pc: Double = d.chamberPressureBar * 1e5
-        let me = NozzleFlow.supersonicMach(areaRatio: d.expansionRatio, gamma: d.gamma)
-        let r = NozzleFlow.pressureRatio(mach: me, gamma: d.gamma)
-        let cfm = NozzleFlow.momentumThrustCoefficient(peOverPc: r, gamma: d.gamma)
-        let cfSL: Double = cfm + (r - Atmosphere.p0 / pc) * d.expansionRatio
-        let at: Double = d.thrustSeaLevelN / (cfSL * pc)
-        let mdot: Double = pc * at / d.cStar
-        let pe: Double = r * pc
-        let momentum: Double = cfm * pc * at
-        let pressureTerm: Double = (pe - pa) * at * d.expansionRatio
-        // flow separation floor (an over-expanded vacuum bell at sea level): never below ~40 % of momentum thrust
-        let f: Double = max(momentum + pressureTerm, 0.4 * momentum)
-        return (f, f / (mdot * Atmosphere.g0))
+        let p = spec.fullThrottle(ambient: pa)
+        return (p.thrust, p.isp)
     }
     var vacuumThrust: Double { performance(ambient: 0).thrust }
     var seaLevelThrust: Double { performance(ambient: Atmosphere.p0).thrust }

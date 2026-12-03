@@ -10,10 +10,14 @@ the Swift harness (tools/tsr_harness/main.swift) is expected to print. Pure Pyth
 
 Known, deliberate differences from Swift (negligible):
   * RCS thruster/pod self-inertia is added unrotated (tenths of kg*m^2 against ~1e9).
+  * Propulsion (tsr_propulsion.py) mirrors the TSR's one-tank-per-role layout only (no crossfeed / header / solid).
+    Last-ulp differences grow in the spent booster's RCS flip with sloshing residuals (rcs_out: booster N2 left
+    11.5 vs 10 kg); every ascent / orbit number agrees to the printed digits.
 """
 import json
 import math
 import sys
+import tsr_propulsion as tp
 
 # ----------------------------------------------------------------------------------------------------------------------
 # small vector / quaternion helpers  (Swift: simd)
@@ -170,7 +174,9 @@ class Gimbal:
 def approach(x, target, tau, dt): return x + (target - x) * (1 - math.exp(-dt / tau))
 
 class Raptor:
-    """Mirror of RaptorSim (fastStart = true, externalFeed = true, no starvation)."""
+    """Mirror of RaptorSim (fastStart = true, externalFeed = true, no starvation) on the shared EngineSpec
+    (published-figure calibration, separated-flow nozzle: tsr_propulsion), with the feed inputs (start interlock,
+    gas ingestion, depletion cutoff)."""
     def __init__(self, d):
         self.d = d
         g = d["gamma"]; self.g = g; self.eps = d["eps"]
@@ -178,21 +184,31 @@ class Raptor:
         self.peOverPc = pressure_ratio(self.exitMach, g)
         self.pc100 = d["pc"] * 1e5
         self.cfm = cfm_of(self.peOverPc, g)
-        cf_sl = self.cfm + (self.peOverPc - P0 / self.pc100) * self.eps
-        self.throatArea = d["thrustSL"] / (cf_sl * self.pc100)
-        self.exitArea = self.throatArea * self.eps
+        tp.calibrate(self, d)                 # throatArea, exitArea, cStar (EngineSpec)
         self.gimbal = Gimbal(d["maxGimbalDeg"], d["gimbalRate"])
         self.phase = "safed"; self.phaseTime = 0.0
         self.pcFrac = 0.0; self.combustion = 0.0
         self.throttleCmd = 1.0; self.throttleSlew = 0.5; self.throttleActual = 1.0
         self.chill = 1.2
         self.pa = P0
-        self.thrust = 0.0; self.massFlow = 0.0; self.mr = d["mr"]
+        self.thrust = 0.0; self.massFlow = 0.0; self.mr = d["mr"]; self.sep = 0.0
+        # feed inputs (FlightSim+Propulsion) + start interlock
+        self.feedReady = True; self.feedDepleted = False; self.feedGas = 0.0
+        self.pending = None; self.holdTime = 0.0; self.holds = 0; self.aborts = 0
+        self.cutoffs = 0; self.gasFailures = 0; self.gasTime = 0.0
     def request_start(self):
-        if self.phase in ("safed", "purge"): self.enter("chilldown")
+        if self.phase in ("safed", "purge"):
+            if not self.feedReady: self.hold("chilldown"); return
+            self.enter("chilldown")
     def request_relight(self):
-        if self.phase in ("shutdown", "purge", "safed"): self.enter("spinStart")
+        if self.phase in ("shutdown", "purge", "safed"):
+            if not self.feedReady: self.hold("spinStart"); return
+            self.enter("spinStart")
+    def hold(self, p):
+        if self.pending is None: self.holds += 1; self.holdTime = 0.0
+        self.pending = p
     def request_shutdown(self):
+        self.pending = None
         if self.phase in ("safed", "shutdown", "purge"): return
         if self.phase in ("chilldown", "spinStart"): self.enter("purge"); return
         self.enter("shutdown")
@@ -200,6 +216,11 @@ class Raptor:
     def running(self): return self.phase in ("mainIgnition", "ramp", "mainstage")
     def step(self, dt):
         self.phaseTime += dt
+        if self.pending is not None:
+            if self.feedReady: p = self.pending; self.pending = None; self.enter(p)
+            else:
+                self.holdTime += dt
+                if self.holdTime > 30: self.pending = None; self.aborts += 1
         self.gimbal.step(dt)
         tgt = clampd(self.throttleCmd, self.d["minThrottle"], 1)
         self.throttleActual += clampd(tgt - self.throttleActual, -self.throttleSlew * dt, self.throttleSlew * dt)
@@ -225,8 +246,17 @@ class Raptor:
             self.combustion = approach(self.combustion, 1, 0.05, dt)
             if self.phaseTime > 1.45: self.enter("mainstage")
         elif p == "mainstage":
-            self.pcFrac = approach(self.pcFrac, self.throttleActual, 0.12, dt)
+            target = self.throttleActual
+            if self.feedGas > 0: target *= 1 - 0.6 * self.feedGas
+            self.pcFrac = approach(self.pcFrac, target, 0.12, dt)
             self.combustion = 1.0
+            self.gasTime = self.gasTime + dt if self.feedGas > 0.5 else 0.0
+            if self.gasTime > 0.3: self.gasFailures += 1; self.enter("failure")
+            elif self.feedDepleted: self.cutoffs += 1; self.enter("shutdown")
+        elif p == "failure":
+            self.pcFrac *= math.exp(-dt / 0.05)
+            self.combustion = max(0.0, self.combustion - dt * 6)
+            if self.phaseTime > 5.0: self.enter("safed")
         elif p == "shutdown":
             self.pcFrac *= math.exp(-dt / 0.12)
             if self.pcFrac < 0.03: self.combustion = approach(self.combustion, 0, 0.05, dt)
@@ -235,24 +265,15 @@ class Raptor:
             self.pcFrac *= math.exp(-dt / 0.1)
             self.combustion = max(0.0, self.combustion - dt * 4)
             if self.phaseTime > 4.0: self.enter("safed")
-        # performance
-        pc = self.pcFrac * self.pc100
-        pe = pc * self.peOverPc
-        flowing = self.pcFrac > 0.005
-        self.massFlow = pc * self.throatArea / self.d["cStar"] if flowing else 0.0
-        ve = self.cfm * self.d["cStar"] * max(self.combustion, 0.35) if flowing else 0.0
-        mom = self.massFlow * ve
-        f = mom + (pe - self.pa) * self.exitArea
-        if pe < 0.4 * self.pa: f = max(f, mom * 0.72)
-        self.thrust = max(0.0, f) if flowing else 0.0
+        # performance (EngineSpec.point)
+        self.thrust, self.massFlow, _pe, self.sep = tp.point(self, self.pcFrac, self.combustion, self.pa)
     def ox_flow(self): return self.massFlow * self.mr / (1 + self.mr)
     def fuel_flow(self): return self.massFlow / (1 + self.mr)
     def full_thrust_estimate(self):
         """Thrust this engine would make at 100 % in the current ambient (for throttle planning)."""
         if self.pcFrac > 0.2 and self.thrust > 0: return self.thrust / self.pcFrac
-        mom = self.pc100 * self.throatArea / self.d["cStar"] * self.cfm * self.d["cStar"]
-        pe = self.pc100 * self.peOverPc
-        return max(mom + (pe - self.pa) * self.exitArea, 0.72 * mom)
+        return tp.point(self, 1.0, 1.0, self.pa)[0]
+    def vacuum_ve(self): return self.cStar * (self.cfm + self.peOverPc * self.eps)
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Vehicle geometry / parts (mirror of StackAssembly.swift + the PartLibrary templates it uses)
@@ -503,6 +524,7 @@ class Segment:
         self.lox = spec["lox"]["cap"] if "lox" in spec else 0.0
         self.ch4 = spec["ch4"]["cap"] if "ch4" in spec else 0.0
         self.n2 = spec["n2"]["cap"] if "n2" in spec else 0.0
+        self.slosh = dict(lox=tp.SloshState(), ch4=tp.SloshState())     # FlightTank slosh / settling state
     def to_body(self, p): return add(self.offset, qact(self.rot, p))
     def vec_to_body(self, v): return qact(self.rot, v)
     def items(self):
@@ -511,10 +533,12 @@ class Segment:
         out = [(m, self.to_body(c), I)]
         if "lox" in s:
             a = math.pi * R_IN * R_IN
-            for mass, t in ((self.lox, s["lox"]), (self.ch4, s["ch4"])):
+            for mass, t, sl in ((self.lox, s["lox"], self.slosh["lox"]), (self.ch4, s["ch4"], self.slosh["ch4"])):
                 if mass > 1:
                     h = mass / t["rho"] / a
-                    out.append((mass, self.to_body((0, t["base"] + h / 2, 0)),
+                    f = sl.frac
+                    com = (0 + sl.q[0] * f, (t["base"] + h / 2) + sl.u, 0 + sl.q[1] * f)   # + slosh / ullage offset
+                    out.append((mass, self.to_body(com),
                                 (mass * (R_IN * R_IN / 4 + h * h / 12), mass * R_IN * R_IN / 2, mass * (R_IN * R_IN / 4 + h * h / 12))))
             if self.n2 > 0.1:
                 out.append((self.n2, self.to_body((0, s["n2"]["y"], 0)), (0.0, 0.0, 0.0)))
@@ -745,8 +769,108 @@ class Sim:
         # bodies
         for b in list(self.bodies):
             self.integrate(b, dt)
+        self.propulsion_post_step(dt)                                # PROPULSION HOOK
         self.fairing_step(dt)
         self.post_step()
+
+    # --------------------------------------------------------------------------------------------- propulsion
+    def tank_specs(self, seg):
+        s = seg.spec
+        out = []
+        for role in ("lox", "ch4"):
+            t = s[role]
+            area = math.pi * R_IN * R_IN
+            out.append((role, t, t["cap"] / t["rho"] / area * ULLAGE))
+        return out
+
+    def propulsion_post_step(self, dt):
+        """FlightSim.propulsionPostStep: slosh / settling from the measured tank accelerations, then feed inputs."""
+        if not hasattr(self, "kin"): self.kin = {}; self.held = set(); self.cutoffs = {}
+        for b in self.bodies:
+            for seg in b.segments:
+                if "lox" in seg.spec: self.update_liquid(b, seg, dt)
+        for k, e in self.engines.items():
+            seg = e["seg"]; s = e["sim"]
+            ox = seg.lox > 0; fu = seg.ch4 > 0
+            depleted = not ox or not fu
+            s.feedDepleted = depleted
+            so = seg.slosh["lox"].settled() if ox else 0.0
+            sf = seg.slosh["ch4"].settled() if fu else 0.0
+            st = min(so, sf)
+            s.feedReady = st >= 0.999 and not depleted
+            s.feedGas = 0.0 if depleted else 1 - st
+            if s.pending is not None and k not in self.held:
+                self.held.add(k)
+                self.event("ullage", k + (" start held: no propellant at the feed" if depleted else
+                                          " start held: propellant unsettled, waiting for an ullage settle"))
+            elif s.pending is None and k in self.held:
+                self.held.discard(k)
+                self.event("ullage", k + (" start abandoned: propellant never settled" if s.phase == "safed" else
+                                          " propellant settled: start proceeds"))
+            n = s.cutoffs + s.gasFailures
+            if n > self.cutoffs.get(k, 0):
+                self.cutoffs[k] = n
+                self.event("feed", k + (" failed: gas ingested at the pump inlet (unsettled propellant)" if s.phase == "failure"
+                                        else " shut down: propellant depleted"))
+
+    def update_liquid(self, b, seg, dt):
+        key = id(seg)
+        comW = b.com_world()
+        now = (b.vel, comW, b.w)
+        k = self.kin.get(key)
+        self.kin[key] = now
+        if k is None: return
+        kv, kc, kw = k
+        rp = length(kc)
+        g = mul(kc, -MU / (rp * rp * rp))
+        dv = sub(b.vel, kv)
+        aW = sub((dv[0] / dt, dv[1] / dt, dv[2] / dt), g)
+        aB = qact(qconj(b.q), aW)
+        w = b.w
+        alpha = ((b.w[0] - kw[0]) / dt, (b.w[1] - kw[1]) / dt, (b.w[2] - kw[2]) / dt)
+        qi = qconj(seg.rot)
+        wT = qact(qi, w)
+        com = b.mp[1]
+        for role, t, height in self.tank_specs(seg):
+            mass = seg.lox if role == "lox" else seg.ch4
+            sl = seg.slosh[role]
+            if mass <= 1: seg.slosh[role] = tp.SloshState(); continue
+            area = math.pi * R_IN * R_IN
+            h = mass / t["rho"] / area
+            y = t["base"] + sl.u + max(sl.hs, h * 0.5)
+            r = sub(seg.to_body((0.0, y, 0.0)), com)
+            tang = cross(alpha, r)
+            cent = cross(w, cross(w, r))
+            aPt = add(add(aB, tang), cent)
+            aT = qact(qi, aPt)
+            aL = qact(qi, aB)
+            travel = max(height - h, 0.0)
+            tp.slosh_step(sl, aT[1], (aT[0], aT[2]), (aL[0], aL[2]), wT, mass, R_IN, h, travel, dt)
+
+    def slosh_adjusted_torque(self, b, torque, I, com):
+        """FlightSim.sloshAdjustedTorque: slosh-mass moments + the structure's inertia (I - sum m1 r^2) in pitch/yaw."""
+        tq = ZERO; dx = 0.0; dz = 0.0; anyt = False
+        for seg in b.segments:
+            if "lox" not in seg.spec: continue
+            for role in ("lox", "ch4"):
+                mass = seg.lox if role == "lox" else seg.ch4
+                sl = seg.slosh[role]
+                if not (mass > 1 and sl.frac > 0): continue
+                anyt = True
+                ms = mass * sl.frac
+                t = seg.spec[role]
+                p = seg.to_body((sl.q[0], t["base"] + sl.u + sl.hs, sl.q[1]))
+                r = sub(p, com)
+                f = seg.vec_to_body(sl.force)
+                tq = add(tq, cross(r, f))
+                ry2 = r[1] * r[1]
+                dx += ms * ry2
+                dz += ms * ry2
+        if not anyt: return torque
+        sm = add(torque, tq)
+        kx = I[0] / max(I[0] - dx, 0.2 * I[0])
+        kz = I[2] / max(I[2] - dz, 0.2 * I[2])
+        return (sm[0] * kx, sm[1], sm[2] * kz)
 
     # --------------------------------------------------------------------------------------------- dynamics
     def integrate(self, b, dt):
@@ -827,6 +951,7 @@ class Sim:
         comNew = add(comW, mul(b.vel, dt))
         Iw = hmul(I, b.w)
         gyro = cross(b.w, Iw)
+        Tb = self.slosh_adjusted_torque(b, Tb, I, com)              # PROPULSION HOOK
         b.w = add(b.w, mul(hdiv(sub(Tb, gyro), I), dt))
         if b.landed:
             wE = qact(qconj(b.q), tg.EW); wr = sub(b.w, wE); wl = length(wr)
@@ -1183,7 +1308,7 @@ class Sim:
         rhat, th_hat = self.plane_frame(comW)
         vr = dot(b.vel, rhat); vt = dot(b.vel, th_hat); vn = dot(b.vel, self.n_hat)
         e = self.engines["upper.engine.0"]["sim"]
-        ve = e.d["cStar"] * (e.cfm + e.peOverPc * e.eps)      # vacuum exhaust velocity of the RVac
+        ve = e.vacuum_ve()                                    # vacuum exhaust velocity of the RVac
         thr = e.full_thrust_estimate() * clampd(e.throttleCmd, e.d["minThrottle"], 1.0)
         a = max(thr / b.mp[0], 0.5)
         return r, vr, vt, vn, ve, a, rhat, th_hat
@@ -1422,7 +1547,7 @@ class Sim:
         # small-angle torque model (common pitch pc / yaw yc on every engine + roll twist k: p_i -= k*x_i, y_i -= k*z_i):
         #   tau_x = Sy*pc - Syx*k + t0x ;  tau_y = -Srx*pc - Srz*yc + Sr2*k ;  tau_z = Sy*yc - Syz*k + t0z
         pc, yc, k = solve3(((Sy, 0.0, -Syx), (-Srx, -Srz, Sr2), (0.0, Sy, -Syz)),
-                           (tau[0] - t0x, tau[1], tau[2] - t0z), roll=Sr2 > 1)
+                           (tau[0] - t0x, tau[1], tau[2] - t0z), roll=len(run) > 1 and Sr2 > 1)
         ach = [0.0, 0.0, 0.0]
         maxsat = 0.0
         for e, p in zip(run, rel):
@@ -1726,8 +1851,8 @@ def run_case(name, log=False):
 def vehicle_summary():
     b = build_booster(); u = build_upper(); f = build_fairing_half(1); p = build_payload(); rv = raptor_vac_def()
     r3 = Raptor(RAPTOR3); rvs = Raptor(rv)
-    def vac_isp(e): return e.d["cStar"] * (e.cfm + e.peOverPc * e.eps) / G0
-    def sl_isp(e): return e.d["thrustSL"] / (e.pc100 * e.throatArea / e.d["cStar"]) / G0
+    def vac_isp(e): return e.cStar * (e.cfm + e.peOverPc * e.eps) / G0
+    def sl_isp(e): return tp.point(e, 1.0, 1.0, P0)[0] / (e.pc100 * e.throatArea / e.cStar) / G0
     return dict(
         diameter_m=2 * R, ring_radius_m=RING_R, booster_length_m=round(B_TOP, 2), upper_length_m=round(U_TOP, 2),
         fairing_length_m=FAIRING_L, stack_height_m=round(STACK_H, 2), engines_below_base_m=3.10,
@@ -1737,10 +1862,10 @@ def vehicle_summary():
         n2_t=(N2_B + N2_U) / 1000,
         liftoff_t=round((b["dry"][0] + B_PROP + u["dry"][0] + U_PROP + 2 * f["dry"][0] + PAYLOAD_MASS + N2_B + N2_U) / 1000, 2),
         tanks_m=dict(b_lox=round(B_LOX_H, 2), b_ch4=round(B_CH4_H, 2), u_lox=round(U_LOX_H, 2), u_ch4=round(U_CH4_H, 2)),
-        raptor3=dict(thrust_sl_kN=2745.0, isp_sl=round(sl_isp(r3), 1), isp_vac=round(vac_isp(r3), 1),
-                     exit_d_m=round(2 * math.sqrt(r3.exitArea / math.pi), 3), mdot=round(r3.pc100 * r3.throatArea / r3.d["cStar"], 1)),
+        raptor3=dict(thrust_sl_kN=round(tp.point(r3, 1.0, 1.0, P0)[0] / 1000, 1), isp_sl=round(sl_isp(r3), 1), isp_vac=round(vac_isp(r3), 1),
+                     exit_d_m=round(2 * math.sqrt(r3.exitArea / math.pi), 3), mdot=round(r3.pc100 * r3.throatArea / r3.cStar, 1)),
         rvac=dict(eps=round(rv["eps"], 1), exit_d_m=round(2 * math.sqrt(rvs.exitArea / math.pi), 3), isp_vac=round(vac_isp(rvs), 1),
-                  thrust_vac_kN=round(rvs.d["cStar"] * (rvs.cfm + rvs.peOverPc * rvs.eps) * rvs.pc100 * rvs.throatArea / rvs.d["cStar"] / 1000, 1),
+                  thrust_vac_kN=round(rvs.cStar * (rvs.cfm + rvs.peOverPc * rvs.eps) * rvs.pc100 * rvs.throatArea / rvs.cStar / 1000, 1),
                   rating_sl_kN=round(rv["thrustSL"] / 1000, 1)),
     )
 

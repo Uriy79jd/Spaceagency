@@ -29,6 +29,7 @@ struct PlumeState {
     var shockSpacing: Double = 2.5    // m
     var diamondStrength: Double = 0
     var vacuumness: Double = 0        // 0 = dense air, 1 = vacuum
+    var separation: Double = 0        // 0 attached … 1: share of the bell the flow has separated from (EngineSpec)
     var brightness: Double = 0
     var afterburn: Double = 0         // orange afterburning of fuel-rich exhaust with ambient O2
     var length: Double = 20
@@ -150,6 +151,8 @@ final class RaptorSim {
     private(set) var isp: Double = 0             // s
     private(set) var exitVelocity: Double = 0    // m/s
     private(set) var exitPressure: Double = 0    // Pa
+    private(set) var flowSeparation: Double = 0  // 0 attached … 1 (over-expanded bell at low altitude / deep throttle)
+    private(set) var grainBurned: Double = 0     // kg, solid motors
     private(set) var plume = PlumeState()
 
     /// `spec` defaults to the engine type's shared spec (EngineSpec.of(def:)), so every consumer of a def flies the
@@ -172,8 +175,13 @@ final class RaptorSim {
 
     var exitRadiusPhysical: Double { sqrt(exitArea / .pi) }
 
+    /// Solid motor: lights once, cannot throttle or shut down, burns to burnout.
+    var isSolid: Bool { spec.grain != nil }
+    var grainFraction: Double { spec.grain.map { grainBurned / max($0.propellant, 1) } ?? 0 }
+
     func requestStart() {
         guard phase == .safed || phase == .purge else { return }
+        if isSolid && grainFraction >= 1 { return }                    // spent casing
         if !feedReady { hold(.chilldown); return }
         enter(.chilldown)
     }
@@ -197,6 +205,7 @@ final class RaptorSim {
     func requestShutdown() {
         pendingStart = nil
         guard phase != .safed && phase != .shutdown && phase != .purge else { return }
+        if isSolid && phase.isRunning { return }                        // a lit solid burns to burnout
         if phase == .chilldown || phase == .spinStart { enter(.purge); return }
         enter(.shutdown)
     }
@@ -231,9 +240,13 @@ final class RaptorSim {
             }
         }
         gimbal.step(dt: dt)
-        let thrTarget = clampd(throttleCmd, def.minThrottle, 1)
-        // throttle actuation rate limit (~0.5 /s main valve slew)
-        throttleActual += clampd(thrTarget - throttleActual, -throttleSlew * dt, throttleSlew * dt)
+        if let g = spec.grain {
+            throttleActual = g.pcFraction(burned: grainFraction)            // the grain sets the chamber pressure
+        } else {
+            let thrTarget = clampd(throttleCmd, def.minThrottle, 1)
+            // throttle actuation rate limit (~0.5 /s main valve slew)
+            throttleActual += clampd(thrTarget - throttleActual, -throttleSlew * dt, throttleSlew * dt)
+        }
 
         let chillDur = chillDuration
         let pr = spec.profile
@@ -298,6 +311,7 @@ final class RaptorSim {
             approach(&pcFrac, pcTarget, 0.12)
             combustion = 1
             approach(&rpmFrac, sqrt(pcFrac), 0.12)
+            if isSolid && grainFraction >= 1 { enter(.shutdown); break }  // burnout: tail-off
             gasTime = feedGas > 0.5 ? gasTime + dt : 0
             if (!externalFeed && ch4Level <= 0.0005) || externalFuelStarve >= 0.999 || externalOxStarve >= 0.999
                 || (richTime > 4.0 && engineRich > 0.85) { enter(.failure) }
@@ -346,6 +360,7 @@ final class RaptorSim {
         engineRich = combustion * smoothstepd(4.3, 7.0, mixtureRatio)
         instability = min(1, engineRich * 1.2)
         richTime = engineRich > 0.6 ? richTime + dt : max(0, richTime - dt * 2)
+        if isSolid { grainBurned += massFlow * dt }
         let fuelMdot = massFlow / (1 + mixtureRatio)
         let oxMdot = massFlow - fuelMdot
         if !externalFeed {
@@ -367,6 +382,7 @@ final class RaptorSim {
         exitVelocity = o.exitVelocity
         thrust = o.thrust
         isp = o.isp
+        flowSeparation = o.separation
     }
 
     private func computeThermal(dt: Double) {
@@ -393,6 +409,7 @@ final class RaptorSim {
         p.ambientPressure = pa
         p.exitPressure = exitPressure
         p.exitMach = exitMach
+        p.separation = flowSeparation
         // vacuumness on a log scale of ambient pressure: 1 kPa → 0, 0.01 Pa → 1
         let lp = log10(max(pa, 1e-6))
         p.vacuumness = clampd((3 - lp) / 5, 0, 1)

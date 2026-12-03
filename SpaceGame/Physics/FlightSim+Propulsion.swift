@@ -122,7 +122,7 @@ extension FlightSim {
         }
         var seg: FlightSegment? = nil
         var f = EngineFeed()
-        for e in engines where !e.segment.tanks.isEmpty {
+        for e in engines where !e.segment.tanks.isEmpty && !e.sim.isSolid {
             if seg !== e.segment { seg = e.segment; f = feed(segment: e.segment) }
             add(f.ox, f.oxList, e.sim.oxFlow)
             add(f.fuel, f.fuelList, e.sim.fuelFlow)
@@ -161,7 +161,7 @@ extension FlightSim {
         }
         var fseg: FlightSegment? = nil
         var f = EngineFeed()
-        for e in engines where !e.segment.tanks.isEmpty {
+        for e in engines where !e.segment.tanks.isEmpty && !e.sim.isSolid {
             if fseg !== e.segment { fseg = e.segment; f = feed(segment: e.segment) }
             let s = e.sim
             s.feedDepleted = f.depleted
