@@ -274,6 +274,7 @@ final class GameEngine {
     /// Leftover fraction of a sim step after this frame's steps (0…1). Render interpolation hook: buildFrameState
     /// does not interpolate yet (it reads the current sim state directly); see work/round-hardening-notes.md.
     private(set) var renderAlpha = 0.0
+    private var lastClockStats = FixedStepClock.Stats()
     private(set) var simTime = 0.0
     private var lastUIPush: CFTimeInterval = 0
     private var fpsAccum = 0.0
@@ -1504,6 +1505,7 @@ final class GameEngine {
     /// Called once per rendered frame. Steps the simulation at a fixed rate, independent of frame rate.
     func frame(now: CFTimeInterval) -> FrameState {
         let adv = clock.advance(now: now)
+        if adv.resumed { lastUIPush = 0 }          // refresh the HUD right away after a pause / long stall
         // frame-rate animation (camera easing, builder) keeps its old 0.1 s clamp
         let realDt: Double = min(adv.frameDt, 0.1)
         camAnimDt = realDt
@@ -1514,6 +1516,31 @@ final class GameEngine {
         fpsAccum += adv.frameDt; fpsFrames += 1
         if now - lastUIPush > 0.1 { pushUI(now: now) }
         return buildFrameState()
+    }
+
+    // MARK: frame clock (interruptions + health)
+
+    /// The view was paused (resign active / background) or is about to resume: forget the backlog and the last
+    /// timestamp so the next frame starts a fresh clock instead of catching up. Gaps > 0.25 s are also detected by
+    /// FixedStepClock itself (debugger breaks, hangs), so calling this is belt-and-braces, never required.
+    /// Merge note: the controls-rcs round's game pause should call this when it un-pauses too.
+    func resetFrameClock() {
+        clock.reset()
+        renderAlpha = 0
+    }
+
+    /// Dropped-time counters (debug overlay).
+    var frameClockStats: FixedStepClock.Stats { clock.stats }
+
+    /// "" while healthy; otherwise e.g. "SIM −0.42 S · CAP 17 · STALL 310 MS · INT 2" (FPS overlay).
+    static func clockHealthText(_ st: FixedStepClock.Stats) -> String {
+        var parts: [String] = []
+        if st.droppedSimSeconds > 0.0005 { parts.append(String(format: "SIM −%.2f S", st.droppedSimSeconds)) }
+        if st.capFrames > 0 { parts.append("CAP \(st.capFrames)") }
+        let stallMs: Double = st.longestStall * 1000
+        if stallMs >= 50 { parts.append(String(format: "STALL %.0f MS", stallMs)) }
+        if st.interruptions > 0 { parts.append("INT \(st.interruptions)") }
+        return parts.joined(separator: " · ")
     }
 
     private func gimbalCommand() {
@@ -2230,6 +2257,12 @@ final class GameEngine {
             let fps = Double(fpsFrames) / fpsAccum
             fpsAccum = 0; fpsFrames = 0
             if abs(ui.fps - fps) > 0.5 { ui.fps = fps }
+        }
+        let cs = clock.stats
+        if cs != lastClockStats {
+            lastClockStats = cs
+            let text = GameEngine.clockHealthText(cs)
+            if ui.simHealth != text { ui.simHealth = text }
         }
         if tsrMode, let f = tsr { pushTSR(f) }
         if builderMode { pushBuilderUI(force: false) }

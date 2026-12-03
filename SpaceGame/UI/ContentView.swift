@@ -55,7 +55,8 @@ struct ContentView: View {
                             standUI(geo.size, sc)
                         }
                         if showFPS {
-                            SceneText(text: String(format: "%3.0f FPS · %4.1f MS · %@ · %@", ui.fps, ui.gpuMs, ui.qualityName.uppercased(), ui.thermalName),
+                            SceneText(text: String(format: "%3.0f FPS · %4.1f MS · %@ · %@", ui.fps, ui.gpuMs, ui.qualityName.uppercased(), ui.thermalName)
+                                        + (ui.simHealth.isEmpty ? "" : " · " + ui.simHealth),
                                       size: 8, soft: true, numeric: true)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                                 .allowsHitTesting(false)

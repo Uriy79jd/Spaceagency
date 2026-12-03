@@ -199,6 +199,8 @@ final class GameUIModel: ObservableObject {
     @Published var dragSnaps = false
     @Published var qualityName = "High"
     @Published var fps: Double = 60
+    /// Fixed-step clock health for the FPS overlay ("" = nothing to report). Formatted by GameEngine.pushUI.
+    @Published var simHealth = ""
     @Published var gpuMs: Double = 0
     @Published var thermalName = "OK"
     @Published var showHint = true

@@ -20,7 +20,11 @@ final class GameMTKView: MTKView, UIGestureRecognizerDelegate {
             MainActor.assumeIsolated { self?.isPaused = true }
         }
         let resume: @Sendable (Notification) -> Void = { [weak self] _ in
-            MainActor.assumeIsolated { self?.isPaused = false }
+            MainActor.assumeIsolated {
+                // start a fresh fixed-step clock: no catch-up of the time spent inactive (FixedStepClock)
+                self?.engine?.resetFrameClock()
+                self?.isPaused = false
+            }
         }
         observers.append(nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main, using: pause))
         observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main, using: pause))
