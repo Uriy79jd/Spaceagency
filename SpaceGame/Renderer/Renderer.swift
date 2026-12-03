@@ -617,8 +617,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             // orbit line (TSR): the active vehicle's Kepler orbit around the round Earth, additive, depth-tested
             if !fs.orbitLine.isEmpty, let lp = orbitLinePipeline(samples: msaa) {
-                let n = min(fs.orbitLine.count, 1024)
-                let len = MemoryLayout<Vec4>.stride * 1024
+                let n = min(fs.orbitLine.count, 2048)            // vehicles + Moon orbit + Moon patches (GameEngine+Orbit)
+                let len = MemoryLayout<Vec4>.stride * 2048
                 if orbitLineBuffers.isEmpty {
                     orbitLineBuffers = makeFrameBuffers("orbit line", length: len, tried: &orbitLineBuffersTried)
                 }

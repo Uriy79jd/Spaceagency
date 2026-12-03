@@ -43,6 +43,7 @@ extension GameEngine {
     /// Largest time warp allowed now: manual flight keeps 1× while an engine burns or below 70 km; 50× only on a
     /// coast above 70 km in any mode.
     func tsrMaxWarp(_ f: FlightSim) -> Double {
+        if f.canWarpOnRails { return max(50, f.railsWarpLimit) }   // on-rails warp in space (FlightSim+Orbit)
         let b = f.controlledBody
         let coastingHigh = !f.controlledThrusting && b.altitude > 70_000
         if f.manual != nil && !coastingHigh { return 1 }

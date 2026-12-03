@@ -165,6 +165,21 @@ extension FlightSim {
         let rv = rvac
         let ap = OrbitFrames.apsides(b.comWorld, b.velocity)
         let tgtAlt: Double = rT - OrbitFrames.earthRadius
+        // orbital mechanics hook (FlightSim+Maneuvers): a planned node is flown; beyond Earth's SOI the ascent
+        // logic below does not apply, so hold attitude
+        if !rv.sim.phase.isRunning, let mx = maneuver, mx.node.startTime > time + 1 {
+            if seco == nil { seco = time }
+            event("manual", "Autopilot on: flying the planned maneuver")
+            _ = executeManeuver()
+            return
+        }
+        if b.orbit.reference != .earth && !rv.sim.phase.isRunning {
+            if seco == nil { seco = time }
+            secoChecked = true
+            enterPhase("done")
+            event("manual", "Autopilot on: holding attitude")
+            return
+        }
         if rv.sim.phase.isRunning {
             if ses == nil { ses = time; sesInfo = snapshot(b) }
             pegInit()

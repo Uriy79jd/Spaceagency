@@ -19,6 +19,8 @@ import math
 import sys
 import tsr_propulsion as tp
 
+import orbit_model as om     # Physics/Orbit mirror: gravity (J2), SOI, elements, planner
+
 # ----------------------------------------------------------------------------------------------------------------------
 # small vector / quaternion helpers  (Swift: simd)
 # ----------------------------------------------------------------------------------------------------------------------
@@ -558,6 +560,7 @@ class Body:
         self.aeroTorque = ZERO; self.q_dyn = 0.0; self.mach = 0.0; self.alpha = 0.0; self.vrelBody = ZERO
         self.nonGravAccelBody = ZERO
         self.alt = 0.0
+        self.ref = "earth"; self.ref_assigned = False; self.surface_contact = False   # OrbitTrack (FlightSim+Orbit)
         self.update_mass()
     def update_mass(self):
         items = []
@@ -669,6 +672,11 @@ class Sim:
         self.n_hat = NORTH0
         self.rT = RE + 275_000.0
         self.rTnominal = self.rT
+        # orbital mechanics (FlightSim+Orbit): J2 toggle, elliptic insertion target, inclination target, PEG yaw limit
+        self.j2 = om.J2_ENABLED
+        self.rApoT = None
+        self.incTarget = None
+        self.pegYawMax = PEG_YAW_MAX
         self.peg = None
         self.thetaCmd = None
         self.kickT0 = None
@@ -901,7 +909,13 @@ class Sim:
             if not thrusting:
                 tg.carry(b, self.t); return
             b.resting = False; b.still = 0.0
-        F = mul(r, -MU * m / rr ** 3)
+        # patched-conic gravity + J2 (FlightSim.gravityForce): Earth-referenced above the surface it is the original
+        # point-mass expression plus J2; in the Moon's SOI the Moon's pull + the Moon's own acceleration
+        if b.ref == "earth" and rr >= RE:
+            F = mul(r, -MU * m / rr ** 3)
+            if self.j2: F = add(F, mul(om.j2_accel(r, om.MU_E, om.J2_E, om.J2_RE), m))
+        else:
+            F = mul(om.soi_accel(r, b.ref, self.t, self.j2), m)
         Tb = ZERO
         Fng_b = ZERO
         # engines
@@ -1338,10 +1352,36 @@ class Sim:
         a = max(thr / b.mp[0], 0.5)
         return r, vr, vt, vn, ve, a, rhat, th_hat
 
+    # ---------------------------------------------------------------- launch target (FlightSim+Orbit)
+    def set_orbit_target(self, periapsis_alt, apoapsis_alt=None, inclination_deg=None):
+        pe = max(periapsis_alt, MIN_TARGET_ALT)
+        self.rT = RE + pe; self.rTnominal = self.rT
+        self.rApoT = RE + apoapsis_alt if (apoapsis_alt is not None and apoapsis_alt > pe + 1) else None
+        if inclination_deg is not None:
+            i = min(max(math.radians(inclination_deg), PAD_LAT), math.pi - PAD_LAT)
+            self.n_hat = ascent_plane(i); self.incTarget = i; self.pegYawMax = PEG_YAW_MAX_TARGETED
+        else:
+            self.n_hat = NORTH0; self.incTarget = None; self.pegYawMax = PEG_YAW_MAX
+
+    def target_plane(self, inc, b):
+        r = b.com_world(); up = norm(r)
+        vh = sub(b.vel, mul(up, dot(b.vel, up)))
+        d = om.horizontal_direction(r, inc, vh)
+        return norm(cross(up, d))
+
+    def peg_target_vt(self):
+        if self.rApoT is None: return math.sqrt(MU / self.rT)
+        return math.sqrt(MU * (2 / self.rT - 2 / (self.rT + self.rApoT)))
+
+    def peg_target_energy(self):
+        if self.rApoT is None: return -MU / (2 * self.rT)
+        return -MU / (self.rT + self.rApoT)
+
     def peg_init(self):
         b = self.bodyU
+        if self.incTarget is not None: self.n_hat = self.target_plane(self.incTarget, b)
         r, vr, vt, vn, ve, a, rhat, th_hat = self.peg_state(b)
-        rT = self.rT; vtT = math.sqrt(MU / rT)
+        rT = self.rT; vtT = self.peg_target_vt()
         dv0 = (rT * vtT - r * vt) / ((r + rT) / 2) + 0.6 * abs(vr)
         tau = ve / a
         self.peg = dict(A=0.0, B=0.0, T=tau * (1 - math.exp(-dv0 / ve)), t0=self.t, last=-1e9, frozen=False, good=0, short=0, dv=dv0, bad=0, ok=0, fallback=False)
@@ -1353,7 +1393,7 @@ class Sim:
         r, vr, vt, vn, ve, a, rhat, th_hat = self.peg_state(b)
         tau = ve / a
         T = clampd(T, 1.0, tau * 0.98)
-        rT = self.rT; vtT = math.sqrt(MU / rT)
+        rT = self.rT; vtT = self.peg_target_vt()
         b0 = -ve * math.log(1 - T / tau)
         b1 = b0 * tau - ve * T
         c0 = b0 * T - b1
@@ -1412,7 +1452,12 @@ class Sim:
         need = b.mp[0] * (1 - math.exp(-dv / ve))
         have = self.usable(self.segU, S2_RESERVE)
         P["short"] = P["short"] + 1 if (P["good"] > 5 and need > have) else 0
-        if P["short"] >= 3 and self.rT > RE + MIN_TARGET_ALT:
+        if P["short"] >= 3 and self.rApoT is not None:
+            ra = self.rApoT; raN = ra - RETARGET_STEP
+            self.rApoT = raN if raN > self.rT + 1 else None
+            P["short"] = 0
+            self.event("replan", "S2 propellant short by %.1f t: target apoapsis %.0f -> %.0f km" % ((need - have) / 1000, (ra - RE) / 1000, ((self.rApoT or self.rT) - RE) / 1000))
+        elif P["short"] >= 3 and self.rT > RE + MIN_TARGET_ALT:
             old = self.rT
             self.rT = max(self.rT - RETARGET_STEP, RE + MIN_TARGET_ALT)
             self.shortfall = self.rTnominal - self.rT
@@ -1440,7 +1485,11 @@ class Sim:
         else:
             fr = clampd(P["A"] + P["B"] * (self.t - P["t0"]) + C, -0.95, 0.95)
         tg = max(P["T"] - (self.t - P["t0"]), 5.0)
-        fn = clampd(-vn / (a * max(tg, 20.0)), -0.05, 0.05)
+        fn = clampd(-vn / (a * max(tg, 20.0)), -self.pegYawMax, self.pegYawMax)
+        if self.incTarget is not None:
+            Tg = max(tg, 20.0)
+            z = dot(b.com_world(), self.n_hat)
+            fn = clampd((-4 * vn / Tg - 6 * z / (Tg * Tg)) / a, -self.pegYawMax, self.pegYawMax)
         ft = math.sqrt(max(1 - fr * fr - fn * fn, 0.0))
         d = add(add(mul(rhat, fr), mul(th_hat, ft)), mul(self.n_hat, fn))
         # throttle: acceleration limit
@@ -1456,7 +1505,7 @@ class Sim:
                 self.separate_fairing("autopilot")
         # cutoff
         energy = dot(b.vel, b.vel) / 2 - MU / length(b.com_world())
-        eT = -MU / (2 * self.rT)
+        eT = self.peg_target_energy()
         # predict the shutdown tail-off (chamber pressure decays with tau = 0.12 s): cut early by that impulse
         energy += length(b.vel) * (s.thrust / b.mp[0]) * SECO_TAIL
         out = self.usable(self.segU, 0.0) <= 0 or not e["enabled"] or not s.running()
@@ -1501,9 +1550,14 @@ class Sim:
         if self.phase == "circCoast":
             ra = apo + RE
             dv = math.sqrt(MU / ra) - length(h) / ra
-            tb = max(dv, 0.0) / a
+            # burn centred on apoapsis: half-Δv time by the rocket equation at the planned throttle (BurnVehicle)
+            f_full = s.full_thrust_estimate()
+            thr = clampd(A_MAX_U * G0 * b.mp[0] / max(f_full, 1.0), 0.4, 1.0)
+            veh = dict(thrust=f_full * thr, ve=ve, mass=b.mp[0])
+            t_half = om.burn_time(veh, max(dv, 0.0) / 2)
+            if t_half is None: t_half = max(dv, 0.0) / a / 2
             t_apo = time_to_apoapsis(b.com_world(), b.vel)
-            lead = tb / 2 + 1.5
+            lead = t_half + IGNITION_LEAD
             self.attitude_control(b, self.circ_dir(b), dt, ullage=t_apo < lead + 8.0)
             if t_apo <= lead and s.phase in ("safed", "purge", "shutdown"):
                 s.throttleCmd = 1.0
@@ -1516,8 +1570,12 @@ class Sim:
         # circular at the current apoapsis (or the target, if lower): cut on orbital energy, tail-off predicted
         ra = min(self.rT, apo + RE) if peri is not None else self.rT
         energy = dot(b.vel, b.vel) / 2 - MU / length(b.com_world()) + length(b.vel) * (s.thrust / b.mp[0]) * SECO_TAIL
+        e_cut = -MU / (2 * ra)
+        if self.rApoT is not None and peri is not None:
+            ra_now = apo + RE
+            e_cut = -MU / (ra_now + min(self.rT, ra_now))
         out = self.usable(self.segU, 0.0) <= 0 or not e["enabled"] or (self.phaseT > 5.0 and not s.running())
-        if (s.running() and energy >= -MU / (2 * ra)) or out:
+        if (s.running() and energy >= e_cut) or out:
             s.request_shutdown()
             self.seco = self.t
             self.secoInfo = self.snapshot(b)
@@ -1847,6 +1905,20 @@ PEG_FR_MAX = 1.5
 PEG_BAD_LIMIT = 10
 MIN_TARGET_ALT = 150_000.0
 RETARGET_STEP = 5_000.0
+# orbital mechanics (Swift: OrbitTuning)
+PEG_YAW_MAX = 0.05
+PEG_YAW_MAX_TARGETED = 0.25
+AZIMUTH_REFERENCE_SPEED = 4_000.0
+IGNITION_LEAD = 1.5
+
+def ascent_plane(inc):
+    """FlightSim.ascentPlane: booster plane normal for an inclination target (Earth-relative azimuth)."""
+    s_az = clampd(math.cos(inc) / math.cos(PAD_LAT), -1.0, 1.0)
+    az = math.asin(s_az)
+    v_pad = WE * RE * math.cos(PAD_LAT)
+    az_rel = math.atan2(AZIMUTH_REFERENCE_SPEED * math.sin(az) - v_pad, AZIMUTH_REFERENCE_SPEED * math.cos(az))
+    d = add(mul(NORTH0, math.cos(az_rel)), mul(EAST0, math.sin(az_rel)))
+    return norm(cross(UP0, d))
 CIRC_TOL = 5_000.0
 RCS_DEADBAND = 0.02
 RCS_ITERS = 16
@@ -1867,11 +1939,19 @@ CASES = {
     "early_fairing_T75": [(75.0, lambda s: s.separate_fairing("player"))],
     # stress case (not in Ren's list): four ring engines out at T+100 -> exercises the best-achievable-orbit re-target
     "four_out_T100": [(100.0, lambda s: [s.set_enabled("booster.engine.%d" % k, False) for k in (1, 2, 5, 6)])],
+    # orbital mechanics: elliptic insertion + inclination target (not in the default list)
+    "insertion_200x400_i51.6": [],
+}
+
+# pre-launch setup per case (orbital mechanics: launch target); Swift: orbit_tests.swift runOrbitMissions
+CASE_SETUP = {
+    "insertion_200x400_i51.6": lambda s: s.set_orbit_target(200_000.0, 400_000.0, 51.6),
 }
 
 def run_case(name, log=False):
     s = Sim(name, log=log)
     s.sched = list(CASES[name])
+    if name in CASE_SETUP: CASE_SETUP[name](s)
     return s.run()
 
 def vehicle_summary():
@@ -1896,7 +1976,7 @@ def vehicle_summary():
     )
 
 if __name__ == "__main__":
-    names = [a for a in sys.argv[1:] if not a.startswith("-")] or [k for k in CASES if k != "four_out_T100"]
+    names = [a for a in sys.argv[1:] if not a.startswith("-")] or [k for k in CASES if k not in ("four_out_T100", "insertion_200x400_i51.6")]
     if names == ["vehicle"]:
         print(json.dumps(vehicle_summary(), indent=1)); sys.exit()
     results = []

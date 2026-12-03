@@ -139,6 +139,29 @@ struct TSRMapOverlay: View {
     }
 
     @ViewBuilder private func marker(_ m: TSRMarker) -> some View {
+        if m.kind != "vehicle" { orbitMarker(m) } else { vehicleMarker(m) }
+    }
+
+    /// Orbit markers (GameEngine+Orbit): the Moon, Ap / Pe, the planned burn. Information only, not tappable.
+    @ViewBuilder private func orbitMarker(_ m: TSRMarker) -> some View {
+        let col: Color = m.kind == "pe" ? Theme.good : (m.kind == "node" ? Theme.warn : (m.kind == "moon" ? Theme.idle : Theme.accent))
+        VStack(spacing: 2 * s) {
+            if m.kind == "moon" {
+                Circle().fill(Theme.idle).frame(width: 10 * s, height: 10 * s).shadow(color: Theme.glow, radius: 3)
+            } else {
+                Image(systemName: m.kind == "node" ? "flame.fill" : "diamond.fill").font(Theme.icon(8 * s)).foregroundColor(col)
+            }
+            HStack(spacing: 3 * s) {
+                Text(m.label).font(Theme.label(7 * s)).foregroundColor(col)
+                Text(m.detail).font(Theme.number(6.5 * s)).foregroundColor(Theme.inkSoft)
+            }
+            .padding(.horizontal, 5 * s).frame(height: 13 * s)
+            .background(Theme.panel(Theme.tileRadius * s))
+        }
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder private func vehicleMarker(_ m: TSRMarker) -> some View {
         let col = m.focused ? Theme.markerFocused : Theme.markerOther
         VStack(spacing: 3 * s) {
             Button {

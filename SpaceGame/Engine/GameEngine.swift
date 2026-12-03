@@ -402,7 +402,7 @@ final class GameEngine {
             sim = rep.sim
             let maxWarp = tsrMaxWarp(f)
             if tsrWarp > maxWarp { tsrSetWarp(maxWarp) }      // manual: no warp while burning / in the air
-            f.advance(dt * tsrWarp)
+            if tsrWarp > 50 && f.canWarpOnRails { f.advanceOnRails(dt * tsrWarp) } else { f.advance(dt * tsrWarp) }   // FlightSim+Orbit
             for sp in f.takeSplashes() { emitSplash(sp) }
             emitTSRRCS(dt: dt, f)
             emitTSRVents(dt: dt, f)

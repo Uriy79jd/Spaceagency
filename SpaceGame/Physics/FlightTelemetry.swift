@@ -70,6 +70,14 @@ struct FlightTelemetry: Equatable {
     var heatFlux: Double = 0                   // W/m² absorbed now by that part
     var peakHeatFlux: Double = 0               // W/m² peak absorbed by any part of the vehicle this flight
     var heatWarning = 0                        // 0 ok, 1 past the material's warning temperature, 2 ≥ 90 % of failure
+    // orbital mechanics (FlightSim+Orbit.fillOrbit)
+    var referenceBody = "Earth"
+    var orbit = OrbitalElements.none           // osculating elements about referenceBody
+    var encounter: SOI.Encounter? = nil        // next SOI change along the current conic (controlled vehicle)
+    var maneuver: ManeuverNode? = nil          // planned burn (controlled vehicle)
+    var maneuverArmed = false                  // the autopilot will fly it
+    var maneuverRemaining: Double = 0          // m/s still to burn
+    var stageDeltaV: Double = 0                // m/s in the burning stage (rocket equation)
 }
 
 /// A part the player can act on (engines, engine skirt, RCS thrusters, tanks, interstage, fairing, payload).

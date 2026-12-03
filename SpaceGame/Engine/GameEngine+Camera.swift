@@ -44,7 +44,10 @@ extension GameEngine {
                 let c: Double = clampd(camera.pitch, camera.pitchMin, camera.pitchMax)
                 camera.pitch += (c - camera.pitch) * 0.15
             }
-            let target: DVec3 = vehicle + (ec - vehicle) * w
+            // lunar space (GameEngine+Orbit): zoom out far enough for the trip, pivot on the Moon inside its SOI
+            camera.maxDistance = tsrMapMaxDistance(fl, vehicle: vehicle)
+            let mapCentre: DVec3 = tsrMapCentre(fl)
+            let target: DVec3 = vehicle + (mapCentre - vehicle) * w
             camera.follow(target)
             if abs(ui.tsrMapBlend - w) > 0.02 || (w == 0) != (ui.tsrMapBlend == 0) { ui.tsrMapBlend = w }
             camera.near = 0.5

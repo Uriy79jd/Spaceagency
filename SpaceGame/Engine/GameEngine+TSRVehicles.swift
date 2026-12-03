@@ -56,7 +56,7 @@ extension GameEngine {
         var ranges: [Range<Int>] = []
         let R: Double = OrbitFrames.earthRadius
         for b in tsrVehicles(f) where !b.landed && b.altitude > 2_000 && ranges.count < 4 {
-            let pts = OrbitFrames.orbitPoints(b.comWorld, b.velocity, count: 256)
+            let pts = tsrVehiclePath(f, b)                // GameEngine+Orbit: Earth orbit, cut at the Moon's SOI
             if pts.count < 2 { continue }
             let colour: Float = b === focus ? 0 : 1
             let start = out.count
@@ -69,6 +69,7 @@ extension GameEngine {
             }
             if out.count - start >= 2 { ranges.append(start..<out.count) } else { out.removeLast(out.count - start) }
         }
+        tsrOrbitExtras(f, cam: cam, into: &out, ranges: &ranges)   // Moon orbit + Moon-referenced patches (GameEngine+Orbit)
         return (out, ranges)
     }
 
@@ -126,6 +127,7 @@ extension GameEngine {
             let my: Double = (Double(p.y) * 2).rounded() / 2
             list.append(TSRMarker(id: b.name, label: label, detail: detail, x: mx, y: my, focused: b === focus))
         }
+        list += tsrOrbitMarkers(f, cam: cam, view: view)   // Moon / Ap / Pe / burn markers (GameEngine+Orbit)
         if list != ui.tsrMarkers { ui.tsrMarkers = list }
     }
 
@@ -284,6 +286,8 @@ extension GameEngine {
         u.ringsToggle = ringsToggle
         u.fine = ringFine
         u.flying = f.tPlus != nil
+        u.orbitInfo = orbitReadout(f, t)                 // orbital elements + node (GameEngine+Orbit)
+        u.warpLevels = tsrWarpLevels(f)
         if let plan = tsrPlan {
             u.vehicleName = plan.craft.name
             let st = plan.craft.stats()

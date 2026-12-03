@@ -203,8 +203,9 @@ extension FlightSim {
         let now = FlightPropulsionState.Kinematics(velocity: b.velocity, com: comW, omega: b.omega)
         guard let k = propulsion.kinematics[key] else { propulsion.kinematics[key] = now; return }
         propulsion.kinematics[key] = now
-        let rp: Double = simd_length(k.com)
-        let g: DVec3 = k.com * (-OrbitFrames.mu / (rp * rp * rp))
+        // the integrator's own gravity (patched conic + J2, FlightSim+Orbit): J2 ≈ 0.015 m/s² at LEO is the size of an
+        // RCS ullage push, so plain −μr/r³ here would read as a phantom ullage / anti-ullage force
+        let g: DVec3 = gravityForce(b, k.com, mass: 1)
         let dv: DVec3 = b.velocity - k.velocity
         let aW: DVec3 = dv / dt - g
         let aB: DVec3 = simd_act(b.orientation.inverse, aW)

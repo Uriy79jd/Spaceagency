@@ -340,7 +340,12 @@ let arg = CommandLine.arguments.dropFirst().first
 if arg == "checks" {
     runChecks()
     rigidChecks()
-} else {
+} else if arg != "orbit" && arg != "missions" {
     runCases(arg)
     if arg == nil { runChecks(); rigidChecks() }
 }
+
+// orbital mechanics (tools/tsr_harness/orbit_tests.swift): analytic element checks, planner, Moon SOI crossing, and
+// full-sim missions (insertion target, Hohmann, plane change, TSR to lunar orbit)
+if arg == nil || arg == "orbit" { runOrbitTests() }
+if arg == nil || arg == "missions" { runOrbitMissions() }

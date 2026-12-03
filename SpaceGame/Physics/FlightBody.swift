@@ -176,6 +176,8 @@ final class FlightBody {
     /// Manual flight only: reaction-torque (wheel) torque this step, body frame (the autopilot never sets it).
     var wheelTorque = DVec3.zero
     var wheelActive = false
+    /// Patched-conic reference body + osculating elements, refreshed every step (FlightSim+Orbit.updateOrbits).
+    var orbit = OrbitTrack()
 
     init(name: String, segments: [FlightSegment]) {
         self.name = name
