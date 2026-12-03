@@ -249,11 +249,11 @@ struct FlightHUD: View {
     /// Entry-heating colour: orange past the hottest part's warning temperature, red near its failure temperature.
     private var heatTint: Color { t.heatWarning >= 2 ? Theme.danger : (t.heatWarning == 1 ? Theme.warn : Theme.ink) }
 
-    /// HEAT warning chip in the main strip: the hottest part and how close it is to its limit.
+    /// HEAT warning chip in the main strip: the hottest part (past its material's warning temperature) and its skin K.
     private var heatChip: some View {
         VStack(spacing: 0) {
             Text(t.heatWarning >= 2 ? "HEAT CRITICAL" : "HEAT").font(Theme.label(5.8 * s)).tracking(0.9).foregroundColor(heatTint).lineLimit(1)
-            Text(String(format: "%@ %.0f%%", t.heatPart, 100 * t.skinK / max(t.skinLimitK, 1)))
+            Text(String(format: "%@ %.0f K", t.heatPart, t.skinK))
                 .font(Theme.number(9 * s)).monospacedDigit().foregroundColor(heatTint).lineLimit(1).minimumScaleFactor(0.6)
         }
         .padding(.horizontal, 8 * s)

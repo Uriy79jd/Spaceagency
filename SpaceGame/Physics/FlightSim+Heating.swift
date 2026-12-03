@@ -217,19 +217,23 @@ extension FlightSim {
     func thermalReadout(_ b: FlightBody) -> ThermalReadout {
         var r = ThermalReadout()
         guard let L = layouts[ObjectIdentifier(b)], L.matches(b) else { return r }
+        // worst section: highest warning level first (past its warning temperature, near its failure temperature),
+        // then the closest to its failure temperature
         var worst = -1.0
         for it in L.items {
             let s = it.env.skins[it.section], sec = it.env.sections[it.section]
             if s.failed { continue }
             let lim: Double = HeatingModel.failLimit(sec.material, ablatorLeft: s.ablator, hadAblator: sec.ablator > 0)
+            let level: Int = s.temp >= 0.9 * lim ? 2 : (s.temp >= sec.material.warnK ? 1 : 0)
             let ratio: Double = (s.temp - 250) / max(lim - 250, 1)
+            let score: Double = Double(level) * 10 + min(ratio, 9)
             r.peakFlux = max(r.peakFlux, s.peakFlux)
-            if ratio > worst {
-                worst = ratio
+            if score > worst {
+                worst = score
                 r.temp = s.temp; r.limit = lim; r.warnK = sec.material.warnK; r.section = sec.name; r.flux = s.flux
+                r.warning = level
             }
         }
-        if r.temp >= 0.9 * r.limit { r.warning = 2 } else if r.temp >= r.warnK { r.warning = 1 }
         return r
     }
 
