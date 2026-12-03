@@ -140,6 +140,13 @@ struct TSRUIState: Equatable {
     var orbit = false
     var fairing = "attached"
     var payloadFlags: [String] = []
+    // entry heating of the vehicle's parts (FlightTelemetry, FlightSim+Heating): HUD warning chip + detail cells
+    var heatWarning = 0                // 0 ok, 1 past the material's warning temperature, 2 ≥ 90 % of failure
+    var heatPart = ""                  // hottest part, readable ("Booster engines")
+    var skinK: Double = 290
+    var skinLimitK: Double = 1450
+    var heatFluxKW: Double = 0         // kW/m² absorbed now by the hottest part
+    var peakHeatFluxKW: Double = 0
     var events: [String] = []
     var parts: [FlightPartInfo] = []
     var idle = true
