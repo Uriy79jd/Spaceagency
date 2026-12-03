@@ -63,6 +63,13 @@ struct FlightTelemetry: Equatable {
     var gridFinDeploy: Double = 0              // 0 stowed … 1 deployed
     /// Per-stage propellant, Δv (rocket equation) and burn time (FlightSim.stageReadouts). PROPULSION HOOK.
     var stages: [StagePropellantReadout] = []
+    // entry heating of the vehicle's parts (FlightSim+Heating): hottest section relative to its material limit
+    var skinTempMax: Double = 290              // K, hottest part's windward skin
+    var skinTempLimit: Double = 1_450          // K, that part's failure temperature
+    var hottestPart = ""                       // hull section name ("booster.engines", "upper.loxTank" …)
+    var heatFlux: Double = 0                   // W/m² absorbed now by that part
+    var peakHeatFlux: Double = 0               // W/m² peak absorbed by any part of the vehicle this flight
+    var heatWarning = 0                        // 0 ok, 1 past the material's warning temperature, 2 ≥ 90 % of failure
 }
 
 /// A part the player can act on (engines, engine skirt, RCS thrusters, tanks, interstage, fairing, payload).

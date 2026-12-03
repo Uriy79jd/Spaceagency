@@ -525,11 +525,14 @@ class Segment:
         self.ch4 = spec["ch4"]["cap"] if "ch4" in spec else 0.0
         self.n2 = spec["n2"]["cap"] if "n2" in spec else 0.0
         self.slosh = dict(lox=tp.SloshState(), ch4=tp.SloshState())     # FlightTank slosh / settling state
+        self.mass_loss = 0.0          # dry mass lost in flight (ablation / burn-up; tsr_heating sets it)
     def to_body(self, p): return add(self.offset, qact(self.rot, p))
     def vec_to_body(self, v): return qact(self.rot, v)
     def items(self):
         s = self.spec
-        m, c, I = s["dry"]
+        m0, c, I0 = s["dry"]
+        m = max(m0 - self.mass_loss, 0.05 * m0); keep = m / m0
+        I = (I0[0] * keep, I0[1] * keep, I0[2] * keep)
         out = [(m, self.to_body(c), I)]
         if "lox" in s:
             a = math.pi * R_IN * R_IN
@@ -574,6 +577,10 @@ def aero_config(body, fairing_on, payload_exposed):
         if len(names) <= 2 and names[0].startswith("fairing"):  # a lone half
             return dict(aref=R * FAIRING_L, cd=1.3, cna=0.0, cp=FAIRING_L * 0.45, L=FAIRING_L)
     if names[0] == "payload":
+        ps_ = body.segments[0].spec
+        if ps_.get("radius", 0.0) >= 0.05:      # a real payload body (entry checks): drag on its own frontal area
+            pl = max(ps_["length"], 0.05)
+            return dict(aref=math.pi * ps_["radius"] ** 2, cd=1.0, cna=0.0, cp=pl / 2, L=pl)
         return dict(aref=BANANA_L * 0.04, cd=1.0, cna=0.0, cp=BANANA_L / 2, L=BANANA_L)
     aref = math.pi * R * R
     if names[0] == "booster" and "upper" in names:
@@ -757,7 +764,7 @@ class Sim:
         # engines
         for k, e in self.engines.items():
             b = self.body_of(e["seg"])
-            e["sim"].pa = atmosphere(b.alt)[0]
+            if b is not None: e["sim"].pa = atmosphere(b.alt)[0]
             e["sim"].step(dt)
         # propellant draw
         for seg in (self.segB, self.segU):
@@ -766,7 +773,9 @@ class Sim:
                 s = self.engines[k]["sim"]; ox += s.ox_flow(); fu += s.fuel_flow()
             seg.lox = max(0.0, seg.lox - ox * dt)
             seg.ch4 = max(0.0, seg.ch4 - fu * dt)
-        # bodies
+        # bodies (engines at / under the water first: tsr_water.update_engine_water)
+        import tsr_water as tw
+        tw.update_engine_water(self, dt)
         for b in list(self.bodies):
             self.integrate(b, dt)
         self.propulsion_post_step(dt)                                # PROPULSION HOOK
@@ -883,6 +892,8 @@ class Sim:
             self.place_on_pad(b, self.t)
             b.alt = length(b.com_world()) - RE
             self.aero(b, comW, m, com)       # telemetry only
+            import tsr_heating as th
+            th.update_thermal(self, b, dt)
             return
         import tsr_ground as tg
         thrusting = any(e["seg"] in b.segments and e["sim"].thrust > 0 for e in self.engines.values())
@@ -899,7 +910,8 @@ class Sim:
             s = e["sim"]
             if s.thrust <= 0: continue
             seg = e["seg"]
-            fb = seg.vec_to_body(mul(s.gimbal.exhaust(), -s.thrust))
+            thrust = s.thrust * (1 - getattr(self, "engine_water", {}).get(k, 0.0))   # no thrust from a submerged nozzle
+            fb = seg.vec_to_body(mul(s.gimbal.exhaust(), -thrust))
             pb = seg.to_body(e["spec"]["pivot"])
             Fng_b = add(Fng_b, fb)
             Tb = add(Tb, cross(sub(pb, com), fb))
@@ -915,10 +927,14 @@ class Sim:
             seg.n2 = max(0.0, seg.n2 - sp["force"] * th["duty"] / (RCS_ISP * G0) * dt)
             self.n2Used += sp["force"] * th["duty"] / (RCS_ISP * G0) * dt
         fa, ta = self.aero(b, comW, m, com)
+        import tsr_heating as th
+        th.update_thermal(self, b, dt)
         Fng_b = add(Fng_b, fa)
         Tb = add(Tb, ta)
         import tsr_water as tw
-        wF, wT, wet, entry, buoy = tw.forces(b, self.t, self.t, getattr(self, "wave_origin", ZERO))
+        wr = tw.forces(self, b, self.t, self.t, getattr(self, "wave_origin", ZERO))
+        tw.water_damage(self, b)
+        wF, wT, wet, entry, buoy = wr["F"], wr["T"], wr["wet"], wr["entry"], wr["buoy"]
         # everything but the contact, as an ECI acceleration: friction / rolling resistance stop against it (static hold)
         acc = mul(add(add(F, qact(b.q, Fng_b)), wF), 1.0 / m)
         gF, gT, touching, vimp = tg.contact(b, self.t, acc)
@@ -946,13 +962,22 @@ class Sim:
         b.wet = wet
         b.nonGravAccelBody = mul(Fng_b, 1 / m)
         F = add(F, qact(b.q, Fng_b))
-        # integrate (semi-implicit Euler about the CoM)
-        b.vel = add(b.vel, mul(F, dt / m))
+        # integrate (semi-implicit Euler about the CoM); in the water the added mass is implicit, per body axis
+        wetb = wr["ma"][0] > 0 or wr["ma"][1] > 0 or wr["ma"][2] > 0
+        if wetb:
+            fbd = qact(qconj(b.q), F)
+            meff = add((m, m, m), wr["ma"])
+            b.vel = add(b.vel, qact(b.q, mul(hdiv(fbd, meff), dt)))
+        else:
+            b.vel = add(b.vel, mul(F, dt / m))
         comNew = add(comW, mul(b.vel, dt))
         Iw = hmul(I, b.w)
         gyro = cross(b.w, Iw)
         Tb = self.slosh_adjusted_torque(b, Tb, I, com)              # PROPULSION HOOK
-        b.w = add(b.w, mul(hdiv(sub(Tb, gyro), I), dt))
+        if wetb:
+            b.w = add(b.w, mul(hdiv(sub(Tb, gyro), add(I, wr["ia"])), dt))
+        else:
+            b.w = add(b.w, mul(hdiv(sub(Tb, gyro), I), dt))
         if b.landed:
             wE = qact(qconj(b.q), tg.EW); wr = sub(b.w, wE); wl = length(wr)
             if wl > tg.MAX_SPIN: b.w = add(wE, mul(wr, tg.MAX_SPIN / wl))
@@ -1720,6 +1745,7 @@ class Sim:
 
     def post_step(self):
         b = self.body_of(self.segU)
+        if b is None: return
         if self.tLiftoff is not None and b.q_dyn > self.maxQ and self.phase in ("vertical", "pitchKick", "gravityTurn"):
             self.maxQ = b.q_dyn; self.maxQT = self.tplus(); self.maxQAlt = b.alt
         if self.maxQ > 0 and b.q_dyn < 0.8 * self.maxQ and not getattr(self, "_maxQev", False) and self.phase != "prelaunch":

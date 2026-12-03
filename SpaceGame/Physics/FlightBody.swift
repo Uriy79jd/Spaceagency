@@ -21,6 +21,9 @@ final class FlightSegment {
     var n2: Double
     var loxVent = false                        // player opened the tank vent / dump valve
     var ch4Vent = false
+    /// Dry mass lost in flight (kg): ablation, burn-up (FlightSim+Heating sets it from the segment's SegmentEnv).
+    /// Entry mass loss (FlightSim+Heating): appendItems / appendStructuralMasses carry dry mass × dryKeep, tensor scaled alike.
+    var massLoss = 0.0
     init(_ spec: StackAssembly.SegmentSpec, offset: DVec3, rotation: simd_quatd = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), fresh: Bool = true) {
         self.spec = spec
         self.offset = offset
@@ -60,7 +63,9 @@ final class FlightSegment {
     /// already carries the slosh / ullage offset; liquid roll inertia cut to MassShapes.liquidRollCoupling), N₂.
     func appendItems(_ out: inout [MassItem]) {
         let flat = unrotated
-        out.append(MassItem(spec.mass, toBody(spec.com), flat ? spec.dryInertia : spec.dryInertia.rotated(rotation)))
+        let keep: Double = dryKeep                                     // entry mass loss (ablation / burn-up)
+        let dI: InertiaTensor = keep < 1 ? spec.dryInertia * keep : spec.dryInertia
+        out.append(MassItem(spec.mass * keep, toBody(spec.com), flat ? dI : dI.rotated(rotation)))
         for p in propellantSamples() where p.mass > 0 {
             let li: InertiaTensor = p.liquidInertia
             out.append(MassItem(p.mass, toBody(p.com), flat ? li : li.rotated(rotation)))
@@ -85,15 +90,22 @@ final class FlightSegment {
         }
     }()
 
+    /// Share of the dry mass still on board after entry mass loss (`massLoss`, FlightSim+Heating): ≥ 5 %.
+    var dryKeep: Double {
+        if massLoss <= 0 { return 1 }
+        return max(spec.mass - massLoss, 0.05 * spec.mass) / spec.mass
+    }
+
     func appendStructuralMasses(_ out: inout [StructuralMass], segmentIndex: Int, tags: inout [Int]) {
+        let keep: Double = dryKeep
         if spec.massStations != nil {
             for it in dryBins {
                 let c: DVec3 = toBody(it.center)
-                out.append(StructuralMass(mass: it.mass, center: c, bottomY: c.y, topY: c.y)); tags.append(segmentIndex)
+                out.append(StructuralMass(mass: it.mass * keep, center: c, bottomY: c.y, topY: c.y)); tags.append(segmentIndex)
             }
         } else {
             let c: DVec3 = toBody(spec.com)
-            out.append(StructuralMass(mass: spec.mass, center: c, bottomY: c.y, topY: c.y)); tags.append(segmentIndex)
+            out.append(StructuralMass(mass: spec.mass * keep, center: c, bottomY: c.y, topY: c.y)); tags.append(segmentIndex)
         }
         for p in propellantSamples() where p.mass > 0 {
             let c: DVec3 = toBody(p.com)

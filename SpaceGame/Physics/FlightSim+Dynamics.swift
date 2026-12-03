@@ -1,8 +1,8 @@
 // FlightSim+Dynamics.swift — rigid-body integration of one FlightBody per fixed step (gravity, engines, RCS, aero,
-// ground / water contact; translation semi-implicit Euler, rotation Euler's equations with the full inertia tensor
-// via RigidBody), the per-step aero call (component buildup in Aero.swift, shape in FlightSim+Aero.swift), the
-// structural-load hook (FlightSim+Structure.swift) and reentry heating (Sutton–Graves flux, leading-edge
-// temperature, plasma glow).
+// ground / water contact with hydrodynamic added mass; translation semi-implicit Euler, rotation Euler's equations
+// with the full inertia tensor via RigidBody), the per-step aero call (component buildup in Aero.swift, shape in
+// FlightSim+Aero.swift) and the structural-load hook (FlightSim+Structure.swift). Entry heating per part:
+// FlightSim+Heating.swift (updateThermal); water: FlightWater.swift; gravity: FlightSim+Orbit.swift once merged.
 // Depends on: FlightBody / FlightEngine / FlightThruster (FlightBody.swift), MassProperties, RigidBody, Aero,
 // Structure, OrbitFrames + GuidanceTuning, Atmosphere, PlanetSurface.
 // FlightSim flies every craft: the TSR preset and builder crafts (naming history: docs/ARCHITECTURE.md). Foundation + simd only.
@@ -24,7 +24,7 @@ extension FlightSim {
             placeOnPad(b, time)
             b.altitude = simd_length(b.comWorld) - OrbitFrames.earthRadius
             _ = aero(b, comW: comW, com: com, dt: dt)
-            updateHeating(b, dt)
+            updateThermal(b, dt)
             b.maxUtilisation = 0
             return
         }
@@ -37,10 +37,12 @@ extension FlightSim {
         var Tb = DVec3.zero
         var fng = DVec3.zero
         var thrustLoads: [(DVec3, DVec3, Int)] = []
-        for e in engines where b.contains(e.segment) {
+        for (ei, e) in engines.enumerated() where b.contains(e.segment) {
             let s = e.sim
             if s.thrust <= 0 { continue }
-            let fb = e.segment.vecToBody(s.gimbal.exhaustAxis * (-s.thrust))
+            // a nozzle under water makes no thrust (FlightSim.updateEngineWater, FlightWater.submersion)
+            let thrust: Double = s.thrust * (1 - engineWater[ei])
+            let fb = e.segment.vecToBody(s.gimbal.exhaustAxis * (-thrust))
             let pb = e.segment.toBody(e.slot.pivot)
             fng += fb
             Tb += simd_cross(pb - com, fb)
@@ -57,10 +59,11 @@ extension FlightSim {
         }
         if b.wheelActive { Tb += b.wheelTorque }
         let (fa, ta) = aero(b, comW: comW, com: com, dt: dt)
-        updateHeating(b, dt)
+        updateThermal(b, dt)
         fng += fa
         Tb += ta
-        let wr = FlightWater.forces(b, time: time, waveTime: waveClock, padOrigin: waveOrigin)
+        let wr = FlightWater.forces(b, layout: bodyLayout(b), time: time, waveTime: waveClock, padOrigin: waveOrigin)
+        waterDamage(b)
         // everything but the contact, as an ECI acceleration: friction / rolling resistance hold against it
         let extAccel = (F + simd_act(b.orientation, fng) + wr.force) / m
         let gc = FlightGround.contact(b, time: time, extAccel: extAccel)
@@ -94,12 +97,28 @@ extension FlightSim {
         b.wetFraction = wr.wetFraction
         b.nonGravAccelBody = fng / m
         F += simd_act(b.orientation, fng)
-        b.velocity += F * (dt / m)
+        let wet = wr.addedMass.x > 0 || wr.addedMass.y > 0 || wr.addedMass.z > 0
+        if wet {
+            // hydrodynamic added mass (FlightWater): implicit, per body axis — the water set moving with the hull
+            let fBody: DVec3 = simd_act(b.orientation.inverse, F)
+            let mEff: DVec3 = DVec3(repeating: m) + wr.addedMass
+            let dvBody: DVec3 = fBody / mEff * dt
+            b.velocity += simd_act(b.orientation, dvBody)
+        } else {
+            b.velocity += F * (dt / m)
+        }
         let comNew = comW + b.velocity * dt
-        // rotation: Euler's equations with the full inertia tensor (gyroscopic coupling), RK4 (RigidBody.swift)
+        // rotation: Euler's equations with the full inertia tensor (gyroscopic coupling), RK4 (RigidBody.swift);
+        // in the water the hydrodynamic added inertia joins the tensor (per body axis; dry path untouched)
         let w0 = b.omega
         Tb = sloshAdjustedTorque(b, Tb, inertia: b.inertia, com: com)   // PROPULSION HOOK: slosh masses ride on springs
-        let (qNew, wNew) = RigidBody.step(b.orientation, w0, torque: Tb, inertia: b.inertiaTensor, inverse: b.inertiaInverse, dt: dt)
+        var Iten: InertiaTensor = b.inertiaTensor
+        var Iinv: InertiaTensor = b.inertiaInverse
+        if wet {
+            Iten = Iten + InertiaTensor.diagonal(wr.addedInertia)
+            Iinv = Iten.inverse
+        }
+        let (qNew, wNew) = RigidBody.step(b.orientation, w0, torque: Tb, inertia: Iten, inverse: Iinv, dt: dt)
         b.omega = wNew
         b.angularAccel = (b.omega - w0) / dt
         updateStructure(b, thrust: thrustLoads, dt: dt)
@@ -143,34 +162,5 @@ extension FlightSim {
         b.alpha = r.alpha
         b.aeroTorque = r.torque
         return (r.force, r.torque)
-    }
-
-    /// Reentry heating of a body from the atmosphere model (Foundation + simd only): stagnation heat flux
-    /// q = 1.7415e-4 · √(ρ / Rn) · v³ (Sutton–Graves, Rn = 1 m) with the air-relative speed, the shock-layer
-    /// glow it drives (b.plasma: needs v ≳ 1.5–2.5 km/s and q ≳ 20–300 kW/m², strongest ~40–70 km, weaker in the
-    /// dense low air where the booster has slowed; smoothed τ 0.6 s) and the lumped temperature of the leading
-    /// end (4 mm steel / bell wall: absorbs q, radiates ε 0.85). Visual + telemetry only (no force).
-    private func updateHeating(_ b: FlightBody, _ dt: Double) {
-        let rho = b.ambient.density
-        let v: Double = simd_length(b.vRelBody)
-        let v3: Double = v * v * v
-        let flux: Double = rho > 0 ? 1.7415e-4 * rho.squareRoot() * v3 : 0
-        b.heatFlux = flux
-        let lf: Double = log10(max(flux, 1))
-        let vGate: Double = smoothstepd(1500, 2500, v)
-        let fGate: Double = smoothstepd(4.3, 5.5, lf)                       // 20 kW/m² → 300 kW/m²
-        let altShape: Double = 0.35 + 0.65 * smoothstepd(15_000, 35_000, b.altitude)
-        let target: Double = vGate * fGate * altShape
-        let k: Double = 1 - exp(-dt / 0.6)
-        b.plasma += (target - b.plasma) * k
-        let sigma = 5.670374e-8
-        let t2: Double = b.leadingTemp * b.leadingTemp
-        let t4: Double = t2 * t2
-        let rad: Double = 0.85 * sigma * (t4 - 250.0 * 250.0 * 250.0 * 250.0)
-        // once slow (subsonic-ish, no more stagnation heating), the dense air cools it by convection
-        let hConv: Double = 12 * pow(max(rho * v, 0), 0.8) * (1 - vGate)
-        let conv: Double = hConv * (b.leadingTemp - b.ambient.temperature)
-        let dT: Double = (flux - rad - conv) / 15_800 * dt                   // 7900 kg/m³ · 500 J/kg/K · 4 mm
-        b.leadingTemp = min(1900, max(250, b.leadingTemp + dT))
     }
 }

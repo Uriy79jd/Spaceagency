@@ -131,6 +131,9 @@ extension Renderer {
         u.heat = Vec4(min(max(p.strength, 0), 1), p.skinTemp, p.qNorm, Float(fs.time.truncatingRemainder(dividingBy: 1000)))
         u.shape = Vec4(R, L, Float(octaves), p.seed)
         u.axis = Vec4(ua, p.fluxNorm)
+        u.tempLo = p.tempLo
+        u.tempHi = p.tempHi
+        u.profile = p.profileY
         return u
     }
 

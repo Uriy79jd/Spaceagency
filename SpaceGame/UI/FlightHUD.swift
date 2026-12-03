@@ -210,6 +210,10 @@ struct FlightHUD: View {
                 cell("Altitude", altValue, altUnit, Theme.good)
                 stripDivider
                 cell("Apo / Peri", apoPeri, "", Theme.ink)
+                if t.heatWarning > 0 {
+                    stripDivider
+                    heatChip
+                }
                 if t.orbit {
                     stripDivider
                     Text("ORBIT").font(Theme.label(8 * s)).tracking(1.2).foregroundColor(Theme.good).padding(.horizontal, 8 * s)
@@ -229,6 +233,10 @@ struct FlightHUD: View {
                     stripDivider
                     cell("Load", String(format: "%.0f", t.structLoad * 100), "%",
                          t.structWarn >= 2 || t.structLoad >= 1 ? Theme.danger : (t.structLoad >= 0.8 ? Theme.warn : Theme.ink))
+                    stripDivider
+                    cell("Skin", String(format: "%.0f", t.skinK), "K", heatTint)
+                    stripDivider
+                    cell("Heat", String(format: "%.0f", t.heatFluxKW), "kW/m²", heatTint)
                     ForEach(t.payloadFlags, id: \.self) { f in
                         stripDivider
                         Text(f.replacingOccurrences(of: "_", with: " ")).font(Theme.label(7 * s)).foregroundColor(Theme.warn).padding(.horizontal, 6 * s)
@@ -246,6 +254,20 @@ struct FlightHUD: View {
             withAnimation(Theme.spring) { stripDetail.toggle() }
         }
         .padding(.bottom, 2 * s)
+    }
+
+    /// Entry-heating colour: orange past the hottest part's warning temperature, red near its failure temperature.
+    private var heatTint: Color { t.heatWarning >= 2 ? Theme.danger : (t.heatWarning == 1 ? Theme.warn : Theme.ink) }
+
+    /// HEAT warning chip in the main strip: the hottest part (past its material's warning temperature) and its skin K.
+    private var heatChip: some View {
+        VStack(spacing: 0) {
+            Text(t.heatWarning >= 2 ? "HEAT CRITICAL" : "HEAT").font(Theme.label(5.8 * s)).tracking(0.9).foregroundColor(heatTint).lineLimit(1)
+            Text(String(format: "%@ %.0f K", t.heatPart, t.skinK))
+                .font(Theme.number(9 * s)).monospacedDigit().foregroundColor(heatTint).lineLimit(1).minimumScaleFactor(0.6)
+        }
+        .padding(.horizontal, 8 * s)
+        .frame(minWidth: 58 * s)
     }
 
     private var stripDivider: some View { Rectangle().fill(Theme.divider).frame(width: 1, height: 18 * s) }

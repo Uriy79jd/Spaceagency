@@ -222,11 +222,13 @@ struct CraftFlightPlan {
         var rcsY = 0.0
         var nPods = 0
         var layout: [TankSpec] = []
+        var hull: [HullSection] = []
         // stable order: engines by part id (the centre engine first in presets)
         for id in ids.sorted() {
             guard let p = c.part(id), let pose = poses[id] else { continue }
             items.append(massItem(p, pose, origin: origin))
             addAero(p, pose, origin: origin, prefix: prefix, profile: &profile, joints: &joints, surfaces: &surfaces)
+            if let h = hullSection(p, pose, origin: origin, segment: name) { hull.append(h) }
             switch p.kind {
             case .tank:
                 let s = p.split(p.propellantMass)
@@ -290,6 +292,7 @@ struct CraftFlightPlan {
             spec.n2Capacity = 75 * Double(nPods)
             spec.n2Y = rcsY / Double(nPods)
         }
+        spec.hull = hull
         return Built(spec: spec, engineParts: engineParts)
     }
 
@@ -313,6 +316,57 @@ struct CraftFlightPlan {
         return [ox, fu]
     }
 
+    // MARK: hull sections (entry heating + water, Parts/HullSections.swift)
+
+    /// One hull section per builder part, in the segment frame (partID = the builder part id, so per-part heat reaches
+    /// the part's own draw). Materials: tanks / nose cones / interstages / decouplers stainless (304L, the builder's
+    /// wall), engines nozzle alloy (non-structural: an engine burning off is lost, the stage flies on), payloads
+    /// aluminium. RCS pods are too small to matter. MERGE NOTE (builder-parts): a heat-shield part maps to
+    /// kind .shield, material .ablator (or .tile), ablator = its thickness, noseBottom ≈ 1.2 × diameter.
+    private static func hullSection(_ p: CraftPart, _ pose: CraftPose, origin: Double, segment: String) -> HullSection? {
+        let a: DVec3 = pose.point(DVec3(0, p.bottomY, 0))
+        let b: DVec3 = pose.point(DVec3(0, p.topY, 0))
+        let y0: Double = min(a.y, b.y) - origin
+        let y1: Double = max(a.y, b.y) - origin
+        let r: Double = max(p.radius, 0.1)
+        let steelWall: Double = p.wall * CraftPart.steelDensity * 1.15
+        var h: HullSection
+        switch p.kind {
+        case .tank:
+            let foam: Double = p.propellant.insulationKgPerM2
+            h = HullSection(name: "\(segment).tank\(p.id)", kind: .tank, y0: y0, y1: y1, r0: r, r1: r, material: .stainless,
+                            arealMass: steelWall + foam, noseBottom: 2.5 * r, noseTop: 2.0 * r)
+            h.sealed = p.height / max(p.topY - p.bottomY, 0.1)
+        case .engine:
+            let re: Double = max(p.outerRadius, 0.2)
+            h = HullSection(name: "\(segment).engine\(p.id)", kind: .engine, y0: y0, y1: y1, r0: re, r1: re, material: .nozzle,
+                            arealMass: 40, noseBottom: 2.5 * re, structural: false)
+        case .noseCone:
+            let tip: Double = max(0.08 * r, 0.12)
+            h = HullSection(name: "\(segment).nose\(p.id)", kind: .nose, y0: y0, y1: y1, r0: r, r1: tip, material: .stainless,
+                            arealMass: steelWall, noseBottom: 2.0 * r, noseTop: tip)
+            h.sealed = 0.5
+        case .payload:
+            h = HullSection(name: "\(segment).payload\(p.id)", kind: .payload, y0: y0, y1: y1, r0: r, r1: r, material: .aluminium,
+                            arealMass: 20, noseBottom: 2.0 * r, noseTop: 2.0 * r)
+            h.sealed = 1
+        case .decoupler, .interstage:
+            let w: Double = p.kind == .decoupler ? 0.012 * 0.5 : 0.005 * 1.2
+            h = HullSection(name: "\(segment).\(p.kind.rawValue)\(p.id)", kind: .interstage, y0: y0, y1: y1, r0: r, r1: r,
+                            material: .stainless, arealMass: w * CraftPart.steelDensity, noseBottom: 2.0 * r, noseTop: 2.0 * r)
+        case .fairing, .rcs:
+            return nil
+        }
+        // a rotated part (free attach, upside down) swaps its end faces
+        if b.y < a.y {
+            swap(&h.r0, &h.r1)
+            swap(&h.noseBottom, &h.noseTop)
+        }
+        h.partID = p.id
+        h.axisOffset = SIMD2<Double>(pose.position.x, pose.position.z)
+        return h
+    }
+
     /// One clamshell half of a fairing part (its own frame at the fairing base, like StackAssembly.fairingHalf).
     private static func fairingHalf(_ f: CraftPart, side: Double) -> StackAssembly.SegmentSpec {
         let m: Double = f.dryMass / 2
@@ -329,6 +383,19 @@ struct CraftFlightPlan {
         let ln: Double = f.fairingNoseLength
         s.aeroProfile = StackAssembly.fairingProfile(radius: r, cylinder: max(L - ln, 0), nose: max(ln, 0.1), tip: min(0.35, 0.12 * r))
         s.joints = [Structure.joint("fairing base", y: 0, radius: r, kind: .fairingBase)]
+        // carbon sandwich shell like the TSR fairing: cylinder + cork-tipped nose; honeycomb shell volume floats
+        let nl: Double = f.fairingNoseLength
+        let cylTop: Double = max(L - nl, 0.1)
+        let tip: Double = max(0.12 * r, 0.15)
+        var cyl = HullSection(name: s.name + ".cylinder", kind: .fairing, y0: 0, y1: cylTop, r0: r, r1: r, material: .carbon,
+                              arealMass: 9.5, noseBottom: 2.0 * r)
+        var nose = HullSection(name: s.name + ".nose", kind: .nose, y0: cylTop, y1: L, r0: r, r1: tip, material: .cork,
+                               arealMass: 11 + 2.9, ablator: 0.006, noseTop: tip)
+        cyl.solidVolume = 0.5 * cyl.sideArea * cyl.arealMass / 450
+        nose.solidVolume = 0.5 * nose.sideArea * nose.arealMass / 450
+        cyl.partID = f.id
+        nose.partID = f.id
+        s.hull = [cyl, nose]
         return s
     }
 
@@ -386,6 +453,7 @@ struct CraftFlightPlan {
                                        inertia: DVec3(0.01, 0.01, 0.01), length: 0.2)
         s.side = side
         s.radius = name == "payload" ? 0.3 : radius
+        s.hull = []                                       // never drawn: no hull to heat or float
         return s
     }
 }

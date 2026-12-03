@@ -17,8 +17,12 @@
 //     white-pink at peak, brightness from the same glowIntensity(T) as the engine bells (consistent bloom);
 //   - a thin ionised-gas film hugging the windward skin (pink → violet with speed), brighter at grazing angles,
 //     scaled by the plasma strength and dynamic pressure.
-// Inputs from the sim (visual only): FlightBody.plasma, FlightBody.leadingTemp / heat flux, dynamic pressure, air-relative
-// velocity. Cost: 1–3 noise taps per hull pixel (quality tier), only while a body is hot.
+// Inputs from the sim (visual only): FlightBody.plasma, heat flux, dynamic pressure, air-relative velocity, and the
+// per-part skin temperatures (FlightSim+Heating: each hull section's windward skin node, 8 stations along the axis in
+// HeatUniforms.tempLo / tempHi / profile). With that profile the skin glows where the sim says the parts are hot —
+// the leading engines / heat shield, a cone, a step, never the shielded parts behind them — and the shader only spreads
+// it around the circumference (windward → leeward) and adds the turbulence. Without it (profile.w = 0) the old
+// leading-end falloff of the peak temperature is used. Cost: 1–3 noise taps per hull pixel, only while a body is hot.
 
 struct HeatVOut {
     float4 position [[position]];
@@ -53,6 +57,35 @@ inline float3 reentryRamp(float tK) {
     c = mix(c, c3, smoothstep(0.55, 0.80, u));
     c = mix(c, c4, smoothstep(0.80, 1.00, u));
     return c;
+}
+
+// Sim skin temperature at station i (0..7) of the per-part profile.
+inline float heatStation(float4 lo, float4 hi, int i) {
+    if (i <= 0) return lo.x;
+    if (i == 1) return lo.y;
+    if (i == 2) return lo.z;
+    if (i == 3) return lo.w;
+    if (i == 4) return hi.x;
+    if (i == 5) return hi.y;
+    if (i == 6) return hi.z;
+    return hi.w;
+}
+
+// Skin temperature of the part under this fragment: the profile sampled at the fragment's height along the hull axis
+// (station centres at (k + 0.5) / 8 of the profile span), linear between stations.
+inline float heatProfileT(constant HeatUniforms& h, float3 P) {
+    float L = max(h.shape.y, 0.1);
+    float3 ua = h.axis.xyz;
+    float3 base = h.centre.xyz - ua * (0.5 * L);
+    float yb = dot(P - base, ua);
+    float span = max(h.profile.y - h.profile.x, 0.1);
+    float u = clamp((yb - h.profile.x) / span, 0.0, 1.0) * 8.0 - 0.5;
+    float fl = floor(u);
+    int i0 = int(fl);
+    float fr = clamp(u - fl, 0.0, 1.0);
+    if (i0 < 0) { i0 = 0; fr = 0.0; }
+    int i1 = min(i0 + 1, 7);
+    return mix(heatStation(h.tempLo, h.tempHi, i0), heatStation(h.tempLo, h.tempHi, i1), fr);
 }
 
 fragment float4 heatFragment(HeatVOut in [[stage_in]],
@@ -104,8 +137,16 @@ fragment float4 heatFragment(HeatVOut in [[stage_in]],
     float flick = 0.93 + 0.07 * sin(time * 31.0 + seed * 7.0) * sin(time * 17.3 + seed);
 
     // ---- skin temperature and blackbody-ish glow ----
-    float qLoc = max(qRel * lead * qCurv * turb, 0.0);
-    float T = 250.0 + (Tpk - 250.0) * pow(qLoc, 0.25);
+    float T;
+    if (h.profile.w > 0.5) {
+        // per-part sim temperature (windward skin) spread around the circumference: T ∝ q^¼ off the windward line
+        float Tpart = heatProfileT(h, P);
+        float qAround = max(qRel * qCurv * turb, 0.0);
+        T = 250.0 + (Tpart - 250.0) * pow(qAround, 0.25);
+    } else {
+        float qLoc = max(qRel * lead * qCurv * turb, 0.0);
+        T = 250.0 + (Tpk - 250.0) * pow(qLoc, 0.25);
+    }
     T *= 1.0 + 0.05 * (n2 - 0.5);                         // hue variation (slightly redder / whiter streaks)
     float3 skin = reentryRamp(T) * glowIntensity(T) * flick;
 

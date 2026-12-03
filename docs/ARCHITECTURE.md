@@ -28,7 +28,7 @@ Dependency direction: `UI → Engine → Physics / Parts`, and `Renderer → Eng
 |---|---|---|
 | `Renderer` | `Renderer/Renderer.swift`: stored GPU state, init, `draw(in:)` | `+Pipelines`, `+Resources`, `+SceneDraw`, `+Plumes`, `+Quality` |
 | `GameEngine` | `Engine/GameEngine.swift`: state, init, menu / scene routing, `frame(now:)`, `fixedStep` | `+TSR`, `+Reentry`, `+TSRVehicles`, `+Stand`, `+Input`, `+Particles`, `+FrameState`, `+Camera`, `+UIPush`, `+Builder`, `+Manual`; value types in `FrameState.swift` |
-| `FlightSim` | `Physics/FlightSim.swift`: state, init, player API, main loop, bookkeeping, renderer API | `+Dynamics`, `+Aero`, `+Structure`, `+Propulsion`, `+Staging`, `+Autopilot`, `+PEG`, `+Attitude`, `+Manual`, `FlightGround`, `FlightWater`; types in `OrbitFrames.swift`, `FlightBody.swift`, `FlightTelemetry.swift`; physics modules `MassProperties.swift`, `RigidBody.swift`, `Aero.swift`, `Structure.swift`, `Physics/Propulsion/` (see below) |
+| `FlightSim` | `Physics/FlightSim.swift`: state, init, player API, main loop, bookkeeping, renderer API | `+Dynamics`, `+Aero`, `+Structure`, `+Propulsion`, `+Heating`, `+Water`, `+Failure`, `+Staging`, `+Autopilot`, `+PEG`, `+Attitude`, `+Manual`, `FlightGround`, `FlightWater`; types in `OrbitFrames.swift`, `FlightBody.swift`, `FlightTelemetry.swift`, `FlightEnvironment.swift`; physics modules `MassProperties.swift`, `RigidBody.swift`, `Aero.swift`, `Structure.swift`, `Heating.swift`, `Hydro.swift`, `Physics/Propulsion/` (see below) |
 | `Builder` | `Engine/Builder.swift`: craft / selection / undo / files / tick / picking | `+Placement`, `+Inspector`, `+UIState`; value types in `BuilderState.swift` |
 | `BuilderUI` | `UI/Builder/BuilderUI.swift`: state, body, rails | `+Tray`, `+Inspector`, `+Stages`, `+Library`, `+Preflight`; `BuilderHandlesLayer.swift` |
 
@@ -53,12 +53,30 @@ The renderer caps the frame rate at 60 fps (30 when idle; `flightActive` and `no
 ## Flight physics: rigid body, aero, structure
 
 Each `FlightBody` step (`FlightSim+Dynamics.integrate`, 50 Hz):
-1. **Mass properties** (`MassProperties.swift`): `FlightBody.updateMass()` aggregates every segment's dry item (full tensor from the part templates, `SegmentSpec.inertiaTensor`), its propellant samples and N₂ into mass, CoM and the full inertia tensor. Propellant comes from a `PropellantMassSource` (`FlightSim.propellantSource`, the propulsion model's per-tank mass / CoM / slosh offset) or, when nil, from the settled fill level.
+1. **Mass properties** (`MassProperties.swift`): `FlightBody.updateMass()` aggregates every segment's dry item (full tensor from the part templates, `SegmentSpec.inertiaTensor`), its propellant samples and N₂ into mass, CoM and the full inertia tensor. Propellant comes from the `PropellantMassSource` on `FlightSim.propellantSource` (its `FlightPropulsionState`: one `PropellantMassSample` per `FlightTank`). Slosh is counted once: the sample's `com` already includes the slosh / ullage displacement (aggregated as is), and the slosh mass's spring reaction is a torque only (`sloshAdjustedTorque`, applied before the RigidBody step). Entry mass loss (`FlightSegment.massLoss`) scales the dry item and the structural dry bins.
 2. **Aero** (`Aero.swift`, shape + surfaces in `FlightSim+Aero.swift`): component buildup over the body's outer mold line (`SegmentSpec.aeroProfile` envelope, cached per segment list) and its fins / grid fins / flaps (`SegmentSpec.aeroSurfaces`); every section uses its local air velocity, so damping and the CoP come out of the same sums. Wind: `FlightSim.windPad`.
 3. **Rotation** (`RigidBody.swift`): Euler's equations with the full tensor, RK4 on attitude + rate together.
 4. **Structure** (`Structure.swift`, `FlightSim+Structure.swift`): loads at the joint stations (`SegmentSpec.joints`) from the mass distribution, accelerations, aero point loads and thrust → utilisation → flex warning (80 %) → failure → `splitBody` (pieces keep simulating; the ascending vehicle's failure ends the mission, phase `breakup`).
 
 Telemetry: `FlightTelemetry` carries q, Mach, AoA, CoM / CoP, static margin, structural load / joint / warning; the HUD shows AoA + Load in the strip and `StructureBanner` (`UI/Theme/Components/Alerts.swift`). Harness checks: `tools/tsr_harness/rigid_checks.swift` (Python: `tsr_rigid.py`).
+
+## Entry heating and water: one hull description per part
+
+`Parts/HullSections.swift` describes every flight segment's outer hull section by section (`HullSection`: axial extent,
+radii, `HullMaterial` thermal + slamming limits, sealed share, builder part id). The TSR sets it in `StackAssembly`,
+builder crafts in `CraftFlightPlan.hullSection`. Two systems read it, per section, every 50 Hz step:
+- **Heating** (`Physics/Heating.swift` physics, `FlightSim+Heating.swift` per body): Sutton–Graves stagnation at each
+  part's own nose radius (hot-wall corrected), Tauber–Sutton radiative above 9 km/s, windward side lines, wake /
+  shock-layer / geometric shielding of parts behind others, a lumped windward-skin node per section (re-radiation,
+  cryogenic backside, light conduction, cooling, ablation). Overheat → `partFailed`; a wreck burns up.
+- **Water** (`Physics/Hydro.swift` physics, `FlightWater.swift` forces, `FlightSim+Water.swift`): buoyancy of the
+  air-filled volume against the SAME swell the renderer draws, drag against the moving water (swell particle velocity,
+  Stokes drift), implicit added mass (in `integrate`), slamming pressure on entry → breach / break-up, flooding over
+  time, no thrust from a submerged nozzle.
+State lives per segment NAME in `FlightSim.segEnv` (`SegmentEnv`, `FlightEnvironment.swift`), so it follows a piece
+through separation. `partFailed(_:section:cause:)` (`FlightSim+Failure.swift`) is the one failure path (engine loss,
+wreck state, existing separation code). The renderer gets 8 per-part skin temperatures along each hot body's axis
+(`FlightSim.thermalProfile` → `PlasmaInstance` → `HeatUniforms.tempLo/tempHi/profile` → `ReentryHeat.metal`).
 
 ## One engine path: `EngineLook`
 

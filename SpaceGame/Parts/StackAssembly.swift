@@ -87,6 +87,9 @@ enum StackAssembly {
         /// PROPULSION HOOK: detailed tanks (builder crafts: one oxidiser + fuel pair per tank part). Empty = build the
         /// tanks from `lox` / `ch4` (the TSR preset). `lox` / `ch4` stay the aggregate (visuals, guidance).
         var tankLayout: [TankSpec] = []
+        /// Outer hull section by section (entry heating + water, Parts/HullSections.swift). nil = a generic stainless
+        /// cylinder of `radius` × `length`; [] = no hull (stand-in pieces that are never drawn).
+        var hull: [HullSection]? = nil
     }
 
     private static func hull(_ h: Double) -> HullProfile { HullProfile(points: [SIMD2(0, radius), SIMD2(h, radius)]) }
@@ -250,6 +253,7 @@ enum StackAssembly {
                     J.joint("common dome", y: boosterSkirt + boosterLOXHeight, radius: radius, kind: .tank),
                     J.joint("CH4 tank", y: boosterSkirt + boosterLOXHeight + boosterCH4Height / 2, radius: radius, kind: .tank),
                     J.joint("interstage", y: boosterTankTop, radius: radius, kind: .interstage)]
+        s.hull = tsrHull("booster")
         return s
     }
 
@@ -287,6 +291,7 @@ enum StackAssembly {
                     J.joint("upper LOX tank", y: upperSkirt + upperLOXHeight / 2, radius: radius, kind: .tank),
                     J.joint("upper CH4 tank", y: upperSkirt + upperLOXHeight + upperCH4Height / 2, radius: radius, kind: .tank),
                     J.joint("forward skirt", y: upperTankTop, radius: radius, kind: .skirt)]
+        s.hull = tsrHull("upper")
         return s
     }
 
@@ -300,6 +305,7 @@ enum StackAssembly {
         s.side = side
         s.aeroProfile = fairingProfile(radius: radius, cylinder: fairingCylinder, nose: fairingNose)
         s.joints = [Structure.joint("fairing base", y: 0, radius: radius, kind: .fairingBase)]
+        s.hull = tsrHull(s.name)
         return s
     }
 
@@ -309,6 +315,7 @@ enum StackAssembly {
         var s = finish(a, name: "payload", length: bananaLength)
         s.radius = 0.02                                   // the banana: thin (aero / ground contact use its own size)
         s.joints = [Structure.joint("payload adapter", y: 0, radius: 1.0, kind: .adapter)]
+        s.hull = tsrHull("payload")
         return s
     }
 }

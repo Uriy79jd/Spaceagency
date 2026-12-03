@@ -86,13 +86,16 @@ struct PlasmaUniforms {
     var boundsMax = Vec4.zero // w time
 }
 
-/// Reentry heating on the hull meshes (ReentryHeat.metal). Must match `HeatUniforms` in ShaderCommon.h (5 × float4, 80 B).
+/// Reentry heating on the hull meshes (ReentryHeat.metal). Must match `HeatUniforms` in ShaderCommon.h (8 × float4, 128 B).
 struct HeatUniforms {
     var flow = Vec4.zero      // xyz unit air-flow direction (−air-relative velocity), w speed km/s
     var centre = Vec4.zero    // xyz camera-relative hull centre, w half extent along the flow
     var heat = Vec4.zero      // x plasma, y peak skin K, z dynamic pressure 0..1, w time
     var shape = Vec4.zero     // x radius, y length, z noise octaves, w seed
     var axis = Vec4.zero      // xyz hull axis, w heat flux 0..1
+    var tempLo = Vec4.zero    // sim skin K per part along the axis, stations 0..3
+    var tempHi = Vec4.zero    // stations 4..7
+    var profile = Vec4.zero   // x first station start, y last station end (m from the body base), z hottest flux 0..1, w valid
 }
 
 /// One plasma-trail point (Plasma.metal trail). Must match `TrailPoint` in ShaderCommon.h (2 × float4, 32 B).

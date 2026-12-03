@@ -186,6 +186,21 @@ extension GameEngine {
         ui.tsrSelected = ui.tsrSelected == id ? nil : id
     }
 
+    /// Hull section id ("booster.engines", "fairing.plusX.nose") → HUD label ("Booster engines", "Fairing nose").
+    static func partLabel(_ id: String) -> String {
+        guard !id.isEmpty else { return "" }
+        var words: [String] = []
+        for p in id.split(separator: ".") where p != "plusX" && p != "minusX" {
+            var w = ""
+            for c in p {
+                if c.isUppercase { w += " " + c.lowercased() } else { w.append(c) }
+            }
+            words.append(w)
+        }
+        let s = words.joined(separator: " ").replacingOccurrences(of: "rvac", with: "RVac")
+        return s.prefix(1).uppercased() + s.dropFirst()
+    }
+
     func pushTSR(_ f: FlightSim) {
         var u = TSRUIState()
         let t = f.snapshot()
@@ -212,6 +227,13 @@ extension GameEngine {
         u.orbit = t.orbitAchieved
         u.fairing = t.fairing
         u.payloadFlags = t.payloadFlags
+        u.heatWarning = t.heatWarning
+        u.heatPart = GameEngine.partLabel(t.hottestPart)
+        // whole kelvin / kW steps: the UI push only republishes when something visible changed
+        u.skinK = t.skinTempMax.rounded()
+        u.skinLimitK = t.skinTempLimit.rounded()
+        u.heatFluxKW = (t.heatFlux / 1000).rounded()
+        u.peakHeatFluxKW = (t.peakHeatFlux / 1000).rounded()
         u.events = f.events.suffix(7).map { (e: FlightEvent) -> String in
             let ts = e.tPlus.map { String(format: "T+%03.0f", $0) } ?? "T-"
             return ts + "  " + e.text
