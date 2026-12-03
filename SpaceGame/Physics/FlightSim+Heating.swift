@@ -274,8 +274,9 @@ extension FlightSim {
     func engineSkinTemp(_ e: FlightEngine) -> Double? {
         guard let env = segEnv[e.segment.name] else { return nil }
         let y: Double = e.slot.exit.y
+        let xz = SIMD2<Double>(e.slot.pivot.x, e.slot.pivot.z)
         for (k, s) in env.sections.enumerated() where s.kind == .engine && y >= s.y0 - 0.5 && y <= s.y1 + 0.5 {
-            return env.skins[k].temp
+            if simd_length(xz - s.axisOffset) <= max(s.r0, s.r1) + 0.1 { return env.skins[k].temp }
         }
         return nil
     }

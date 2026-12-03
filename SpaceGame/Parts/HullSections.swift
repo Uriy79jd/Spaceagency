@@ -71,6 +71,9 @@ struct HullSection: Equatable {
     var structural = true
     /// Builder part id (builder crafts) or -1 (TSR).
     var partID = -1
+    /// Where the section's own axis sits off the segment axis (x, z in the segment frame): side-mounted parts and
+    /// individual engines of a cluster (an engine section owns the engines within r0 of it).
+    var axisOffset = SIMD2<Double>(0, 0)
 
     var length: Double { max(y1 - y0, 1e-3) }
     var meanRadius: Double { 0.5 * (r0 + r1) }

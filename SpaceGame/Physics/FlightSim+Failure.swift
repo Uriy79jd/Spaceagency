@@ -67,13 +67,15 @@ extension FlightSim {
             for e in engines where e.segment === seg || e.segment.name == seg.name {
                 let y: Double = e.slot.exit.y
                 guard y >= sec.y0 - 0.5 && y <= sec.y1 + 0.5 else { continue }
+                let off: Double = simd_length(SIMD2<Double>(e.slot.pivot.x, e.slot.pivot.z) - sec.axisOffset)
+                guard off <= max(sec.r0, sec.r1) + 0.1 else { continue }
                 if e.enabled || e.running { lost += 1 }
                 e.enabled = false
                 e.sim.requestShutdown()
                 burnt += 0.5 * e.sim.def.massKg               // bells / nozzle extensions melted or torn off
             }
             if case .overheat = cause { env.massLoss += burnt }
-            event("partFailed", "\(sec.name) \(cause.label): \(lost) engine\(lost == 1 ? "" : "s") lost")
+            event("partFailed", "\(sec.name) \(cause.label)" + (lost > 0 ? ": \(lost) engine\(lost == 1 ? "" : "s") lost" : ""))
             return
         }
         guard sec.structural else {
