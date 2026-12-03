@@ -67,7 +67,7 @@ final class FlightSim {
     var gravityModel = GravityModel.standard
     var moonCache: (time: Double, state: BodyState)? = nil
     var maneuver: ManeuverExecution? = nil
-    var encounterCache: (time: Double, body: ObjectIdentifier, reference: BodyID, value: SOI.Encounter?)? = nil
+    var encounterCache: [ObjectIdentifier: (time: Double, reference: BodyID, value: SOI.Encounter?)] = [:]
     var kickT0: Double = 0
     var gammaRef: Double = 0
     private(set) var maxQ: Double = 0

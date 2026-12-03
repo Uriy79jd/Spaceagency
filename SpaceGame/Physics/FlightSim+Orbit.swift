@@ -69,7 +69,10 @@ extension FlightSim {
             }
         }
         b.orbit.reference = ref
+        let first = !b.orbit.assigned
         b.orbit.assigned = true
+        // asleep on the ground (carried with the Earth): nothing orbital changes, skip the elements
+        if b.resting && !first { return }
         let moon: BodyState? = ref == .moon ? moonNow : nil
         var rel = SOI.relative(p, b.velocity, reference: ref, moon: moon)
         if ref == .moon, let m = moon { lunarContact(b, &rel, moon: m) }
@@ -134,14 +137,16 @@ extension FlightSim {
     /// Next SOI change of the controlled vehicle, re-predicted at most every 2 s of sim time (and on any change of
     /// reference); costs a few hundred Kepler solves.
     func cachedEncounter(_ b: FlightBody) -> SOI.Encounter? {
-        if let c = encounterCache, c.body == ObjectIdentifier(b), time - c.time < 2, c.reference == b.orbit.reference { return c.value }
+        let key = ObjectIdentifier(b)
+        if let c = encounterCache[key], time - c.time < 2, time >= c.time, c.reference == b.orbit.reference { return c.value }
         var enc: SOI.Encounter? = nil
         let el = b.orbit.elements
         if !b.landed && b.orbit.assigned && el.shape != .none && b.altitude > 100_000 {
             let horizon: Double = min(el.period ?? 20 * 86_400, 30 * 86_400)
             enc = SOI.nextEncounter(r: b.comWorld, v: b.velocity, time: time, reference: b.orbit.reference, horizon: horizon)
         }
-        encounterCache = (time, ObjectIdentifier(b), b.orbit.reference, enc)
+        if encounterCache.count > 8 { encounterCache = [:] }          // bodies come and go (staging): keep it small
+        encounterCache[key] = (time, b.orbit.reference, enc)
         return enc
     }
 
