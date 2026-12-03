@@ -1,13 +1,13 @@
-// F9Telemetry.swift — value types the flight sim publishes to the engine / UI: F9Event (event log line),
-// F9Telemetry (per-frame flight readout), F9PartInfo (+ its player Actions) and F9EngineState.
+// FlightTelemetry.swift — value types the flight sim publishes to the engine / UI: FlightEvent (event log line),
+// FlightTelemetry (per-frame flight readout), FlightPartInfo (+ its player Actions) and FlightEngineState.
 // Depends on: EnginePhase (RaptorSim), DVec3.
-// Naming: "F9*" is the historical name of the TSR / flight sim; F9Flight now flies every craft (see docs/ARCHITECTURE.md).
-// Moved verbatim from F9Flight.swift (organize pass); no behaviour change. Foundation + simd only.
+// FlightSim flies every craft: the TSR preset and builder crafts (naming history: docs/ARCHITECTURE.md).
+// Moved verbatim from FlightSim.swift (organize pass); no behaviour change. Foundation + simd only.
 
 import Foundation
 import simd
 
-struct F9Event: Equatable {
+struct FlightEvent: Equatable {
     var time: Double
     var tPlus: Double?
     var kind: String
@@ -15,7 +15,7 @@ struct F9Event: Equatable {
 }
 
 /// What the UI / renderer reads each frame.
-struct F9Telemetry: Equatable {
+struct FlightTelemetry: Equatable {
     var phase = "idle"
     var tPlus: Double? = nil                   // nil before liftoff
     var stage = 1
@@ -52,7 +52,7 @@ struct F9Telemetry: Equatable {
 }
 
 /// A part the player can act on (engines, engine skirt, RCS thrusters, tanks, interstage, fairing, payload).
-struct F9PartInfo: Equatable {
+struct FlightPartInfo: Equatable {
     enum Action: String { case enable, disable, lowerThrottle, vent, closeValve, separate, deploy, lockGimbal, unlockGimbal }
     var id: String
     var kind: String                           // "engine", "skirt", "rcs", "tank", "interstage", "fairing", "payload"
@@ -63,7 +63,7 @@ struct F9PartInfo: Equatable {
 }
 
 /// Renderer view of one engine.
-struct F9EngineState {
+struct FlightEngineState {
     var id: String
     var segment: String
     var on: Bool

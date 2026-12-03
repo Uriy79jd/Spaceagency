@@ -5,7 +5,7 @@
 import Foundation
 import simd
 
-struct Case { let name: String; let actions: [(Double, (F9Flight) -> Void)] }
+struct Case { let name: String; let actions: [(Double, (FlightSim) -> Void)] }
 
 let cases: [Case] = [
     Case(name: "nominal", actions: []),
@@ -17,7 +17,7 @@ let cases: [Case] = [
 ]
 
 func km(_ v: Double?) -> String { v.map { String(format: "%.2f", $0 / 1000) } ?? "—" }
-func show(_ label: String, _ t: F9Telemetry?) {
+func show(_ label: String, _ t: FlightTelemetry?) {
     guard let t = t else { print("  \(label): —"); return }
     print(String(format: "  %@: T+%.2f s  alt %.2f km  v %.1f m/s (air %.1f)  apo %@ / peri %@ km",
                  label, t.tPlus ?? -1, t.altitude / 1000, t.speedInertial, t.speedRelative, km(t.apoapsis), km(t.periapsis)))
@@ -25,7 +25,7 @@ func show(_ label: String, _ t: F9Telemetry?) {
 
 let only = CommandLine.arguments.dropFirst().first
 for c in cases where only == nil || only == c.name {
-    let f = F9Flight()
+    let f = FlightSim()
     f.scheduled = c.actions
     f.launch()
     var paySep: Double? = nil
@@ -44,7 +44,7 @@ for c in cases where only == nil || only == c.name {
     let u = f.snapshot(f.bodyU)
     print("  final upper stage: apo \(km(u.apoapsis)) km  peri \(km(u.periapsis)) km  incl \(String(format: "%.3f", u.inclinationDeg))°")
     if let p = f.bodyP {
-        let ap = F9Frames.apsides(p.comWorld, p.velocity)
+        let ap = OrbitFrames.apsides(p.comWorld, p.velocity)
         print("  banana: apo \(km(ap.apoapsis)) km  peri \(km(ap.periapsis)) km")
     }
     print(String(format: "  target %.0f km (shortfall %.1f km) · %@ · S2 propellant left %.2f t · booster left %.2f t · N2 B %.0f / U %.0f kg",

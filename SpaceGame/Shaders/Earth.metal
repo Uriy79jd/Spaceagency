@@ -1,6 +1,6 @@
 #include "ShaderCommon.h"
 
-// Orbit line: the active vehicle's osculating Kepler orbit (from its ECI state, F9Frames.orbitPoints), drawn as a
+// Orbit line: the active vehicle's osculating Kepler orbit (from its ECI state, OrbitFrames.orbitPoints), drawn as a
 // camera-relative line strip in the main HDR pass. Depth-tested against the scene (reversed-Z, no depth write) and
 // hidden where the round Earth (an analytic sphere drawn by the sky pass, not in the depth buffer) is in front.
 //   vertex buffer: float4 per point, xyz camera-relative (m), w = 0…1 along the orbit from the vehicle

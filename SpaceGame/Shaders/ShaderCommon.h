@@ -70,7 +70,7 @@ struct RingUniforms {
 // PlasmaUniforms in Renderer/ShaderTypes.swift (5 × float4 = 80 B, same order).
 struct PlasmaUniforms {
     float4 a;                // xyz camera-relative body base (engine end), w hull radius (m)
-    float4 b;                // xyz camera-relative body top (nose), w glow strength 0..1 (F9Body.plasma)
+    float4 b;                // xyz camera-relative body top (nose), w glow strength 0..1 (FlightBody.plasma)
     float4 flow;             // xyz unit direction the air streams past the body (= −air-relative velocity), w speed km/s
     float4 boundsMin;        // camera-relative AABB of the proxy box, w noise octaves (quality tier 1..3)
     float4 boundsMax;        // w time (s, wrapped)
@@ -81,7 +81,7 @@ struct PlasmaUniforms {
 struct HeatUniforms {
     float4 flow;             // xyz unit direction the air streams past the body (= −air-relative velocity), w speed km/s
     float4 centre;           // xyz camera-relative hull centre, w hull half extent along the flow (m)
-    float4 heat;             // x plasma 0..1 (F9Body.plasma), y peak skin temperature K, z dynamic pressure 0..1 (log), w time (s, wrapped)
+    float4 heat;             // x plasma 0..1 (FlightBody.plasma), y peak skin temperature K, z dynamic pressure 0..1 (log), w time (s, wrapped)
     float4 shape;            // x hull radius (m), y hull length (m), z noise octaves (quality 1..3), w per-body seed
     float4 axis;             // xyz hull axis (engine end → nose), w stagnation heat flux 0..1 (log, 20 kW/m² → 3 MW/m²)
 };
@@ -227,7 +227,7 @@ inline float3 skyRadiance(float3 d, float altKm, float vacuum, float time, float
 }
 
 // ---------- basic round Earth (analytic sphere drawn by the sky pass) ----------
-// R = 6,371,000 m, centred straight below the TSR pad (pad frame = Earth-fixed local tangent frame of F9Flight, so the
+// R = 6,371,000 m, centred straight below the TSR pad (pad frame = Earth-fixed local tangent frame of FlightSim, so the
 // planet does not rotate in render space). Everything is camera-relative; the ray–sphere test uses the camera's
 // altitude h and local vertical (computed in double precision on the CPU) so it stays stable from 1 m to 20,000 km.
 // The flat site meshes are opaque and win over the sphere near the pads; they fade out with altitude.

@@ -1,7 +1,7 @@
 // GameEngine+TSR.swift — TSR (launch to orbit) mode: enter / leave / reset, launch, part actions, time warp, the
 // earth / pad frames, tap picking of TSR parts (capped-cylinder part volumes, ray tests), the selection outline,
-// and the per-frame mesh draws for the F9 components and builder crafts flown via CraftFlightPlan.
-// Depends on: F9Flight (Physics/), CraftFlightPlan, F9Mesh / TSRRender, FrameState.
+// and the per-frame mesh draws for the stack components and builder crafts flown via CraftFlightPlan.
+// Depends on: FlightSim (Physics/), CraftFlightPlan, StackMesh / TSRRender, FrameState.
 // Moved verbatim from GameEngine.swift (organize pass); no behaviour change.
 
 import Foundation
@@ -45,10 +45,10 @@ extension GameEngine {
         camera.frame = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)
     }
 
-    /// World (renderer) centre of the round Earth: straight below the TSR pad by R⊕. F9Flight's pad frame is the
+    /// World (renderer) centre of the round Earth: straight below the TSR pad by R⊕. FlightSim's pad frame is the
     /// Earth-fixed tangent frame with its origin on the pad deck at radius R⊕, and the renderer places the pad frame at
-    /// F9PadSite.center, so this sphere is exactly the sim's planet (and does not rotate in render space).
-    static var earthCentreWorld: DVec3 { F9PadSite.center + DVec3(0, -F9Frames.earthRadius, 0) }
+    /// LaunchPadSite.center, so this sphere is exactly the sim's planet (and does not rotate in render space).
+    static var earthCentreWorld: DVec3 { LaunchPadSite.center + DVec3(0, -OrbitFrames.earthRadius, 0) }
 
     /// Shortest-arc rotation taking +Y to the unit vector `up` (the camera's local-vertical frame).
     static func upFrame(_ up: DVec3) -> simd_quatd {
@@ -61,8 +61,8 @@ extension GameEngine {
 
     /// Fresh vehicle on the pad (full tanks, every part enabled), autopilot armed.
     func resetTSR() {
-        let f = tsrPlan.map { F9Flight(design: $0.design) } ?? F9Flight()
-        f.waveOrigin = F9PadSite.center
+        let f = tsrPlan.map { FlightSim(design: $0.design) } ?? FlightSim()
+        f.waveOrigin = LaunchPadSite.center
         tsr = f
         sim = f.engines[0].sim
         tsrFocus = nil
@@ -78,7 +78,7 @@ extension GameEngine {
 
     func tsrLaunch() { tsr?.launch() }
 
-    func tsrPerform(_ action: F9PartInfo.Action, on id: String) {
+    func tsrPerform(_ action: FlightPartInfo.Action, on id: String) {
         guard let f = tsr else { return }
         f.perform(action, on: id)
         pushTSR(f)
@@ -91,11 +91,11 @@ extension GameEngine {
     }
 
     /// World (renderer) position of a pad-frame point.
-    func tsrWorld(_ p: DVec3) -> DVec3 { F9PadSite.center + p }
+    func tsrWorld(_ p: DVec3) -> DVec3 { LaunchPadSite.center + p }
 
     /// The engine whose plume / sound the single-plume renderer shows: the centre booster engine (or the first one
     /// still burning) while the booster flies, the RVac after staging.
-    func tsrRepresentativeEngine(_ f: F9Flight) -> F9Engine {
+    func tsrRepresentativeEngine(_ f: FlightSim) -> FlightEngine {
         if f.bodyU != nil { return f.rvac }
         let b = f.boosterEngines
         if b[0].running || b[0].sim.combustion > 0.05 { return b[0] }
@@ -105,18 +105,18 @@ extension GameEngine {
     /// Every tappable physical part of the TSR as a capped cylinder in its segment frame: each engine (exit → just
     /// above the gimbal), the booster engine skirt, the four propellant tanks, the interstage, each flush RCS port
     /// (a small disc on the skin), the fairing while attached, the payload once it is exposed.
-    private func tsrPartVolumes(_ f: F9Flight) -> [TSRPartVolume] {
+    private func tsrPartVolumes(_ f: FlightSim) -> [TSRPartVolume] {
         if let plan = tsrPlan { return craftPartVolumes(f, plan) }
         var v: [TSRPartVolume] = []
-        let R: Double = F9Assembly.radius
-        let A = F9Assembly.self
+        let R: Double = StackAssembly.radius
+        let A = StackAssembly.self
         for e in f.engines {
             let isRvac = e.segment === f.segU
             let rr: Double = Double(EngineLook.bell(GameEngine.engineModel(of: e.sim.def, rvac: isRvac)).exitRadius)
             let top = DVec3(e.slot.pivot.x, e.slot.pivot.y + 0.3, e.slot.pivot.z)
             v.append(TSRPartVolume(id: e.id, segment: e.segment, a: e.slot.exit, b: top, r: rr * 0.92))
         }
-        func axial(_ id: String, _ seg: F9Segment, _ y0: Double, _ y1: Double) {
+        func axial(_ id: String, _ seg: FlightSegment, _ y0: Double, _ y1: Double) {
             v.append(TSRPartVolume(id: id, segment: seg, a: DVec3(0, y0, 0), b: DVec3(0, y1, 0), r: R))
         }
         let bLoxTop: Double = A.boosterSkirt + A.boosterLOXHeight
@@ -140,7 +140,7 @@ extension GameEngine {
     }
 
     /// World endpoints of a part volume (nil when its segment has no pose).
-    private func tsrVolumeWorld(_ pv: TSRPartVolume, _ poses: [String: F9Flight.Pose]) -> (DVec3, DVec3)? {
+    private func tsrVolumeWorld(_ pv: TSRPartVolume, _ poses: [String: FlightSim.Pose]) -> (DVec3, DVec3)? {
         guard let pose = poses[pv.segment.name] else { return nil }
         let s = pv.segment
         let la: DVec3 = s.toBody(pv.a) - s.offset
@@ -155,7 +155,7 @@ extension GameEngine {
         rayCappedCylinder(o, d, a, b, r)
     }
 
-    func tsrPick(_ ray: Ray, _ f: F9Flight) -> String? {
+    func tsrPick(_ ray: Ray, _ f: FlightSim) -> String? {
         let poses = f.segmentPoses()
         var best: (Double, String)? = nil
         for pv in tsrPartVolumes(f) {
@@ -166,7 +166,7 @@ extension GameEngine {
     }
 
     /// Selected part: blue pulse volume for the renderer and the bubble's screen anchor (points, top-left origin).
-    func tsrSelection(_ fl: F9Flight, cam: DVec3, view: float4x4, into f: inout FrameState) {
+    func tsrSelection(_ fl: FlightSim, cam: DVec3, view: float4x4, into f: inout FrameState) {
         guard let sel = ui.tsrSelected, let pv = tsrPartVolumes(fl).first(where: { $0.id == sel }),
               let w = tsrVolumeWorld(pv, fl.segmentPoses()) else {
             if ui.tsrSelectedAnchor != nil { ui.tsrSelectedAnchor = nil }
@@ -196,7 +196,7 @@ extension GameEngine {
 
     /// Builder craft in flight: every part drawn from its segment's pose (CraftFlightPlan placements); engines swung
     /// about their gimbal pivot; fairing halves from their own segments; tanks frost while loaded.
-    func tsrCraftDraws(_ f: F9Flight, _ plan: CraftFlightPlan, cam: DVec3) -> [CraftDraw] {
+    func tsrCraftDraws(_ f: FlightSim, _ plan: CraftFlightPlan, cam: DVec3) -> [CraftDraw] {
         let poses = f.segmentPoses()
         let states = f.engineStates
         var out: [CraftDraw] = []
@@ -211,7 +211,7 @@ extension GameEngine {
             let qf = simd_quatf(ix: Float(q.imag.x), iy: Float(q.imag.y), iz: Float(q.imag.z), r: Float(q.real))
             return float4x4(translation: cp.position.float) * float4x4(qf)
         }
-        let seg: [String: F9Segment] = ["booster": f.segB, "upper": f.segU, "payload": f.segP]
+        let seg: [String: FlightSegment] = ["booster": f.segB, "upper": f.segU, "payload": f.segP]
         var segs: [String] = []
         defer { tsrCraftSegs = segs }
         for (id, pl) in plan.placements {
@@ -248,10 +248,10 @@ extension GameEngine {
     }
 
     /// Tappable volumes of a builder craft in flight: each part as a capped cylinder in its segment frame, mapped to
-    /// the F9Flight part ids (engines, booster / upper tanks, interstage, fairing, payload, RCS pods).
-    private func craftPartVolumes(_ f: F9Flight, _ plan: CraftFlightPlan) -> [TSRPartVolume] {
+    /// the FlightSim part ids (engines, booster / upper tanks, interstage, fairing, payload, RCS pods).
+    private func craftPartVolumes(_ f: FlightSim, _ plan: CraftFlightPlan) -> [TSRPartVolume] {
         var v: [TSRPartVolume] = []
-        let seg: [String: F9Segment] = ["booster": f.segB, "upper": f.segU, "payload": f.segP, "fairing.plusX": f.segFp]
+        let seg: [String: FlightSegment] = ["booster": f.segB, "upper": f.segU, "payload": f.segP, "fairing.plusX": f.segFp]
         var podIndex: [String: Int] = [:]
         for id in plan.placements.keys.sorted() {
             guard let pl = plan.placements[id], let part = plan.craft.part(id), let s = seg[pl.segment] else { continue }
@@ -281,7 +281,7 @@ extension GameEngine {
         return v
     }
 
-    func tsrComponentDraws(_ f: F9Flight, cam: DVec3) -> [(Int, float4x4)] {
+    func tsrComponentDraws(_ f: FlightSim, cam: DVec3) -> [(Int, float4x4)] {
         let poses = f.segmentPoses()
         let m = tsrModel
         let cfg = m.config
@@ -292,11 +292,11 @@ extension GameEngine {
             return float4x4(translation: (tsrWorld(p.position) - cam).float) * float4x4(qf) * float4x4(translation: Vec3(0, -meshOrigin, 0))
         }
         var out: [(Int, float4x4)] = []
-        // component indices follow F9Model.all: booster, engines 0…8, interstage, s2, rvac, fairingA, fairingB, adapter, banana
+        // component indices follow StackModel.all: booster, engines 0…8, interstage, s2, rvac, fairingA, fairingB, adapter, banana
         let nE = m.engines.count
         let iInter = 1 + nE, iS2 = iInter + 1, iRvac = iS2 + 1, iFA = iRvac + 1, iFB = iFA + 1, iAd = iFB + 1, iBan = iAd + 1
         let states = f.engineStates
-        func gimbalRot(_ st: F9EngineState) -> float4x4 {
+        func gimbalRot(_ st: FlightEngineState) -> float4x4 {
             float4x4(rotationAxis: Vec3(0, 0, 1), angle: Float(st.gimbalYaw)) * float4x4(rotationAxis: Vec3(1, 0, 0), angle: Float(st.gimbalPitch))
         }
         if let b = segModel("booster", meshOrigin: 0) {
@@ -304,7 +304,7 @@ extension GameEngine {
             out.append((iInter, b * m.interstage.restTransform))
             for (k, comp) in m.engines.enumerated() {
                 // the sim's engine k sits where the mesh's engine k sits (same ring layout)
-                let st: F9EngineState? = k < states.count ? states[k] : nil
+                let st: FlightEngineState? = k < states.count ? states[k] : nil
                 let g = st.map { gimbalRot($0) } ?? matrix_identity_float4x4
                 out.append((1 + k, b * comp.restTransform * g))
             }
@@ -315,7 +315,7 @@ extension GameEngine {
             out.append((iRvac, u * m.rvac.restTransform * g))
             out.append((iAd, u * m.payloadAdapter.restTransform))
         }
-        // fairing halves: the segment frame is the fairing base centre; F9Mesh parts hang off the hinge
+        // fairing halves: the segment frame is the fairing base centre; StackMesh parts hang off the hinge
         if let a = segModel("fairing.plusX", meshOrigin: cfg.s2Top) { out.append((iFA, a * m.fairingA.restTransform)) }
         if let bb = segModel("fairing.minusX", meshOrigin: cfg.s2Top) { out.append((iFB, bb * m.fairingB.restTransform)) }
         if let p = segModel("payload", meshOrigin: cfg.s2Top + cfg.adapterHeight) { out.append((iBan, p * m.banana.restTransform)) }

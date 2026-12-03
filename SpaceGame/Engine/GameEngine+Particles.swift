@@ -1,6 +1,6 @@
 // GameEngine+Particles.swift — particle emission for every mode: stand engine exhaust (EngineGeometry,
 // emitParticles), TSR RCS puffs + jets, tank vents, water splash, TV-1 exhaust, and the GPU particle-sim uniforms.
-// Depends on: Particles.swift (CPU spawn buffer), RaptorSim, F9Flight thrusters, TV1Flight.
+// Depends on: Particles.swift (CPU spawn buffer), RaptorSim, FlightSim thrusters, TV1Flight.
 // Moved verbatim from GameEngine.swift (organize pass); no behaviour change.
 
 import Foundation
@@ -142,8 +142,8 @@ extension GameEngine {
     }
 
     /// Flush port of an RCS thruster (segment frame). The sim's thrust point IS the drawn port for the TSR preset
-    /// (F9Assembly.addRCS) and for crafts (CraftFlightPlan), so puffs, picking and thrust share one source.
-    func tsrRCSPort(_ t: F9Thruster, _ f: F9Flight) -> (position: DVec3, exhaust: DVec3)? {
+    /// (StackAssembly.addRCS) and for crafts (CraftFlightPlan), so puffs, picking and thrust share one source.
+    func tsrRCSPort(_ t: FlightThruster, _ f: FlightSim) -> (position: DVec3, exhaust: DVec3)? {
         (t.spec.position, t.spec.exhaust)
     }
 
@@ -152,13 +152,13 @@ extension GameEngine {
         EngineModel.from(def: def) ?? (rvac ? .raptor3Vac : .raptor3)
     }
 
-    /// TSR cold-gas RCS: white N₂ puffs from each firing flush port (F9Assembly.rcsPort, the same points the sim
+    /// TSR cold-gas RCS: white N₂ puffs from each firing flush port (StackAssembly.rcsPort, the same points the sim
     /// pushes at), leaving along the port's canted exhaust direction. Particle kind .coldGas (Particles.metal): in
     /// air the gas is braked by the air (drag ∝ √ρ, encoded in the kind's fraction) and dissipates as a small white
     /// puff left behind; in vacuum it keeps the vehicle's velocity and flashes out as a faint, wide, quick cone.
     /// The sim's continuous duty is shown as pulse-width modulation (0.25 s period, per-port phase) so small
     /// corrections read as distinct puffs.
-    func emitTSRRCS(dt: Double, _ f: F9Flight) {
+    func emitTSRRCS(dt: Double, _ f: FlightSim) {
         let fdt = Float(dt)
         let poses = f.segmentPoses()
         let ramp: Double = dt / 0.05                                   // ~50 ms on / off ramps
@@ -177,8 +177,8 @@ extension GameEngine {
             let local: DVec3 = t.segment.toBody(port.position) - t.segment.offset
             let pw: Vec3 = tsrWorld(pose.position + simd_act(pose.orientation, local)).float
             let dw: Vec3 = simd_normalize(simd_act(pose.orientation, t.segment.vecToBody(port.exhaust))).float
-            let vAir: DVec3 = b.velocity - simd_cross(DVec3(0, 0, F9Frames.earthRate), b.comWorld)
-            let vw: Vec3 = F9Frames.padVector(vAir, time: f.time).float
+            let vAir: DVec3 = b.velocity - simd_cross(DVec3(0, 0, OrbitFrames.earthRate), b.comWorld)
+            let vw: Vec3 = OrbitFrames.padVector(vAir, time: f.time).float
             let start: Vec3 = pw + dw * 0.9
             let kindCode: Float = 7 + 0.45 * air                        // Particles.metal reads the air fraction back
             particles.emit(.coldGas, rate: 60 * air, dt: fdt) { r in
@@ -201,7 +201,7 @@ extension GameEngine {
     /// port along its thrust axis, a cone that widens fast, white near the exit fading to clear (condensation in air),
     /// a wide faint fan in vacuum. Length follows the duty, level the ~50 ms ramps. Capped so the instanced setBytes
     /// stays < 4 KB (19 jets incl. engines).
-    func tsrRCSJets(_ fl: F9Flight, cam: DVec3, into f: inout FrameState) {
+    func tsrRCSJets(_ fl: FlightSim, cam: DVec3, into f: inout FrameState) {
         let room: Int = max(19 - f.plumes.count, 0)
         if room == 0 || rcsJetLevel.isEmpty { return }
         let poses = fl.segmentPoses()
@@ -242,25 +242,25 @@ extension GameEngine {
         f.plumes += jets.prefix(room).map { $0.1 }
     }
 
-    /// Player-opened tank vents (F9Segment.loxVent / ch4Vent): a steady jet of cold vapour from a port near the top
+    /// Player-opened tank vents (FlightSegment.loxVent / ch4Vent): a steady jet of cold vapour from a port near the top
     /// of that tank (+X side of the hull), blowing out radially and trailing with the airflow.
-    func emitTSRVents(dt: Double, _ f: F9Flight) {
+    func emitTSRVents(dt: Double, _ f: FlightSim) {
         let fdt = Float(dt)
         let poses = f.segmentPoses()
-        func top(_ t: F9Assembly.Tank?) -> Double {
+        func top(_ t: StackAssembly.Tank?) -> Double {
             guard let t = t else { return 1 }
             let area: Double = Double.pi * t.radius * t.radius
-            return t.baseY + t.capacity / t.density / area * F9Assembly.ullage
+            return t.baseY + t.capacity / t.density / area * StackAssembly.ullage
         }
-        let list: [(F9Segment, Bool, Double)] = [(f.segB, f.segB.loxVent, top(f.segB.spec.lox)), (f.segB, f.segB.ch4Vent, top(f.segB.spec.ch4)),
+        let list: [(FlightSegment, Bool, Double)] = [(f.segB, f.segB.loxVent, top(f.segB.spec.lox)), (f.segB, f.segB.ch4Vent, top(f.segB.spec.ch4)),
                                                  (f.segU, f.segU.loxVent, top(f.segU.spec.lox)), (f.segU, f.segU.ch4Vent, top(f.segU.spec.ch4))]
         for (seg, on, yTop) in list where on {
             guard let pose = poses[seg.name], let b = f.body(of: seg) else { continue }
             let local = DVec3(seg.spec.radius, yTop - 0.6, 0)
             let pw: Vec3 = tsrWorld(pose.position + simd_act(pose.orientation, seg.toBody(local) - seg.offset)).float
             let dw: Vec3 = simd_normalize(simd_act(pose.orientation, seg.vecToBody(DVec3(1, 0.15, 0)))).float
-            let vAir: DVec3 = b.velocity - simd_cross(DVec3(0, 0, F9Frames.earthRate), b.comWorld)
-            let vw: Vec3 = F9Frames.padVector(vAir, time: f.time).float
+            let vAir: DVec3 = b.velocity - simd_cross(DVec3(0, 0, OrbitFrames.earthRate), b.comWorld)
+            let vw: Vec3 = OrbitFrames.padVector(vAir, time: f.time).float
             particles.emit(.vapor, rate: 120, dt: fdt) { r in
                 let jitter: Vec3 = Vec3(r.signed(), r.signed(), r.signed()) * 0.18
                 let speed: Float = 18 + r.unit() * 14
@@ -273,9 +273,9 @@ extension GameEngine {
         }
     }
 
-    /// A body hitting the sea (F9Flight splash): white droplet spray thrown up and out, plus a low mist ring rolling
+    /// A body hitting the sea (FlightSim splash): white droplet spray thrown up and out, plus a low mist ring rolling
     /// outward, both sized by the impact energy (log scale: a fairing half ≈ 1e5 J, a spent booster ≈ 1e8 J).
-    func emitSplash(_ sp: F9Splash) {
+    func emitSplash(_ sp: FlightSplash) {
         let c = tsrWorld(sp.position).float
         let up = Vec3(0, 1, 0)
         let s = Float(clampd(log10(max(sp.energy, 1) / 1e4) / 4, 0.05, 1.5))

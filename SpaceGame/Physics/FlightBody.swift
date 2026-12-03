@@ -1,16 +1,16 @@
-// F9Body.swift — the flight sim's physical pieces: F9Segment (a separable piece + its propellant), F9Body (a
-// 6-DOF rigid body made of segments: state, mass properties, aero / heating readouts, ground contact), F9Engine
-// (a RaptorSim through its gimbal slot) and F9Thruster (a cold-gas RCS port).
-// Depends on: F9Assembly specs (Parts/), RaptorSim, Atmosphere, PartDefinition.
-// Naming: "F9*" is the historical name of the TSR / flight sim; F9Flight now flies every craft (see docs/ARCHITECTURE.md).
-// Moved verbatim from F9Flight.swift (organize pass); no behaviour change. Foundation + simd only.
+// FlightBody.swift — the flight sim's physical pieces: FlightSegment (a separable piece + its propellant), FlightBody (a
+// 6-DOF rigid body made of segments: state, mass properties, aero / heating readouts, ground contact), FlightEngine
+// (a RaptorSim through its gimbal slot) and FlightThruster (a cold-gas RCS port).
+// Depends on: StackAssembly specs (Parts/), RaptorSim, Atmosphere, PartDefinition.
+// FlightSim flies every craft: the TSR preset and builder crafts (naming history: docs/ARCHITECTURE.md).
+// Moved verbatim from FlightSim.swift (organize pass); no behaviour change. Foundation + simd only.
 
 import Foundation
 import simd
 
 /// A separable piece in flight. Its frame (segment → body) is `offset` + `rotation`; it carries its propellant.
-final class F9Segment {
-    let spec: F9Assembly.SegmentSpec
+final class FlightSegment {
+    let spec: StackAssembly.SegmentSpec
     var offset: DVec3
     var rotation: simd_quatd
     var lox: Double
@@ -18,7 +18,7 @@ final class F9Segment {
     var n2: Double
     var loxVent = false                        // player opened the tank vent / dump valve
     var ch4Vent = false
-    init(_ spec: F9Assembly.SegmentSpec, offset: DVec3, rotation: simd_quatd = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), fresh: Bool = true) {
+    init(_ spec: StackAssembly.SegmentSpec, offset: DVec3, rotation: simd_quatd = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), fresh: Bool = true) {
         self.spec = spec
         self.offset = offset
         self.rotation = rotation
@@ -48,9 +48,9 @@ final class F9Segment {
 }
 
 /// One free rigid body (a stack of segments until they separate).
-final class F9Body {
+final class FlightBody {
     var name: String
-    var segments: [F9Segment]
+    var segments: [FlightSegment]
     var position = DVec3.zero                  // ECI, the body origin
     var velocity = DVec3.zero                  // ECI, of the CoM
     var orientation = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)   // body → ECI
@@ -77,7 +77,7 @@ final class F9Body {
     var nonGravAccelBody = DVec3.zero
     var altitude: Double = 0
     var ambient = Atmosphere.sample(altitude: 0)
-    // reentry heating (F9Flight.updateHeating; read by the renderer for the plasma sheath / hot leading end)
+    // reentry heating (FlightSim.updateHeating; read by the renderer for the plasma sheath / hot leading end)
     var heatFlux: Double = 0                   // W/m², stagnation (Sutton–Graves, 1 m nose radius) on the leading end
     var plasma: Double = 0                     // 0..1 shock-layer glow strength, smoothed (fades in/out over ~0.6 s)
     var leadingTemp: Double = 290              // K, lumped skin/bell temperature of the leading end (radiates)
@@ -85,7 +85,7 @@ final class F9Body {
     var wheelTorque = DVec3.zero
     var wheelActive = false
 
-    init(name: String, segments: [F9Segment]) {
+    init(name: String, segments: [FlightSegment]) {
         self.name = name
         self.segments = segments
         updateMass()
@@ -113,12 +113,12 @@ final class F9Body {
         for s in segments { top = max(top, s.offset.y + s.spec.length) }
         return top
     }
-    func contains(_ s: F9Segment) -> Bool { segments.contains { $0 === s } }
+    func contains(_ s: FlightSegment) -> Bool { segments.contains { $0 === s } }
 }
 
-final class F9Engine {
-    let slot: F9Assembly.EngineSlot
-    let segment: F9Segment
+final class FlightEngine {
+    let slot: StackAssembly.EngineSlot
+    let segment: FlightSegment
     let sim: RaptorSim
     var enabled = true
     var throttleLimit = 1.0                    // player cap on the commanded throttle (floored at the engine's min)
@@ -127,7 +127,7 @@ final class F9Engine {
         didSet { sim.gimbal.maxAngle = gimbalLocked ? 1e-4 : slot.maxGimbalDeg * Double.pi / 180 }
     }
     var diff = 0.0                             // differential-throttle trim
-    init(slot: F9Assembly.EngineSlot, segment: F9Segment, def: PartDefinition) {
+    init(slot: StackAssembly.EngineSlot, segment: FlightSegment, def: PartDefinition) {
         self.slot = slot
         self.segment = segment
         sim = RaptorSim(def: def)
@@ -151,12 +151,12 @@ final class F9Engine {
     }
 }
 
-final class F9Thruster {
-    let spec: F9Assembly.Thruster
-    let segment: F9Segment
+final class FlightThruster {
+    let spec: StackAssembly.Thruster
+    let segment: FlightSegment
     var enabled = true
     var duty = 0.0
     var warm = 0.0
-    init(spec: F9Assembly.Thruster, segment: F9Segment) { self.spec = spec; self.segment = segment }
+    init(spec: StackAssembly.Thruster, segment: FlightSegment) { self.spec = spec; self.segment = segment }
     var id: String { spec.id }
 }

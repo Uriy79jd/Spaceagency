@@ -1,12 +1,12 @@
 import simd
 import Foundation
 
-/// Every dimension of Ren's expendable two-stage stainless rocket ("F9": Falcon 9 proportions, Starship steel).
-/// Metres. All geometry in F9Mesh is derived from these, so sim values can be dropped in later.
+/// Every dimension of Ren's expendable two-stage stainless rocket (Falcon 9 proportions, Starship steel).
+/// Metres. All geometry in StackMesh is derived from these, so sim values can be dropped in later.
 /// Vehicle frame: origin = centre of the booster's aft heat-shield plane (bottom of the booster barrel), +Y up.
 /// The fairing seam runs along ±Z; fairing half A is the +X half, half B the −X half.
-/// Mirrored 1:1 by Tools/F9Preview/f9_geom.py (keep the two in step).
-struct F9Config {
+/// Mirrored 1:1 by Tools/StackPreview/stack_geom.py (keep the two in step).
+struct StackMeshConfig {
     // shared
     var radius: Float = 3.0                 // Ø6 m booster, S2 and fairing
     var weldPitch: Float = 1.83             // stainless ring height between circumferential welds
@@ -41,7 +41,7 @@ struct F9Config {
     var bananaRadius: Float = 0.018         // max cross-section radius
     var bananaCurve: Float = 0.035          // sagitta of the curve
 
-    static let standard = F9Config()
+    static let standard = StackMeshConfig()
 
     // derived (vehicle frame)
     var engineScale: Float { (engineExitDiameter / 2) / RaptorMesh.exitRadius }
@@ -63,29 +63,29 @@ struct F9Config {
 
 /// One separable piece of the vehicle: its meshes in its own local space (origin = its pivot) and where that
 /// pivot sits in the vehicle frame when stacked. Render with `vehicleWorld * restTransform * animation`.
-struct F9Component {
+struct StackComponent {
     var name: String
     var parts: [MeshPart]
     var doubleSided: Bool
     var restTransform: float4x4
 }
 
-struct F9Model {
-    var config: F9Config
-    var booster: F9Component
-    var engines: [F9Component]      // 0 = centre, 1...8 = ring (pivot = gimbal-block top)
-    var interstage: F9Component     // includes the booster's cold-gas RCS pods
-    var s2: F9Component
-    var rvac: F9Component           // pivot = gimbal-block top
-    var fairingA: F9Component       // +X half, pivot = base hinge on its outer edge
-    var fairingB: F9Component       // −X half
-    var payloadAdapter: F9Component
-    var banana: F9Component
+struct StackModel {
+    var config: StackMeshConfig
+    var booster: StackComponent
+    var engines: [StackComponent]      // 0 = centre, 1...8 = ring (pivot = gimbal-block top)
+    var interstage: StackComponent     // includes the booster's cold-gas RCS pods
+    var s2: StackComponent
+    var rvac: StackComponent           // pivot = gimbal-block top
+    var fairingA: StackComponent       // +X half, pivot = base hinge on its outer edge
+    var fairingB: StackComponent       // −X half
+    var payloadAdapter: StackComponent
+    var banana: StackComponent
 
-    var all: [F9Component] { [booster] + engines + [interstage, s2, rvac, fairingA, fairingB, payloadAdapter, banana] }
+    var all: [StackComponent] { [booster] + engines + [interstage, s2, rvac, fairingA, fairingB, payloadAdapter, banana] }
 }
 
-enum F9Mesh {
+enum StackMesh {
 
     // MARK: materials
     static let stainless = Material(baseColor: Vec3(0.74, 0.73, 0.71), metallic: 1.0, roughness: 0.27, kind: .brushed)
@@ -97,35 +97,35 @@ enum F9Mesh {
     static let bananaYellow = Material(baseColor: Vec3(0.93, 0.76, 0.12), metallic: 0.0, roughness: 0.55)
     static let bananaBrown = Material(baseColor: Vec3(0.28, 0.18, 0.07), metallic: 0.0, roughness: 0.7)
 
-    static func build(_ c: F9Config = .standard) -> F9Model {
+    static func build(_ c: StackMeshConfig = .standard) -> StackModel {
         let engineParts = scaledRaptor(c.engineScale)
-        var engines: [F9Component] = []
+        var engines: [StackComponent] = []
         for (i, p) in c.enginePositions.enumerated() {
-            engines.append(F9Component(name: i == 0 ? "engineCentre" : "engineRing\(i)", parts: engineParts, doubleSided: false,
+            engines.append(StackComponent(name: i == 0 ? "engineCentre" : "engineRing\(i)", parts: engineParts, doubleSided: false,
                                        restTransform: float4x4(translation: p)))
         }
         let s2Origin = Vec3(0, c.s2Base, 0)
-        return F9Model(
+        return StackModel(
             config: c,
-            booster: F9Component(name: "booster", parts: booster(c), doubleSided: false, restTransform: matrix_identity_float4x4),
+            booster: StackComponent(name: "booster", parts: booster(c), doubleSided: false, restTransform: matrix_identity_float4x4),
             engines: engines,
-            interstage: F9Component(name: "interstage", parts: interstage(c), doubleSided: false,
+            interstage: StackComponent(name: "interstage", parts: interstage(c), doubleSided: false,
                                     restTransform: float4x4(translation: Vec3(0, c.interstageBase, 0))),
-            s2: F9Component(name: "s2", parts: secondStage(c), doubleSided: false, restTransform: float4x4(translation: s2Origin)),
-            rvac: F9Component(name: "rvac", parts: rvac(c), doubleSided: false,
+            s2: StackComponent(name: "s2", parts: secondStage(c), doubleSided: false, restTransform: float4x4(translation: s2Origin)),
+            rvac: StackComponent(name: "rvac", parts: rvac(c), doubleSided: false,
                               restTransform: float4x4(translation: s2Origin + Vec3(0, c.rvacMountY, 0))),
-            fairingA: F9Component(name: "fairingA", parts: fairingHalf(c, side: 1), doubleSided: true,
+            fairingA: StackComponent(name: "fairingA", parts: fairingHalf(c, side: 1), doubleSided: true,
                                   restTransform: float4x4(translation: fairingHinge(c, side: 1))),
-            fairingB: F9Component(name: "fairingB", parts: fairingHalf(c, side: -1), doubleSided: true,
+            fairingB: StackComponent(name: "fairingB", parts: fairingHalf(c, side: -1), doubleSided: true,
                                   restTransform: float4x4(translation: fairingHinge(c, side: -1))),
-            payloadAdapter: F9Component(name: "payloadAdapter", parts: payloadAdapter(c), doubleSided: false,
+            payloadAdapter: StackComponent(name: "payloadAdapter", parts: payloadAdapter(c), doubleSided: false,
                                         restTransform: float4x4(translation: Vec3(0, c.s2Top, 0))),
-            banana: F9Component(name: "banana", parts: banana(c), doubleSided: false,
+            banana: StackComponent(name: "banana", parts: banana(c), doubleSided: false,
                                 restTransform: float4x4(translation: Vec3(0, c.s2Top + c.adapterHeight + c.bananaRadius, 0))))
     }
 
     /// Fairing hinge point in the vehicle frame: on the outer skin at the fairing base, side +1 = half A (+X).
-    static func fairingHinge(_ c: F9Config, side: Float) -> Vec3 { Vec3(side * c.radius, c.s2Top, 0) }
+    static func fairingHinge(_ c: StackMeshConfig, side: Float) -> Vec3 { Vec3(side * c.radius, c.s2Top, 0) }
 
     /// Local rotation that swings a fairing half open about its base hinge (axis ∥ Z). `angle` in radians, 0 = closed.
     /// World transform of the half = vehicleWorld * restTransform * fairingOpen(side:angle:).
@@ -135,7 +135,7 @@ enum F9Mesh {
 
     // MARK: booster
 
-    static func booster(_ c: F9Config) -> [MeshPart] {
+    static func booster(_ c: StackMeshConfig) -> [MeshPart] {
         let r = c.radius, top = c.boosterBodyHeight
         var skin = MeshData(), welds = MeshData(), dark = MeshData(), fittings = MeshData()
         // barrel + low forward dome (hidden inside the interstage)
@@ -180,7 +180,7 @@ enum F9Mesh {
 
     // MARK: interstage (local origin = interstage base on the axis)
 
-    static func interstage(_ c: F9Config) -> [MeshPart] {
+    static func interstage(_ c: StackMeshConfig) -> [MeshPart] {
         let r = c.radius, h = c.interstageHeight
         var skin = MeshData(), welds = MeshData(), rcs = MeshData(), panels = MeshData(), ports = MeshData(), rims = MeshData()
         // outer shell (top → bottom) and inner wall (bottom → top, faces inward)
@@ -205,7 +205,7 @@ enum F9Mesh {
 
     // MARK: second stage (local origin = S2 base on the axis)
 
-    static func secondStage(_ c: F9Config) -> [MeshPart] {
+    static func secondStage(_ c: StackMeshConfig) -> [MeshPart] {
         let r = c.radius, h = c.s2Height
         var skin = MeshData(), welds = MeshData(), fittings = MeshData(), dark = MeshData()
         var panels = MeshData(), ports = MeshData(), rims = MeshData()
@@ -239,7 +239,7 @@ enum F9Mesh {
 
     // MARK: RVac (local origin = gimbal-block top, hangs down −Y)
 
-    static func rvac(_ c: F9Config) -> [MeshPart] {
+    static func rvac(_ c: StackMeshConfig) -> [MeshPart] {
         let H = c.rvacHeight, re = c.rvacExitDiameter / 2
         let bellTop: Float = -1.55, throatR: Float = 0.2
         var head = MeshData(), polished = MeshData(), coated = MeshData(), bell = MeshData(), liner = MeshData()
@@ -290,7 +290,7 @@ enum F9Mesh {
     // MARK: fairing
 
     /// Outer-mould profile of the fairing (r, y), tip → base, y measured from the fairing base.
-    static func fairingProfile(_ c: F9Config) -> [SIMD2<Float>] {
+    static func fairingProfile(_ c: StackMeshConfig) -> [SIMD2<Float>] {
         let R = c.radius, L = c.fairingHeight - c.fairingCylinderHeight, y0 = c.fairingCylinderHeight
         let rho = (R * R + L * L) / (2 * R)
         let ogive: (Float) -> Float = { x in sqrtf(max(rho * rho - x * x, 0)) + R - rho }
@@ -317,7 +317,7 @@ enum F9Mesh {
     }
 
     /// One clamshell half, local origin = its hinge (outer skin at the base, on the X axis). side +1 = A (+X), −1 = B.
-    static func fairingHalf(_ c: F9Config, side: Float) -> [MeshPart] {
+    static func fairingHalf(_ c: StackMeshConfig, side: Float) -> [MeshPart] {
         let R = c.radius
         let prof = fairingProfile(c)
         let a0: Float = side > 0 ? 0 : .pi
@@ -366,7 +366,7 @@ enum F9Mesh {
 
     // MARK: payload
 
-    static func payloadAdapter(_ c: F9Config) -> [MeshPart] {
+    static func payloadAdapter(_ c: StackMeshConfig) -> [MeshPart] {
         let h = c.adapterHeight
         var m = MeshData(), ring = MeshData()
         m.append(MeshBuilder.lathe([SIMD2(0, h), SIMD2(c.adapterTopRadius, h), SIMD2(c.adapterTopRadius, h - 0.06),
@@ -381,7 +381,7 @@ enum F9Mesh {
     }
 
     /// A real-size banana lying on its side, curving up at both ends. Local origin = mid-point of its centreline.
-    static func banana(_ c: F9Config) -> [MeshPart] {
+    static func banana(_ c: StackMeshConfig) -> [MeshPart] {
         let L = c.bananaLength, sag = c.bananaCurve, rMax = c.bananaRadius
         let n = 28
         var pts: [Vec3] = [], radii: [Float] = []
@@ -408,7 +408,7 @@ enum F9Mesh {
     // MARK: helpers
 
     /// Circumferential weld beads every weldPitch between `from` and `to`, plus one short staggered vertical weld per ring.
-    static func weldRings(_ m: inout MeshData, _ c: F9Config, radius r: Float, from y0: Float, to y1: Float) {
+    static func weldRings(_ m: inout MeshData, _ c: StackMeshConfig, radius r: Float, from y0: Float, to y1: Float) {
         var y = y0 + c.weldPitch
         var k = 0
         while y < y1 - 0.1 {
@@ -423,13 +423,13 @@ enum F9Mesh {
         }
     }
 
-    /// Flush RCS panel for sim pod `k` (F9Assembly.rcsPodAngle) at height y: a slightly darker inset plate in the skin
+    /// Flush RCS panel for sim pod `k` (StackAssembly.rcsPodAngle) at height y: a slightly darker inset plate in the skin
     /// outlined by a dark recess groove, with four nozzle ports (dark bore + thin steel lip + a scarf groove showing which
-    /// way the gas leaves). Port centres come from F9Assembly.rcsPort, so the puffs leave exactly from them.
+    /// way the gas leaves). Port centres come from StackAssembly.rcsPort, so the puffs leave exactly from them.
     /// Lathe convention: mesh angle am = π/2 − sim angle (x = r·sin am, z = r·cos am  ==  (cos a, 0, sin a)).
     static func rcsPanel(_ panel: inout MeshData, _ dark: inout MeshData, _ rims: inout MeshData, pod k: Int, y: Float, radius r: Float) {
-        let am = Float.pi / 2 - Float(F9Assembly.rcsPodAngle(k))
-        let hw = Float(F9Assembly.rcsPanelHalfWidth), hh = Float(F9Assembly.rcsPanelHalfHeight)
+        let am = Float.pi / 2 - Float(StackAssembly.rcsPodAngle(k))
+        let hw = Float(StackAssembly.rcsPanelHalfWidth), hh = Float(StackAssembly.rcsPanelHalfHeight)
         let dth = hw / r, g: Float = 0.016               // groove half-width (m)
         panel.append(latheArc([SIMD2(r + 0.003, y + hh), SIMD2(r + 0.003, y - hh)], from: am - dth, to: am + dth, segments: 8))
         // recess groove: top / bottom bands and the two side bands, a hair proud of the plate
@@ -446,7 +446,7 @@ enum F9Mesh {
             return simd_dot(up, d) < 0 ? float4x4(rotationAxis: Vec3(1, 0, 0), angle: .pi) : matrix_identity_float4x4
         }
         for j in 0..<4 {
-            let port = F9Assembly.rcsPort(pod: k, port: j, y: Double(y), radius: Double(r))
+            let port = StackAssembly.rcsPort(pod: k, port: j, y: Double(y), radius: Double(r))
             let p = port.position.float, ex = port.exhaust.float
             let out = simd_normalize(Vec3(p.x, 0, p.z))
             let face = yTo(out)

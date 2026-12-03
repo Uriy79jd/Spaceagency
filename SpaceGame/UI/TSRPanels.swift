@@ -11,7 +11,7 @@ struct TSRPartBubble: View {
     let engine: GameEngine
     @Environment(\.uiScale) private var s
 
-    static func label(_ a: F9PartInfo.Action) -> String {
+    static func label(_ a: FlightPartInfo.Action) -> String {
         switch a {
         case .enable: return "Turn on"
         case .disable: return "Turn off"
@@ -25,7 +25,7 @@ struct TSRPartBubble: View {
         }
     }
 
-    static func symbol(_ a: F9PartInfo.Action) -> String {
+    static func symbol(_ a: FlightPartInfo.Action) -> String {
         switch a {
         case .enable: return "power"
         case .disable: return "power"
@@ -39,7 +39,7 @@ struct TSRPartBubble: View {
         }
     }
 
-    static func tint(_ a: F9PartInfo.Action) -> Color {
+    static func tint(_ a: FlightPartInfo.Action) -> Color {
         switch a {
         case .disable, .closeValve: return Theme.danger
         case .vent, .lowerThrottle: return Theme.warn
@@ -93,7 +93,7 @@ struct TSRPartBubble: View {
         }
     }
 
-    private func card(_ p: F9PartInfo) -> some View {
+    private func card(_ p: FlightPartInfo) -> some View {
         Card(padding: 9) {
             VStack(alignment: .leading, spacing: 6 * s) {
                 PartCardHeader(kind: TSRPartBubble.glyph(p.kind), title: p.name, subtitle: p.state.capitalized) {

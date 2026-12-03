@@ -6,7 +6,7 @@ import Foundation
 /// Built on demand by the renderer and cached by `key` (a resize makes a new key).
 enum CraftMesh {
     // MARK: materials
-    static let stainless = F9Mesh.stainless
+    static let stainless = StackMesh.stainless
     static let blackPaint = Material(baseColor: Vec3(0.06, 0.06, 0.065), metallic: 0.0, roughness: 0.5, kind: .paint)
     static let carbon = Material(baseColor: Vec3(0.09, 0.09, 0.10), metallic: 0.2, roughness: 0.32, kind: .standard)
     /// Skin material for a part's chosen finish (nil = the part's automatic default `d`).
@@ -19,8 +19,8 @@ enum CraftMesh {
         case .some(.carbon): return carbon
         }
     }
-    static let weld = F9Mesh.weld
-    static let darkSteel = F9Mesh.stainlessDark
+    static let weld = StackMesh.weld
+    static let darkSteel = StackMesh.stainlessDark
     /// Kerolox stages: white-painted (Falcon 9 / Saturn style).
     static let whitePaint = Material(baseColor: Vec3(0.86, 0.86, 0.84), metallic: 0.0, roughness: 0.42, kind: .paint)
     /// Hydrolox stages: orange spray-on foam insulation (SLS core / Shuttle ET).
@@ -134,7 +134,7 @@ enum CraftMesh {
         return [
             MeshPart(name: "tankSkin", data: skin, material: skinMat),
             MeshPart(name: "tankWelds", data: welds, material: (p.finish ?? (p.propellant == .methalox ? .stainless : .white)) == .stainless ? weld : skinMat),
-            MeshPart(name: "tankAft", data: dark, material: F9Mesh.heatShield),
+            MeshPart(name: "tankAft", data: dark, material: StackMesh.heatShield),
             MeshPart(name: "tankFittings", data: fittings, material: darkSteel),
         ]
     }
@@ -146,12 +146,12 @@ enum CraftMesh {
         let lk = EngineLook.bell(e)          // throat / bell-top numbers shared with the plume and the liner glow
         switch e {
         case .raptor3:
-            return F9Mesh.scaledRaptor(Float(d.exitDiameterM / 2) / RaptorMesh.exitRadius)
+            return StackMesh.scaledRaptor(Float(d.exitDiameterM / 2) / RaptorMesh.exitRadius)
         case .raptor3Vac:
-            var c = F9Config.standard
+            var c = StackMeshConfig.standard
             c.rvacHeight = Float(d.heightM)
             c.rvacExitDiameter = Float(d.exitDiameterM)
-            return F9Mesh.rvac(c)
+            return StackMesh.rvac(c)
         case .merlin1D:
             return bellEngine(exitR: Float(d.exitDiameterM / 2), height: Float(d.heightM), throatR: lk.throatRadius, headR: 0.30, bellTop: lk.liner.y,
                               bell: Material(baseColor: Vec3(0.10, 0.10, 0.11), metallic: 0.3, roughness: 0.55, kind: .nozzle), turbopump: true)
@@ -195,12 +195,12 @@ enum CraftMesh {
         let n = 30
         for i in 0...n {
             let t = Float(i) / Float(n)
-            outer.append(SIMD2(F9Mesh.rvacBellRadius(t, throat: throatR, exit: exitR), bellTop - t * (H + bellTop)))
+            outer.append(SIMD2(StackMesh.rvacBellRadius(t, throat: throatR, exit: exitR), bellTop - t * (H + bellTop)))
         }
         outer.append(SIMD2(exitR - 0.02, -H))
         for i in stride(from: n, through: 0, by: -1) {
             let t = Float(i) / Float(n)
-            inner.append(SIMD2(F9Mesh.rvacBellRadius(t, throat: throatR, exit: exitR) - 0.02, bellTop - t * (H + bellTop)))
+            inner.append(SIMD2(StackMesh.rvacBellRadius(t, throat: throatR, exit: exitR) - 0.02, bellTop - t * (H + bellTop)))
         }
         inner.append(SIMD2(0, bellTop + 0.2))
         let span = max(H + bellTop, 0.1)
@@ -213,7 +213,7 @@ enum CraftMesh {
         if exitR > 1 {
             for t in [Float(0.4), 0.75] {
                 let yy = bellTop - t * (H + bellTop)
-                coated.append(MeshBuilder.torus(major: F9Mesh.rvacBellRadius(t, throat: throatR, exit: exitR) + 0.01, minor: 0.03,
+                coated.append(MeshBuilder.torus(major: StackMesh.rvacBellRadius(t, throat: throatR, exit: exitR) + 0.01, minor: 0.03,
                                                 majorSegments: segs, minorSegments: 6), transform: float4x4(translation: Vec3(0, yy, 0)))
             }
         }
@@ -261,21 +261,21 @@ enum CraftMesh {
         dark.append(MeshBuilder.lathe([SIMD2(R - 0.04, 0), SIMD2(0, 0.0)], segments: segs))
         var y = weldPitch
         while y < L - 1 {
-            let rr = F9Mesh.profileRadius(prof, at: y) + 0.006
+            let rr = StackMesh.profileRadius(prof, at: y) + 0.006
             welds.append(MeshBuilder.lathe([SIMD2(rr, y + 0.02), SIMD2(rr, y - 0.02)], segments: segs))
             y += weldPitch
         }
         // nose-cone chines (Starship-style aero strakes) on big noses
         if R > 2 {
             for s in [Float(-1), 1] {
-                let pts: [Vec3] = [Vec3(s * (R + 0.05), 0.3, 0), Vec3(s * (F9Mesh.profileRadius(prof, at: L * 0.45) + 0.05), L * 0.45, 0)]
+                let pts: [Vec3] = [Vec3(s * (R + 0.05), 0.3, 0), Vec3(s * (StackMesh.profileRadius(prof, at: L * 0.45) + 0.05), L * 0.45, 0)]
                 welds.append(MeshBuilder.beam(from: pts[0], to: pts[1], width: 0.12))
             }
         }
         return [
             MeshPart(name: "noseSkin", data: skin, material: CraftMesh.skin(p, default: stainless)),
             MeshPart(name: "noseWelds", data: welds, material: weld),
-            MeshPart(name: "noseBase", data: dark, material: F9Mesh.heatShield),
+            MeshPart(name: "noseBase", data: dark, material: StackMesh.heatShield),
         ]
     }
 
@@ -289,21 +289,21 @@ enum CraftMesh {
         var skin = MeshData(), welds = MeshData()
         let halves: [(Float, Float)] = half == 1 ? [(0, .pi)] : (half == 2 ? [(.pi, 2 * .pi)] : [(0, .pi), (.pi, 2 * .pi)])
         for (a0, a1) in halves {
-            skin.append(F9Mesh.latheArc(prof, from: a0 + gap, to: a1 - gap, segments: segs))
-            skin.append(F9Mesh.latheArc(inner, from: a0 + gap, to: a1 - gap, segments: segs))
+            skin.append(StackMesh.latheArc(prof, from: a0 + gap, to: a1 - gap, segments: segs))
+            skin.append(StackMesh.latheArc(inner, from: a0 + gap, to: a1 - gap, segments: segs))
             for (a, sgn) in [(a0 + gap, Float(-1)), (a1 - gap, Float(1))] {
-                skin.append(F9Mesh.edgeWall(outer: prof, inner: Array(inner.reversed()), angle: a, facingSign: sgn))
+                skin.append(StackMesh.edgeWall(outer: prof, inner: Array(inner.reversed()), angle: a, facingSign: sgn))
                 let band: Float = 0.035 / R
                 let ba = sgn < 0 ? a : a - band
-                welds.append(F9Mesh.latheArc(prof.map { SIMD2($0.x + 0.012, $0.y) }, from: ba, to: ba + band, segments: 1))
+                welds.append(StackMesh.latheArc(prof.map { SIMD2($0.x + 0.012, $0.y) }, from: ba, to: ba + band, segments: 1))
             }
             var y = weldPitch
             while y < H - 1.5 {
-                let rr = F9Mesh.profileRadius(prof, at: y) + 0.008
-                welds.append(F9Mesh.latheArc([SIMD2(rr, y + 0.02), SIMD2(rr, y - 0.02)], from: a0 + gap, to: a1 - gap, segments: segs))
+                let rr = StackMesh.profileRadius(prof, at: y) + 0.008
+                welds.append(StackMesh.latheArc([SIMD2(rr, y + 0.02), SIMD2(rr, y - 0.02)], from: a0 + gap, to: a1 - gap, segments: segs))
                 y += weldPitch
             }
-            welds.append(F9Mesh.latheArc([SIMD2(R + 0.03, 0.16), SIMD2(R + 0.03, 0.0), SIMD2(R - 0.06, 0.0)], from: a0 + gap, to: a1 - gap, segments: segs))
+            welds.append(StackMesh.latheArc([SIMD2(R + 0.03, 0.16), SIMD2(R + 0.03, 0.0), SIMD2(R - 0.06, 0.0)], from: a0 + gap, to: a1 - gap, segments: segs))
         }
         return [
             MeshPart(name: "fairingSkin", data: skin, material: CraftMesh.skin(p, default: stainless)),
@@ -349,7 +349,7 @@ enum CraftMesh {
         }
         return [
             MeshPart(name: "decouplerRing", data: ring, material: darkSteel),
-            MeshPart(name: "decouplerBand", data: band, material: F9Mesh.heatShield),
+            MeshPart(name: "decouplerBand", data: band, material: StackMesh.heatShield),
             MeshPart(name: "decouplerBolts", data: bolts, material: .boltSteel),
         ]
     }

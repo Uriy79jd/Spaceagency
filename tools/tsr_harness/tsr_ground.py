@@ -1,4 +1,4 @@
-"""Mirror of SpaceGame/Physics/F9Ground.swift: solid-ground contact (land + seafloor, PlanetSurface heights) and
+"""Mirror of SpaceGame/Physics/FlightGround.swift: solid-ground contact (land + seafloor, PlanetSurface heights) and
 sleeping on the rotating Earth. Used by tsr_model.Sim.integrate. Vectors are tuples, heights via planet_surface (numpy)."""
 import math
 import numpy as np

@@ -15,7 +15,7 @@ struct PlasmaInstance {
     var base = Vec3.zero                        // hull axis at the engine end
     var top = Vec3.zero                         // hull axis at the nose
     var radius: Float = 2.9
-    var strength: Float = 0                     // F9Body.plasma (0..1, smoothed in the sim)
+    var strength: Float = 0                     // FlightBody.plasma (0..1, smoothed in the sim)
     var flow = Vec3(0, 1, 0)                    // unit direction the air streams past the body (−air velocity)
     var speedKms: Float = 0
     var skinTemp: Float = 290                   // peak skin temperature (K): leading-end temperature / radiative equilibrium
@@ -40,7 +40,7 @@ struct PlasmaTrailHistory {
     struct Sample {
         var pos: DVec3                          // pad frame (Earth-fixed: the ionised gas stays in the air)
         var time: Double                        // sim time at birth
-        var heat: Float                         // F9Body.plasma at birth
+        var heat: Float                         // FlightBody.plasma at birth
         var radius: Float                       // cross-flow half width at birth (m)
         var smoke: Float                        // smoke density factor at birth (thicker air → more smoke)
         var arc: Double                         // arc length from the trail start (m)
@@ -101,12 +101,12 @@ struct FrameState {
     /// Every plume to draw (TSR: each burning booster engine + the RVac). Empty = the single plume above
     /// (test stand / TV-1); the fields above stay the representative engine (ground interaction, lights, reprojection).
     var plumes: [PlumeInstance] = []
-    /// Per F9 component index: (nozzle wall temperature K, combustion brightness) for the bell-liner glow.
-    var f9Glow: [Int: SIMD2<Float>] = [:]
-    /// Reentry heating per hot body (F9Body.plasma > 0.01 or a hot skin), camera-relative.
+    /// Per stack component index: (nozzle wall temperature K, combustion brightness) for the bell-liner glow.
+    var stackGlow: [Int: SIMD2<Float>] = [:]
+    /// Reentry heating per hot body (FlightBody.plasma > 0.01 or a hot skin), camera-relative.
     var plasmas: [PlasmaInstance] = []
-    /// Per f9Draws / craftDraws entry: index into `plasmas` of the body it belongs to (−1 = not heated). Same order.
-    var f9DrawHeat: [Int] = []
+    /// Per stackDraws / craftDraws entry: index into `plasmas` of the body it belongs to (−1 = not heated). Same order.
+    var stackDrawHeat: [Int] = []
     var craftDrawHeat: [Int] = []
     /// Plasma trails (ionised wakes) streaming behind the bodies, camera-relative.
     var trails: [TrailInstance] = []
@@ -132,8 +132,8 @@ struct FrameState {
     var vehicleKey = SIMD4<Float>(0, 0, 0, 0)     // changes whenever the vehicle moved (shadow cache key)
     var copper: Float = 0
     var wind = Vec3(1.2, 0, 0.4)                  // surface wind (world, m/s) for grass / steam
-    // TSR launch vehicle: (F9Model component index, camera-relative model matrix) for every visible component
-    var f9Draws: [(Int, float4x4)] = []
+    // TSR launch vehicle: (StackModel component index, camera-relative model matrix) for every visible component
+    var stackDraws: [(Int, float4x4)] = []
     var shadowExtent: Float? = nil
     // round Earth (TSR scene): world centre of the R⊕ sphere, camera altitude above it, flat-site fade, orbit line
     var shadowCenterWorld: DVec3? = nil           // double-precision shadow centre (used far from the origin)
@@ -156,7 +156,7 @@ struct FrameState {
 /// Pickable / highlightable volume of one TSR part: a capped cylinder a→b in its segment's frame, radius r.
 struct TSRPartVolume {
     var id: String
-    var segment: F9Segment
+    var segment: FlightSegment
     var a: DVec3
     var b: DVec3
     var r: Double

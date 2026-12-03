@@ -1,7 +1,7 @@
 // GameEngine+Reentry.swift — TSR exhaust + reentry effects for the frame: one PlumeInstance per burning engine
 // (tsrPlumes), bow-shock plasma per body (tsrPlasmas), and the plasma trail history / ribbons (updatePlasmaTrails,
 // plasmaTrailInstances, trail glow / smoke curves).
-// Depends on: F9Flight poses + engines, EngineLook, PlumeInstance / PlasmaInstance / TrailInstance (FrameState.swift).
+// Depends on: FlightSim poses + engines, EngineLook, PlumeInstance / PlasmaInstance / TrailInstance (FrameState.swift).
 // Moved verbatim from GameEngine.swift (organize pass); no behaviour change.
 
 import Foundation
@@ -13,10 +13,10 @@ extension GameEngine {
 
     /// One plume per burning engine (all 9 booster engines + the RVac), each from its own sim: on/off, throttle
     /// (plume state), gimbal (exit point swung about the pivot + exhaust axis). Also the per-engine bell glow.
-    func tsrPlumes(_ fl: F9Flight, cam: DVec3, into f: inout FrameState) {
+    func tsrPlumes(_ fl: FlightSim, cam: DVec3, into f: inout FrameState) {
         let poses = fl.segmentPoses()
         let nE = tsrModel.engines.count
-        let iRvac = 1 + nE + 2                       // booster, engines…, interstage, s2, rvac (F9Model.all order)
+        let iRvac = 1 + nE + 2                       // booster, engines…, interstage, s2, rvac (StackModel.all order)
         let rvacIndex = fl.engines.count - 1
         var boosterBurning = 0
         for (k, e) in fl.engines.enumerated() {
@@ -38,7 +38,7 @@ extension GameEngine {
                 if let plan = tsrPlan {
                     if k < plan.engineParts.count { craftGlow[plan.engineParts[k]] = g }
                 } else {
-                    f.f9Glow[comp] = g
+                    f.stackGlow[comp] = g
                 }
             }
             guard s.plume.active > 0.01 || s.plume.flash > 0.01, let pose = poses[e.segment.name] else { continue }
@@ -66,14 +66,14 @@ extension GameEngine {
         if boosterBurning > 1 { f.plume.wallJetRadius *= min(Double(boosterBurning).squareRoot(), 3) }
     }
 
-    /// Reentry heating per hot body (sim F9Body.plasma / leadingTemp / heatFlux / dynamicPressure, visual only): hull
+    /// Reentry heating per hot body (sim FlightBody.plasma / leadingTemp / heatFlux / dynamicPressure, visual only): hull
     /// axis from the body origin (engine end) to its top, the relative airflow, skin temperature; then which draws belong
     /// to which body (segment names) and the plasma trails. All in the pad frame, camera-relative at the end.
-    func tsrPlasmas(_ fl: F9Flight, cam: DVec3, into f: inout FrameState) {
+    func tsrPlasmas(_ fl: FlightSim, cam: DVec3, into f: inout FrameState) {
         var segHeat: [String: Int] = [:]
         for b in fl.bodies where !b.landed && (b.plasma > 0.01 || b.leadingTemp > 650) {
-            let q = F9Frames.padOrientation(b.orientation, time: fl.time)
-            let p = F9Frames.padPosition(b.position, time: fl.time)
+            let q = OrbitFrames.padOrientation(b.orientation, time: fl.time)
+            let p = OrbitFrames.padPosition(b.position, time: fl.time)
             let len: Double = b.length
             let baseW: DVec3 = tsrWorld(p)
             let topW: DVec3 = tsrWorld(p + simd_act(q, DVec3(0, len, 0)))
@@ -85,7 +85,7 @@ extension GameEngine {
             var inst = PlasmaInstance()
             inst.base = (baseW - cam).float
             inst.top = (topW - cam).float
-            inst.radius = small ? 0.3 : Float(b.segments.first?.spec.radius ?? F9Assembly.radius)
+            inst.radius = small ? 0.3 : Float(b.segments.first?.spec.radius ?? StackAssembly.radius)
             inst.strength = Float(min(b.plasma, 1))
             inst.flow = flowPad.float
             inst.speedKms = Float(vl / 1000)
@@ -103,7 +103,7 @@ extension GameEngine {
             f.plasmas.append(inst)
             for sg in b.segments { segHeat[sg.name] = k }
         }
-        f.f9DrawHeat = f.f9Draws.indices.map { i in
+        f.stackDrawHeat = f.stackDraws.indices.map { i in
             i < tsrComponentSegs.count ? (segHeat[tsrComponentSegs[i]] ?? -1) : -1
         }
         updatePlasmaTrails(fl)
@@ -133,7 +133,7 @@ extension GameEngine {
 
     /// Plasma trail histories: a sample of each glowing body's trailing end every 0.05 s of sim time (pad frame,
     /// double precision), aged out when its glow and smoke are gone. Trails outlive their body (the gas stays in the air).
-    private func updatePlasmaTrails(_ fl: F9Flight) {
+    private func updatePlasmaTrails(_ fl: FlightSim) {
         let now: Double = fl.time
         if now < plasmaTrailTime - 0.5 { plasmaTrails.removeAll() }      // sim reset / new flight
         plasmaTrailTime = now
@@ -144,12 +144,12 @@ extension GameEngine {
             let heat = Float(min(max(b.plasma, 0), 1))
             guard vl > 1 else { continue }
             if heat < 0.02 && plasmaTrails[b.name] == nil { continue }
-            let q = F9Frames.padOrientation(b.orientation, time: now)
-            let p = F9Frames.padPosition(b.position, time: now)
+            let q = OrbitFrames.padOrientation(b.orientation, time: now)
+            let p = OrbitFrames.padPosition(b.position, time: now)
             let len: Double = b.length
             let ua: DVec3 = simd_act(q, DVec3(0, 1, 0))
             let travel: DVec3 = simd_act(q, vb / vl)
-            let R: Double = b.segments.first?.name == "payload" ? 0.3 : (b.segments.first?.spec.radius ?? F9Assembly.radius)
+            let R: Double = b.segments.first?.name == "payload" ? 0.3 : (b.segments.first?.spec.radius ?? StackAssembly.radius)
             let cw: Double = simd_dot(ua, travel)
             let sw: Double = (max(1 - cw * cw, 0)).squareRoot()
             let hAlong: Double = 0.5 * len * abs(cw) + R * sw

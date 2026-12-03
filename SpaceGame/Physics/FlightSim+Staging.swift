@@ -1,13 +1,13 @@
-// F9Flight+Staging.swift — fairing (two clamshell halves hinge open about their base, then fly free: fairingStep,
+// FlightSim+Staging.swift — fairing (two clamshell halves hinge open about their base, then fly free: fairingStep,
 // halfPose, releaseFairing) and staging / deployment (stageSeparation, payloadSeparation).
-// Depends on: F9Body / F9Segment, F9Frames, the bodies list in F9Flight.swift.
-// Naming: "F9*" is the historical name of the TSR / flight sim; F9Flight now flies every craft (see docs/ARCHITECTURE.md).
-// Moved verbatim from F9Flight.swift (organize pass); no behaviour change. Foundation + simd only.
+// Depends on: FlightBody / FlightSegment, OrbitFrames, the bodies list in FlightSim.swift.
+// FlightSim flies every craft: the TSR preset and builder crafts (naming history: docs/ARCHITECTURE.md).
+// Moved verbatim from FlightSim.swift (organize pass); no behaviour change. Foundation + simd only.
 
 import Foundation
 import simd
 
-extension F9Flight {
+extension FlightSim {
 
     // MARK: fairing (two clamshell halves hinge open about their base, then fly free)
 
@@ -32,23 +32,23 @@ extension F9Flight {
     }
 
     /// Hinge pose of a half at opening angle th (segment frame → its place in the upper-stage frame, about the hinge).
-    static func halfPose(side: Double, theta th: Double, radius: Double = F9Assembly.radius) -> (simd_quatd, DVec3) {
+    static func halfPose(side: Double, theta th: Double, radius: Double = StackAssembly.radius) -> (simd_quatd, DVec3) {
         let rot = simd_quatd(angle: -side * th, axis: DVec3(0, 0, 1))
         let hinge = DVec3(side * radius, 0, 0)
         return (rot, hinge - simd_act(rot, hinge))
     }
 
-    private func releaseFairing(_ ub: F9Body) {
+    private func releaseFairing(_ ub: FlightBody) {
         let th = fairingTheta, wrel = fairingRate
         fairing = "separated"
         bodyF = []
         let ubCom = ub.com
         for seg in [segFp, segFm] {
             let side = seg.spec.side
-            let (rot, trans) = F9Flight.halfPose(side: side, theta: th, radius: fairingPlusSpec.radius)
+            let (rot, trans) = FlightSim.halfPose(side: side, theta: th, radius: fairingPlusSpec.radius)
             ub.segments.removeAll { $0 === seg }
             let base = seg.offset + trans
-            let nb = F9Body(name: seg.name, segments: [F9Segment(seg.spec, offset: .zero, fresh: false)])
+            let nb = FlightBody(name: seg.name, segments: [FlightSegment(seg.spec, offset: .zero, fresh: false)])
             nb.orientation = ub.orientation * rot
             nb.position = ub.toWorld(base)
             let comB = base + simd_act(rot, seg.spec.com)
@@ -72,7 +72,7 @@ extension F9Flight {
 
     func stageSeparation() {
         let st = bodies[0]
-        let ub = F9Body(name: "upper", segments: st.segments.filter { $0 !== segB })
+        let ub = FlightBody(name: "upper", segments: st.segments.filter { $0 !== segB })
         for s in ub.segments { s.offset -= DVec3(0, boosterTop, 0) }
         ub.orientation = st.orientation
         ub.position = st.toWorld(DVec3(0, boosterTop, 0))
@@ -99,7 +99,7 @@ extension F9Flight {
     func payloadSeparation() {
         guard let ub = body(of: segU) else { return }
         ub.segments.removeAll { $0 === segP }
-        let pb = F9Body(name: "payload", segments: [F9Segment(payloadSpec, offset: .zero, fresh: false)])
+        let pb = FlightBody(name: "payload", segments: [FlightSegment(payloadSpec, offset: .zero, fresh: false)])
         pb.orientation = ub.orientation
         pb.position = ub.toWorld(segP.offset)
         pb.omega = ub.omega

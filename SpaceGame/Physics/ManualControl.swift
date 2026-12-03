@@ -2,9 +2,9 @@ import Foundation
 import simd
 
 // Manual flight (Juno-style, Ren 2026-12-02): the player's throttle, target attitude (steering rings), roll, RCS
-// translation and stage, read by F9Flight (F9Flight.swift, "manual flight" extension). Foundation + simd only; the
+// translation and stage, read by FlightSim (FlightSim.swift, "manual flight" extension). Foundation + simd only; the
 // renderer (steering rings) and the UI (throttle slider, Stage, AP toggle) read and write it through GameEngine.
-// `F9Flight.manual == nil` is the autopilot path, untouched (the TSR harness cases stay byte-identical).
+// `FlightSim.manual == nil` is the autopilot path, untouched (the TSR harness cases stay byte-identical).
 
 /// What the player commands while the autopilot is off.
 struct ManualInput: Equatable {
@@ -51,7 +51,7 @@ enum ManualTuning {
 }
 
 /// Where a launch happens (sim-side hook for the queued launch-site picker: Earth sites first, other bodies later).
-/// F9Frames still flies from Starbase only; this is the type the picker and a future configurable frame will share.
+/// OrbitFrames still flies from Starbase only; this is the type the picker and a future configurable frame will share.
 struct LaunchLocation: Equatable, Identifiable {
     let id: String
     let name: String
@@ -61,8 +61,8 @@ struct LaunchLocation: Equatable, Identifiable {
     let elevationM: Double
 
     static let starbase = LaunchLocation(id: "starbase", name: "Starbase, Texas", body: "earth",
-                                         latitudeDeg: F9Frames.padLatitude * 180 / Double.pi,
-                                         longitudeDeg: F9Frames.padLongitude * 180 / Double.pi, elevationM: 0)
+                                         latitudeDeg: OrbitFrames.padLatitude * 180 / Double.pi,
+                                         longitudeDeg: OrbitFrames.padLongitude * 180 / Double.pi, elevationM: 0)
     /// Sites the sim can fly from today.
     static let available: [LaunchLocation] = [.starbase]
 }

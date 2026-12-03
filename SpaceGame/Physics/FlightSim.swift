@@ -1,8 +1,8 @@
-// F9Flight.swift — the F9Flight class: stored sim state, init from an F9Design, player API (launch, parts, perform,
+// FlightSim.swift — the FlightSim class: stored sim state, init from a FlightDesign, player API (launch, parts, perform,
 // enable, fairing), the fixed-step main loop (advance → step), bookkeeping (postStep, snapshot) and the renderer API
-// (segmentPoses, engine / thruster states). Extensions: F9Flight+Dynamics, +Staging, +Autopilot, +PEG, +Attitude,
-// +Manual; types: F9Frames.swift, F9Body.swift, F9Telemetry.swift.
-// Naming: "F9*" is the historical name of the TSR / flight sim; F9Flight now flies every craft (see docs/ARCHITECTURE.md).
+// (segmentPoses, engine / thruster states). Extensions: FlightSim+Dynamics, +Staging, +Autopilot, +PEG, +Attitude,
+// +Manual; types: OrbitFrames.swift, FlightBody.swift, FlightTelemetry.swift.
+// FlightSim flies every craft: the TSR preset and builder crafts (naming history: docs/ARCHITECTURE.md).
 
 import Foundation
 import simd
@@ -17,15 +17,15 @@ import simd
 //
 // tools/tsr_harness/tsr_model.py is a line-by-line Python mirror (same constants, same order of operations).
 
-final class F9Flight {
+final class FlightSim {
     static let dt = 0.02
 
     // configuration
-    let boosterSpec: F9Assembly.SegmentSpec
-    let upperSpec: F9Assembly.SegmentSpec
-    let fairingPlusSpec: F9Assembly.SegmentSpec
-    let fairingMinusSpec: F9Assembly.SegmentSpec
-    let payloadSpec: F9Assembly.SegmentSpec
+    let boosterSpec: StackAssembly.SegmentSpec
+    let upperSpec: StackAssembly.SegmentSpec
+    let fairingPlusSpec: StackAssembly.SegmentSpec
+    let fairingMinusSpec: StackAssembly.SegmentSpec
+    let payloadSpec: StackAssembly.SegmentSpec
     /// Stack geometry (segment frames): booster top (= upper base), fairing base and payload base above the upper base.
     let boosterTop: Double
     let fairingBaseY: Double
@@ -36,15 +36,15 @@ final class F9Flight {
     // state
     private(set) var time: Double = 0
     var tLiftoff: Double? = nil
-    private(set) var events: [F9Event] = []
-    var bodies: [F9Body] = []
-    private(set) var engines: [F9Engine] = []
-    private(set) var thrusters: [F9Thruster] = []
-    let segB: F9Segment
-    let segU: F9Segment
-    let segFp: F9Segment
-    let segFm: F9Segment
-    let segP: F9Segment
+    private(set) var events: [FlightEvent] = []
+    var bodies: [FlightBody] = []
+    private(set) var engines: [FlightEngine] = []
+    private(set) var thrusters: [FlightThruster] = []
+    let segB: FlightSegment
+    let segU: FlightSegment
+    let segFp: FlightSegment
+    let segFm: FlightSegment
+    let segP: FlightSegment
     var phase = "idle"
     var phaseT: Double = 0
     var fairing = "attached"      // attached, opening, separated
@@ -54,9 +54,9 @@ final class F9Flight {
     private(set) var fairingT: Double? = nil
     private(set) var fairingBy: String? = nil
     var payloadSep = false
-    let nHat = F9Frames.north0
-    var rT = F9Frames.earthRadius + 275_000
-    let rTNominal = F9Frames.earthRadius + 275_000
+    let nHat = OrbitFrames.north0
+    var rT = OrbitFrames.earthRadius + 275_000
+    let rTNominal = OrbitFrames.earthRadius + 275_000
     var kickT0: Double = 0
     var gammaRef: Double = 0
     private(set) var maxQ: Double = 0
@@ -87,14 +87,14 @@ final class F9Flight {
     private(set) var heatExposedQ: Double? = nil
     private(set) var heatFlags: [String] = []
     var trims: [(String, Double, Double)] = []
-    var bodyB: F9Body? = nil
-    var bodyU: F9Body? = nil
-    var bodyF: [F9Body] = []
-    var bodyP: F9Body? = nil
+    var bodyB: FlightBody? = nil
+    var bodyU: FlightBody? = nil
+    var bodyF: [FlightBody] = []
+    var bodyP: FlightBody? = nil
     /// Snapshots at the key events (telemetry at that instant).
-    var mecoInfo: F9Telemetry? = nil
-    var sesInfo: F9Telemetry? = nil
-    var secoInfo: F9Telemetry? = nil
+    var mecoInfo: FlightTelemetry? = nil
+    var sesInfo: FlightTelemetry? = nil
+    var secoInfo: FlightTelemetry? = nil
     /// Manual flight (ManualControl.swift): nil = the autopilot flies. Set through setAutopilot / the manual API.
     var manual: ManualInput? = nil
     /// Autopilot switched off before liftoff: the hold-down / ignition sequence runs, manual takes over at liftoff.
@@ -105,16 +105,16 @@ final class F9Flight {
     /// Player staged in manual: separation pushers fire at this time (after the booster tail-off).
     var manualSepAt: Double? = nil
     /// Test hooks: (T+ seconds, action) run inside step() once T+ passes.
-    var scheduled: [(Double, (F9Flight) -> Void)] = []
+    var scheduled: [(Double, (FlightSim) -> Void)] = []
     private var accumulator = 0.0
-    /// Renderer position of the pad-frame origin (GameEngine sets F9PadSite.center): the swell is phased in world
+    /// Renderer position of the pad-frame origin (GameEngine sets LaunchPadSite.center): the swell is phased in world
     /// coordinates, so the sim must use the same origin to float on the waves that are drawn.
     var waveOrigin = DVec3.zero
     /// Wave clock: the sim time, so the drawn swell (GameEngine passes tsr.time to the ocean) is the simulated one.
     var waveClock: Double { time }
     /// Water entries since the last takeSplashes() (GameEngine turns them into spray).
-    var splashes: [F9Splash] = []
-    func takeSplashes() -> [F9Splash] { defer { splashes = [] }; return splashes }
+    var splashes: [FlightSplash] = []
+    func takeSplashes() -> [FlightSplash] { defer { splashes = [] }; return splashes }
 
     // PEG state
     struct PEG {
@@ -124,7 +124,7 @@ final class F9Flight {
     var peg = PEG()
 
     /// The TSR (default) or a builder craft mapped onto the same two-stage + fairing + payload layout (CraftFlight).
-    init(design: F9Design = F9Design.tsr()) {
+    init(design: FlightDesign = FlightDesign.tsr()) {
         boosterSpec = design.booster
         upperSpec = design.upper
         fairingPlusSpec = design.fairingPlus
@@ -133,45 +133,45 @@ final class F9Flight {
         boosterTop = design.boosterTop
         fairingBaseY = design.fairingBaseY
         payloadBaseY = design.payloadBaseY
-        segB = F9Segment(boosterSpec, offset: .zero)
-        segU = F9Segment(upperSpec, offset: DVec3(0, boosterTop, 0))
-        segFp = F9Segment(fairingPlusSpec, offset: DVec3(0, boosterTop + fairingBaseY, 0))
-        segFm = F9Segment(fairingMinusSpec, offset: DVec3(0, boosterTop + fairingBaseY, 0))
-        segP = F9Segment(payloadSpec, offset: DVec3(0, boosterTop + payloadBaseY, 0))
-        let stack = F9Body(name: "stack", segments: [segB, segU, segFp, segFm, segP])
+        segB = FlightSegment(boosterSpec, offset: .zero)
+        segU = FlightSegment(upperSpec, offset: DVec3(0, boosterTop, 0))
+        segFp = FlightSegment(fairingPlusSpec, offset: DVec3(0, boosterTop + fairingBaseY, 0))
+        segFm = FlightSegment(fairingMinusSpec, offset: DVec3(0, boosterTop + fairingBaseY, 0))
+        segP = FlightSegment(payloadSpec, offset: DVec3(0, boosterTop + payloadBaseY, 0))
+        let stack = FlightBody(name: "stack", segments: [segB, segU, segFp, segFm, segP])
         bodies = [stack]
         let r3 = EngineModel.raptor3.def          // one engine source (EngineLook.swift)
-        for s in boosterSpec.engines { engines.append(F9Engine(slot: s, segment: segB, def: s.def ?? r3)) }
-        for s in upperSpec.engines { engines.append(F9Engine(slot: s, segment: segU, def: s.def ?? EngineModel.raptor3Vac.def)) }
-        for t in boosterSpec.rcs { thrusters.append(F9Thruster(spec: t, segment: segB)) }
-        for t in upperSpec.rcs { thrusters.append(F9Thruster(spec: t, segment: segU)) }
+        for s in boosterSpec.engines { engines.append(FlightEngine(slot: s, segment: segB, def: s.def ?? r3)) }
+        for s in upperSpec.engines { engines.append(FlightEngine(slot: s, segment: segU, def: s.def ?? EngineModel.raptor3Vac.def)) }
+        for t in boosterSpec.rcs { thrusters.append(FlightThruster(spec: t, segment: segB)) }
+        for t in upperSpec.rcs { thrusters.append(FlightThruster(spec: t, segment: segU)) }
         placeOnPad(stack, 0)
         stack.held = true
-        stack.altitude = simd_length(stack.comWorld) - F9Frames.earthRadius
+        stack.altitude = simd_length(stack.comWorld) - OrbitFrames.earthRadius
     }
 
     // MARK: helpers
 
     var tPlus: Double? { tLiftoff.map { time - $0 } }
-    var stack: F9Body { bodies[0] }
-    var rvac: F9Engine { engines[engines.count - 1] }
-    var boosterEngines: [F9Engine] { engines.filter { $0.segment === segB } }
-    func body(of s: F9Segment) -> F9Body? { bodies.first { $0.contains(s) } }
-    func engine(_ id: String) -> F9Engine? { engines.first { $0.id == id } }
+    var stack: FlightBody { bodies[0] }
+    var rvac: FlightEngine { engines[engines.count - 1] }
+    var boosterEngines: [FlightEngine] { engines.filter { $0.segment === segB } }
+    func body(of s: FlightSegment) -> FlightBody? { bodies.first { $0.contains(s) } }
+    func engine(_ id: String) -> FlightEngine? { engines.first { $0.id == id } }
     /// The vehicle the player follows: the stack, then the upper stage, then (after deployment) still the upper stage.
-    var activeBody: F9Body { body(of: segU) ?? bodies[0] }
+    var activeBody: FlightBody { body(of: segU) ?? bodies[0] }
 
     func event(_ kind: String, _ text: String) {
-        events.append(F9Event(time: time, tPlus: tPlus, kind: kind, text: text))
+        events.append(FlightEvent(time: time, tPlus: tPlus, kind: kind, text: text))
     }
 
-    func placeOnPad(_ b: F9Body, _ t: Double) {
-        let th = F9Frames.earthRate * t
-        let up = F9Frames.rotZ(th, F9Frames.up0)
-        b.orientation = simd_quatd(angle: th, axis: DVec3(0, 0, 1)) * F9Frames.qPad0
-        b.position = up * (F9Frames.earthRadius + F9Frames.mountHeight)
-        b.velocity = simd_cross(DVec3(0, 0, F9Frames.earthRate), b.comWorld)
-        b.omega = simd_act(b.orientation.inverse, DVec3(0, 0, F9Frames.earthRate))
+    func placeOnPad(_ b: FlightBody, _ t: Double) {
+        let th = OrbitFrames.earthRate * t
+        let up = OrbitFrames.rotZ(th, OrbitFrames.up0)
+        b.orientation = simd_quatd(angle: th, axis: DVec3(0, 0, 1)) * OrbitFrames.qPad0
+        b.position = up * (OrbitFrames.earthRadius + OrbitFrames.mountHeight)
+        b.velocity = simd_cross(DVec3(0, 0, OrbitFrames.earthRate), b.comWorld)
+        b.omega = simd_act(b.orientation.inverse, DVec3(0, 0, OrbitFrames.earthRate))
     }
 
     func planeFrame(_ r: DVec3) -> (DVec3, DVec3) {
@@ -179,8 +179,8 @@ final class F9Flight {
         return (rhat, simd_normalize(simd_cross(nHat, rhat)))
     }
 
-    func airVelocity(_ b: F9Body) -> DVec3 {
-        b.velocity - simd_cross(DVec3(0, 0, F9Frames.earthRate), b.comWorld)
+    func airVelocity(_ b: FlightBody) -> DVec3 {
+        b.velocity - simd_cross(DVec3(0, 0, OrbitFrames.earthRate), b.comWorld)
     }
 
     // MARK: player API
@@ -192,15 +192,15 @@ final class F9Flight {
     }
 
     /// Every part the player can act on, with its state and the actions that fit it now.
-    var parts: [F9PartInfo] {
-        var out: [F9PartInfo] = []
+    var parts: [FlightPartInfo] {
+        var out: [FlightPartInfo] = []
         let boosting = ["vertical", "pitchKick", "gravityTurn", "guidedAscent", "manual"].contains(phase)
         for e in engines {
             let st: String = !e.enabled ? "disabled" : (e.running ? "running" : (e.sim.phase == .safed ? "off" : e.sim.phase.rawValue))
             let isB = e.segment === segB
             let attached = body(of: e.segment).map { !$0.landed } ?? false
             let name = isB ? (e.slot.ring ? "Booster ring engine \(e.id.split(separator: ".").last ?? "")" : "Booster centre engine") : "Upper-stage RVac"
-            var acts: [F9PartInfo.Action] = []
+            var acts: [FlightPartInfo.Action] = []
             if attached {
                 acts.append(e.enabled ? .disable : .enable)
                 if e.enabled && e.throttleLimit > e.sim.def.minThrottle + 1e-6 { acts.append(.lowerThrottle) }
@@ -209,14 +209,14 @@ final class F9Flight {
             }
             var lim = e.throttleLimit < 1 ? String(format: " · limit %.0f%%", max(e.throttleLimit, e.sim.def.minThrottle) * 100) : ""
             lim += String(format: " · %.0f kN", e.sim.thrust / 1000) + (e.gimbalLocked ? " · gimbal locked" : "")
-            out.append(F9PartInfo(id: e.id, kind: "engine", name: name, state: st + lim, enabled: e.enabled, actions: acts))
+            out.append(FlightPartInfo(id: e.id, kind: "engine", name: name, state: st + lim, enabled: e.enabled, actions: acts))
         }
         let bOn = boosterEngines.filter { $0.enabled }.count
-        out.append(F9PartInfo(id: "booster.skirt", kind: "skirt", name: "Booster engine skirt (9 engines)",
+        out.append(FlightPartInfo(id: "booster.skirt", kind: "skirt", name: "Booster engine skirt (9 engines)",
                               state: "\(boosterEngines.filter { $0.running }.count) running · \(bOn) enabled", enabled: bOn > 0,
                               actions: (body(of: segB).map { !$0.landed } ?? false) ? [bOn > 0 ? .disable : .enable] : []))
         for t in thrusters {
-            out.append(F9PartInfo(id: t.id, kind: "rcs", name: "RCS " + t.id, state: t.enabled ? (t.duty > 0 ? "firing" : "ready") : "valve closed",
+            out.append(FlightPartInfo(id: t.id, kind: "rcs", name: "RCS " + t.id, state: t.enabled ? (t.duty > 0 ? "firing" : "ready") : "valve closed",
                                   enabled: t.enabled, actions: t.enabled ? [.disable, .closeValve] : [.enable]))
         }
         for (seg, pre) in [(segB, "booster"), (segU, "upper")] {
@@ -226,16 +226,16 @@ final class F9Flight {
                 let id = pre + (ox ? ".lox" : ".ch4")
                 let name = (pre == "booster" ? "Booster " : "Upper-stage ") + (ox ? "LOX tank" : "CH4 tank")
                 let st = String(format: "%.1f t%@", mass / 1000, venting ? " · VENTING" : "")
-                out.append(F9PartInfo(id: id, kind: "tank", name: name, state: st, enabled: true,
+                out.append(FlightPartInfo(id: id, kind: "tank", name: name, state: st, enabled: true,
                                       actions: venting ? [.closeValve] : (mass > 1 ? [.vent] : [])))
             }
         }
-        out.append(F9PartInfo(id: "interstage", kind: "interstage", name: "Interstage (stage separation)",
+        out.append(FlightPartInfo(id: "interstage", kind: "interstage", name: "Interstage (stage separation)",
                               state: bodyU == nil ? "attached" : "separated", enabled: true,
                               actions: (bodyU == nil && boosting) ? [.separate] : []))
-        out.append(F9PartInfo(id: "fairing", kind: "fairing", name: "Payload fairing", state: fairing, enabled: true,
+        out.append(FlightPartInfo(id: "fairing", kind: "fairing", name: "Payload fairing", state: fairing, enabled: true,
                               actions: fairing == "attached" ? [.separate] : []))
-        out.append(F9PartInfo(id: "payload", kind: "payload", name: "Banana (5 t)", state: payloadSep ? "deployed" : "attached", enabled: true,
+        out.append(FlightPartInfo(id: "payload", kind: "payload", name: "Banana (5 t)", state: payloadSep ? "deployed" : "attached", enabled: true,
                               actions: canDeployPayload ? [.deploy] : []))
         return out
     }
@@ -247,7 +247,7 @@ final class F9Flight {
 
     /// Apply a player action to a part id. Returns false when the action is not available.
     @discardableResult
-    func perform(_ action: F9PartInfo.Action, on id: String) -> Bool {
+    func perform(_ action: FlightPartInfo.Action, on id: String) -> Bool {
         switch action {
         case .enable:
             if id == "booster.skirt" { for e in boosterEngines { _ = setEnabled(e.id, true) }; return true }
@@ -258,7 +258,7 @@ final class F9Flight {
         case .lowerThrottle:
             guard let e = engine(id), e.enabled else { return false }
             let floor = e.sim.def.minThrottle
-            let stepped: Double = ((e.throttleLimit - F9Tuning.throttleLimitStep) * 10).rounded() / 10
+            let stepped: Double = ((e.throttleLimit - GuidanceTuning.throttleLimitStep) * 10).rounded() / 10
             e.throttleLimit = max(floor, stepped)
             event("replan", String(format: "%@ throttle limit %.0f%%: guidance re-plans (others throttle up, burn re-predicted)",
                                    id, e.throttleLimit * 100))
@@ -309,7 +309,7 @@ final class F9Flight {
     }
 
     /// Tank part id ("booster.lox", "upper.ch4", …) → its segment and whether it is the LOX tank.
-    private func tank(_ id: String) -> (seg: F9Segment, lox: Bool)? {
+    private func tank(_ id: String) -> (seg: FlightSegment, lox: Bool)? {
         switch id {
         case "booster.lox": return (segB, true)
         case "booster.ch4": return (segB, false)
@@ -357,19 +357,19 @@ final class F9Flight {
     func advance(_ dt: Double) {
         accumulator += dt
         var n = 0
-        while accumulator >= F9Flight.dt && n < 2000 {
+        while accumulator >= FlightSim.dt && n < 2000 {
             step()
-            accumulator -= F9Flight.dt
+            accumulator -= FlightSim.dt
             n += 1
         }
     }
 
     func step() {
-        let dt = F9Flight.dt
+        let dt = FlightSim.dt
         time += dt
         phaseT += dt
         if let tp = tPlus {
-            var keep: [(Double, (F9Flight) -> Void)] = []
+            var keep: [(Double, (FlightSim) -> Void)] = []
             let due = scheduled
             scheduled = []
             for item in due { if tp >= item.0 { item.1(self) } else { keep.append(item) } }
@@ -384,7 +384,7 @@ final class F9Flight {
             e.sim.throttleCmd = min(e.sim.throttleCmd, lim)
         }
         for seg in [segB, segU] {
-            let dm: Double = F9Tuning.ventRate * dt
+            let dm: Double = GuidanceTuning.ventRate * dt
             if seg.loxVent { seg.lox = max(0, seg.lox - dm); if seg.lox <= 0 { seg.loxVent = false } }
             if seg.ch4Vent { seg.ch4 = max(0, seg.ch4 - dm); if seg.ch4 <= 0 { seg.ch4Vent = false } }
         }
@@ -422,7 +422,7 @@ final class F9Flight {
         }
         if maxQ > 0 && b.dynamicPressure < 0.8 * maxQ && !maxQEventDone && phase != "prelaunch" {
             maxQEventDone = true
-            events.append(F9Event(time: time, tPlus: maxQT, kind: "maxQ", text: String(format: "Max-Q %.1f kPa at %.1f km", maxQ / 1000, maxQAlt / 1000)))
+            events.append(FlightEvent(time: time, tPlus: maxQT, kind: "maxQ", text: String(format: "Max-Q %.1f kPa at %.1f km", maxQ / 1000, maxQAlt / 1000)))
         }
         if (fairing == "separated" || fairing == "opening") && !payloadSep {
             let rho = Atmosphere.sample(altitude: b.altitude).density
@@ -432,22 +432,22 @@ final class F9Flight {
             var flux = min(sg, fmh)
             if fairing == "opening" { flux *= 0.3 }
             heatPeakFlux = max(heatPeakFlux, flux)
-            heatLoad += flux * F9Flight.dt
+            heatLoad += flux * FlightSim.dt
             let sigma = 5.670374e-8
             let t4 = heatSkinT * heatSkinT * heatSkinT * heatSkinT
             let net: Double = flux - 0.9 * sigma * t4 + 0.9 * sigma * 250.0 * 250.0 * 250.0 * 250.0
-            heatSkinT += net / (950 * 3600 * 0.003) * F9Flight.dt       // banana peel: 3 mm, 950 kg/m³, cp 3600
+            heatSkinT += net / (950 * 3600 * 0.003) * FlightSim.dt       // banana peel: 3 mm, 950 kg/m³, cp 3600
             heatPeakSkinT = max(heatPeakSkinT, heatSkinT)
-            if flux > F9Tuning.fmhLimit && !heatFlags.contains("FMH_LIMIT_EXCEEDED") { heatFlags.append("FMH_LIMIT_EXCEEDED") }
+            if flux > GuidanceTuning.fmhLimit && !heatFlags.contains("FMH_LIMIT_EXCEEDED") { heatFlags.append("FMH_LIMIT_EXCEEDED") }
             if heatSkinT > 373 && !heatFlags.contains("PEEL_SCORCHED") { heatFlags.append("PEEL_SCORCHED"); event("payloadHeat", "Payload skin > 100 C") }
             if heatSkinT > 600 && !heatFlags.contains("PAYLOAD_CHARRED") { heatFlags.append("PAYLOAD_CHARRED"); event("payloadHeat", "Payload skin > 600 K") }
         }
     }
 
     /// Telemetry of a body (the active vehicle unless given).
-    func snapshot(_ bIn: F9Body? = nil) -> F9Telemetry {
+    func snapshot(_ bIn: FlightBody? = nil) -> FlightTelemetry {
         let b = bIn ?? activeBody
-        var t = F9Telemetry()
+        var t = FlightTelemetry()
         t.phase = phase
         t.tPlus = tPlus
         t.stage = b.contains(segB) ? 1 : 2
@@ -457,9 +457,9 @@ final class F9Flight {
         let vrel = airVelocity(b)
         t.speedRelative = simd_length(vrel)
         t.verticalSpeed = simd_dot(b.velocity, simd_normalize(comW))
-        let pad0 = F9Frames.rotZ(F9Frames.earthRate * time, F9Frames.up0)
-        t.downrange = F9Frames.earthRadius * acos(clampd(simd_dot(simd_normalize(comW), pad0), -1, 1))
-        let ap = F9Frames.apsides(comW, b.velocity)
+        let pad0 = OrbitFrames.rotZ(OrbitFrames.earthRate * time, OrbitFrames.up0)
+        t.downrange = OrbitFrames.earthRadius * acos(clampd(simd_dot(simd_normalize(comW), pad0), -1, 1))
+        let ap = OrbitFrames.apsides(comW, b.velocity)
         t.apoapsis = ap.apoapsis
         t.periapsis = ap.periapsis
         let hl = simd_length(ap.h)
@@ -472,14 +472,14 @@ final class F9Flight {
         t.ambientTemperature = b.ambient.temperature
         t.ambientPressure = b.ambient.pressure
         t.ambientDensity = b.ambient.density
-        t.relativeHumidity = F9Tuning.relativeHumidity(b.altitude)
+        t.relativeHumidity = GuidanceTuning.relativeHumidity(b.altitude)
         t.freestreamBody = -b.vRelBody
-        t.freestreamPad = F9Frames.padVector(-vrel, time: time)
+        t.freestreamPad = OrbitFrames.padVector(-vrel, time: time)
         t.boosterPropellant = segB.lox + segB.ch4
         t.upperPropellant = segU.lox + segU.ch4
         t.boosterN2 = segB.n2
         t.upperN2 = segU.n2
-        t.targetAltitude = rT - F9Frames.earthRadius
+        t.targetAltitude = rT - OrbitFrames.earthRadius
         t.shortfall = shortfall
         t.fairing = fairing
         t.payloadPeakHeatFlux = heatPeakFlux
@@ -499,13 +499,13 @@ final class F9Flight {
     func segmentPoses() -> [String: Pose] {
         var out: [String: Pose] = [:]
         for b in bodies {
-            let q = F9Frames.padOrientation(b.orientation, time: time)
-            let p = F9Frames.padPosition(b.position, time: time)
+            let q = OrbitFrames.padOrientation(b.orientation, time: time)
+            let p = OrbitFrames.padPosition(b.position, time: time)
             for s in b.segments {
                 var off = s.offset
                 var rot = s.rotation
                 if fairing == "opening" && (s === segFp || s === segFm) {
-                    let (hr, ht) = F9Flight.halfPose(side: s.spec.side, theta: fairingTheta, radius: fairingPlusSpec.radius)
+                    let (hr, ht) = FlightSim.halfPose(side: s.spec.side, theta: fairingTheta, radius: fairingPlusSpec.radius)
                     off = s.offset + ht
                     rot = hr * s.rotation
                 }
@@ -516,11 +516,11 @@ final class F9Flight {
     }
 
     /// Pad-frame CoM of the active vehicle (camera target).
-    var activeCoMPad: DVec3 { F9Frames.padPosition(activeBody.comWorld, time: time) }
+    var activeCoMPad: DVec3 { OrbitFrames.padPosition(activeBody.comWorld, time: time) }
 
-    var engineStates: [F9EngineState] {
+    var engineStates: [FlightEngineState] {
         engines.map { e in
-            F9EngineState(id: e.id, segment: e.segment.name, on: e.sim.combustion > 0.05, phase: e.sim.phase,
+            FlightEngineState(id: e.id, segment: e.segment.name, on: e.sim.combustion > 0.05, phase: e.sim.phase,
                           throttle: e.sim.throttleActualValue, thrust: e.sim.thrust,
                           gimbalPitch: e.sim.gimbal.pitch, gimbalYaw: e.sim.gimbal.yaw)
         }

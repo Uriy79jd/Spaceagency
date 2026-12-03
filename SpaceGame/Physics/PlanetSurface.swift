@@ -15,7 +15,7 @@ import simd
 // where this fuses).
 
 enum PlanetSurface {
-    static let radius = F9Frames.earthRadius              // 6,371,000 m, datum = mean sea level
+    static let radius = OrbitFrames.earthRadius              // 6,371,000 m, datum = mean sea level
     /// Continent value threshold: ~29 % of the sphere is land (calibrated in planet_surface.py, 400k samples).
     static let landThreshold: Float = 0.524
     /// Coastline at the pad (Starbase style): a straight beach 420 m from the pad centre toward bearing ~153°
@@ -256,7 +256,7 @@ enum PlanetSurface {
         return d
     }
 
-    /// Wave clock shared by the sim (F9Water) and the renderer: plain sim time (phases are Double, nothing wraps).
+    /// Wave clock shared by the sim (FlightWater) and the renderer: plain sim time (phases are Double, nothing wraps).
     static func waveTime(_ t: Double) -> Double { t }
 
     /// Water surface height above sea level (m) at world point p (rest-position approximation, < 0.3 m error).

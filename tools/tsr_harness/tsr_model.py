@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Python mirror of the TSR ("The Stainless Rocket") launch-to-orbit simulation (SpaceGame/Physics/F9Flight.swift,
-SpaceGame/Parts/F9Assembly.swift).
+"""Python mirror of the TSR ("The Stainless Rocket") launch-to-orbit simulation (SpaceGame/Physics/FlightSim.swift,
+SpaceGame/Parts/StackAssembly.swift).
 
 Same equations, same constants, same order of operations as the Swift code, so the numbers this prints are the numbers
 the Swift harness (tools/tsr_harness/main.swift) is expected to print. Pure Python 3, no numpy.
@@ -60,7 +60,7 @@ def qaxis(angle, axis):
     s = math.sin(angle / 2)
     return (axis[0] * s, axis[1] * s, axis[2] * s, math.cos(angle / 2))
 def quat_from_basis(xa, ya, za):
-    """Rotation whose columns are the images of body x, y, z (Swift: F9Frames.quatFromBasis)."""
+    """Rotation whose columns are the images of body x, y, z (Swift: OrbitFrames.quatFromBasis)."""
     m00, m10, m20 = xa; m01, m11, m21 = ya; m02, m12, m22 = za
     tr = m00 + m11 + m22
     if tr > 0:
@@ -255,7 +255,7 @@ class Raptor:
         return max(mom + (pe - self.pa) * self.exitArea, 0.72 * mom)
 
 # ----------------------------------------------------------------------------------------------------------------------
-# Vehicle geometry / parts (mirror of F9Assembly.swift + the PartLibrary templates it uses)
+# Vehicle geometry / parts (mirror of StackAssembly.swift + the PartLibrary templates it uses)
 # ----------------------------------------------------------------------------------------------------------------------
 STEEL = 7900.0
 R = 2.9                      # stage radius (5.8 m diameter)
@@ -374,7 +374,7 @@ RCS_PORT_TANGENT = 0.30
 RCS_PORT_AXIAL = 0.36
 
 def rcs_port(a, j, y, r=R):
-    """Mirror of F9Assembly.rcsPort: flush port j (0 +t, 1 -t, 2 +y, 3 -y) of the pod at angle a (skin position, exhaust)."""
+    """Mirror of StackAssembly.rcsPort: flush port j (0 +t, 1 -t, 2 +y, 3 -y) of the pod at angle a (skin position, exhaust)."""
     rad = (math.cos(a), 0.0, math.sin(a)); tan = (math.sin(a), 0.0, -math.cos(a))
     if j in (0, 1):
         s = 1.0 if j == 0 else -1.0
@@ -396,7 +396,7 @@ def build_booster():
         if k == 0: x, z = 0.0, 0.0
         else:
             a = (k - 1) * math.pi / 4
-            x, z = RING_R * math.sin(a), RING_R * math.cos(a)     # same layout as F9Mesh (ring starts on +Z)
+            x, z = RING_R * math.sin(a), RING_R * math.cos(a)     # same layout as StackMesh (ring starts on +Z)
         place(items, t_raptor(), (x, 0, z))
         engines.append(dict(id="booster.engine.%d" % k, pivot=(x, B_ENGINE_PIVOT_Y, z), exit=(x, -3.10, z),
                             ring=k > 0, maxDeg=8.0 if k == 0 else 6.0))
@@ -446,7 +446,7 @@ def build_payload():
     return dict(name="payload", dry=(m, c, I), engines=[], rcs=[], length=BANANA_L)
 
 # ----------------------------------------------------------------------------------------------------------------------
-# Earth / frames (mirror of F9Frames)
+# Earth / frames (mirror of OrbitFrames)
 # ----------------------------------------------------------------------------------------------------------------------
 MU = 398600.4418e9
 RE = 6_371_000.0
@@ -1449,7 +1449,7 @@ class Sim:
 
     def rcs_alpha(self, b):
         """Angular acceleration (body x, y, z) the RCS of body b can give in either direction (0.35 x the one-sided
-        torque capacity: a request on the pitch/yaw diagonal still fits without saturating every port). Mirror of F9Flight.rcsAngularAuthority."""
+        torque capacity: a request on the pitch/yaw diagonal still fits without saturating every port). Mirror of FlightSim.rcsAngularAuthority."""
         m, com, I = b.mp
         pos = [0.0, 0.0, 0.0]; neg = [0.0, 0.0, 0.0]
         for k in self.rcs_order:
@@ -1509,7 +1509,7 @@ class Sim:
     def allocate_rcs_direct(self, b, tau):
         """Fuel-lean RCS allocation (spent booster): fire the ports whose torque points along the wanted torque
         (>= BOOSTER_RCS_SELECT of the best one), all at one duty that gives |tau|; the small net side force and
-        cross-axis leakage are left to the next step. Mirror of F9Flight.allocateRCSDirect."""
+        cross-axis leakage are left to the next step. Mirror of FlightSim.allocateRCSDirect."""
         m, com, I = b.mp
         act = [k for k in self.rcs_order if self.rcs[k]["seg"] in b.segments]
         for k in act: self.rcs[k]["duty"] = 0.0
@@ -1665,7 +1665,7 @@ class Sim:
         out["trims"] = self.trimInfo
         return out
 
-# guidance constants (Swift: F9Tuning)
+# guidance constants (Swift: GuidanceTuning)
 KICK_ANGLE = 5.0 * math.pi / 180
 KICK_RATE = 0.6 * math.pi / 180
 GAMMA_MECO = 13.0

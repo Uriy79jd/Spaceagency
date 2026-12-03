@@ -1,16 +1,16 @@
 import Foundation
 import simd
 
-// Solid-ground contact for F9Flight bodies (Foundation + simd only).
+// Solid-ground contact for FlightSim bodies (Foundation + simd only).
 // The planet is solid everywhere: dry land and the seafloor are one surface, PlanetSurface.groundClearance /
-// groundNormal, the same query the terrain mesh is built from. Water is a separate system (F9Water) layered on top.
+// groundNormal, the same query the terrain mesh is built from. Water is a separate system (FlightWater) layered on top.
 //
-// Frames: F9Flight integrates in ECI (Earth spins about +z at F9Frames.earthRate). PlanetSurface works in the
+// Frames: FlightSim integrates in ECI (Earth spins about +z at OrbitFrames.earthRate). PlanetSurface works in the
 // Earth-fixed, Earth-centred pad frame (x east, y up, z south at the pad). Contact velocities are measured relative
 // to the rotating ground (v − ωE × r), so friction drags a body into co-rotation; once it is still it sleeps on an
-// Earth-fixed pose (F9Body.rest*) and is carried round with the Earth exactly (no drift).
+// Earth-fixed pose (FlightBody.rest*) and is carried round with the Earth exactly (no drift).
 
-enum F9Ground {
+enum FlightGround {
     /// Penalty spring per contact point: natural frequency for the point's effective mass (rad/s). ω·dt = 0.4 at
     /// 50 Hz (≈ 0.8 with four points carrying).
     static let omega0 = 20.0
@@ -30,36 +30,36 @@ enum F9Ground {
     /// Rolling resistance (sand / sediment): round bodies stop on slopes below ~3.4° and can sleep.
     static let rollingResistance = 0.06
 
-    static var earthW: DVec3 { DVec3(0, 0, F9Frames.earthRate) }
+    static var earthW: DVec3 { DVec3(0, 0, OrbitFrames.earthRate) }
 
     // MARK: frames
 
     /// ECI point → Earth-fixed, Earth-centred pad frame (what PlanetSurface takes).
     static func earthFixed(_ p: DVec3, time t: Double) -> DVec3 {
-        F9Frames.padPosition(p, time: t) + DVec3(0, F9Frames.earthRadius, 0)
+        OrbitFrames.padPosition(p, time: t) + DVec3(0, OrbitFrames.earthRadius, 0)
     }
 
-    /// Earth-fixed pad-frame vector → ECI vector (inverse of F9Frames.padVector).
+    /// Earth-fixed pad-frame vector → ECI vector (inverse of OrbitFrames.padVector).
     static func eciVector(_ v: DVec3, time t: Double) -> DVec3 {
-        let e = F9Frames.east0 * v.x + F9Frames.up0 * v.y + F9Frames.south0 * v.z
-        return F9Frames.rotZ(F9Frames.earthRate * t, e)
+        let e = OrbitFrames.east0 * v.x + OrbitFrames.up0 * v.y + OrbitFrames.south0 * v.z
+        return OrbitFrames.rotZ(OrbitFrames.earthRate * t, e)
     }
 
     /// Earth-fixed, Earth-centred pad-frame point → ECI.
     static func eciPoint(_ q: DVec3, time t: Double) -> DVec3 {
-        eciVector(q - DVec3(0, F9Frames.earthRadius, 0), time: t) + F9Frames.rotZ(F9Frames.earthRate * t, F9Frames.up0) * F9Frames.earthRadius
+        eciVector(q - DVec3(0, OrbitFrames.earthRadius, 0), time: t) + OrbitFrames.rotZ(OrbitFrames.earthRate * t, OrbitFrames.up0) * OrbitFrames.earthRadius
     }
 
     // MARK: geometry
 
     /// Hull radius of a segment (m).
-    static func radius(_ s: F9Segment) -> Double {
-        s.spec.name == "payload" && s.spec.radius < 0.05 ? F9Assembly.bananaLength * 0.1 : s.spec.radius
+    static func radius(_ s: FlightSegment) -> Double {
+        s.spec.name == "payload" && s.spec.radius < 0.05 ? StackAssembly.bananaLength * 0.1 : s.spec.radius
     }
 
     /// Contact points of a segment in the BODY frame: a ring of 4 at the base and at the top of its hull cylinder
     /// (convex hull of a cylinder is its two end rings). Fairing halves keep only their own side's outer points.
-    static func contactPoints(_ s: F9Segment) -> [DVec3] {
+    static func contactPoints(_ s: FlightSegment) -> [DVec3] {
         let r = radius(s), L = s.spec.length
         var out: [DVec3] = []
         for y in [0.0, L] {
@@ -85,7 +85,7 @@ enum F9Ground {
     /// `extAccel`: ECI acceleration from every non-contact force (gravity, thrust, aero, water), so friction and
     /// rolling resistance can hold a body still against it (static hold: no creep, so it can sleep).
     /// The separating speed a point gets is capped at restitution × the episode's approach speed.
-    static func contact(_ b: F9Body, time t: Double, extAccel: DVec3 = .zero) -> Result {
+    static func contact(_ b: FlightBody, time t: Double, extAccel: DVec3 = .zero) -> Result {
         var res = Result()
         // highest ground is ~1.5 km: skip the terrain queries while the whole body is well above it
         if b.altitude - b.length > 2_000 { return res }
@@ -122,7 +122,7 @@ enum F9Ground {
         // pass 2: each point carries 1/N of its effective mass, so the body's total contact frequency stays ω0
         // however many points touch (8 coincident points on the banana would otherwise be √8 × stiffer)
         let share = 1 / Double(hits.count)
-        let dt = F9Flight.dt
+        let dt = FlightSim.dt
         var mRoll = 0.0
         var nSum = DVec3.zero
         for h in hits {
@@ -170,26 +170,26 @@ enum F9Ground {
     // MARK: sleeping on the rotating Earth
 
     /// Velocity of the CoM relative to the ground, and angular rate relative to the Earth (rad/s).
-    static func relativeMotion(_ b: F9Body) -> (Double, Double) {
+    static func relativeMotion(_ b: FlightBody) -> (Double, Double) {
         let v = simd_length(b.velocity - simd_cross(earthW, b.comWorld))
         let w = simd_length(simd_act(b.orientation, b.omega) - earthW)
         return (v, w)
     }
 
     /// Freeze the body's current pose in the Earth-fixed frame.
-    static func sleep(_ b: F9Body, time t: Double) {
+    static func sleep(_ b: FlightBody, time t: Double) {
         b.resting = true
-        b.restPosition = F9Frames.padPosition(b.position, time: t)
-        b.restOrientation = F9Frames.padOrientation(b.orientation, time: t)
+        b.restPosition = OrbitFrames.padPosition(b.position, time: t)
+        b.restOrientation = OrbitFrames.padOrientation(b.orientation, time: t)
         carry(b, time: t)
     }
 
     /// Place a sleeping body on its Earth-fixed pose at time t (co-rotating with the Earth).
-    static func carry(_ b: F9Body, time t: Double) {
-        b.orientation = simd_quatd(angle: F9Frames.earthRate * t, axis: DVec3(0, 0, 1)) * F9Frames.qPad0 * b.restOrientation
-        b.position = eciVector(b.restPosition, time: t) + F9Frames.rotZ(F9Frames.earthRate * t, F9Frames.up0) * F9Frames.earthRadius
+    static func carry(_ b: FlightBody, time t: Double) {
+        b.orientation = simd_quatd(angle: OrbitFrames.earthRate * t, axis: DVec3(0, 0, 1)) * OrbitFrames.qPad0 * b.restOrientation
+        b.position = eciVector(b.restPosition, time: t) + OrbitFrames.rotZ(OrbitFrames.earthRate * t, OrbitFrames.up0) * OrbitFrames.earthRadius
         b.velocity = simd_cross(earthW, b.comWorld)
         b.omega = simd_act(b.orientation.inverse, earthW)
-        b.altitude = simd_length(b.comWorld) - F9Frames.earthRadius
+        b.altitude = simd_length(b.comWorld) - OrbitFrames.earthRadius
     }
 }

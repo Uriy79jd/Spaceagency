@@ -19,14 +19,14 @@ extension Renderer {
             if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { siteMeshes.append(m) }
         }
         for part in LaunchPadMesh.build() {
-            if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { f9PadMeshes.append(m) }
+            if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { launchPadMeshes.append(m) }
         }
         for comp in engine.tsrModel.all {
             var ms: [GPUMesh] = []
             for part in comp.parts {
                 if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { ms.append(m) }
             }
-            f9ComponentMeshes.append((ms, comp.doubleSided))
+            stackComponentMeshes.append((ms, comp.doubleSided))
         }
         let tv1 = TV1Mesh.build()
         for (i, (part, twoSided)) in tv1.parts.enumerated() {

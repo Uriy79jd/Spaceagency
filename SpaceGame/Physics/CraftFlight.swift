@@ -1,7 +1,7 @@
 import Foundation
 import simd
 
-/// Builder craft → F9Flight (Foundation + simd). The flight sim flies a two-stage stack + two fairing halves +
+/// Builder craft → FlightSim (Foundation + simd). The flight sim flies a two-stage stack + two fairing halves +
 /// payload (the TSR layout), so a craft maps onto it as:
 ///  - booster = the bottom stage (everything below the lowest decoupler / interstage, the separator included)
 ///  - upper   = the next stage, minus the fairing and what sits inside it
@@ -10,16 +10,16 @@ import simd
 /// Every part keeps its pose in its segment's frame so the renderer draws the craft from the sim's segment poses.
 struct CraftFlightPlan {
     struct PartPlacement {
-        var segment: String          // F9Segment name: booster, upper, fairing.plusX (both halves), payload
+        var segment: String          // FlightSegment name: booster, upper, fairing.plusX (both halves), payload
         var pose: CraftPose          // part pose in that segment's frame
     }
-    var design: F9Design
+    var design: FlightDesign
     var placements: [Int: PartPlacement] = [:]
-    /// Builder part id of each F9Flight engine, in F9Flight.engines order (booster engines, then upper).
+    /// Builder part id of each FlightSim engine, in FlightSim.engines order (booster engines, then upper).
     var engineParts: [Int] = []
     var fairingPart: Int? = nil
     var craft: Craft
-    /// F9Flight part ids each builder part answers to in flight (engines, RCS ports, separators, fairing, payload).
+    /// FlightSim part ids each builder part answers to in flight (engines, RCS ports, separators, fairing, payload).
     var flightIDs: [Int: [String]] = [:]
 
     /// Why a craft can't fly yet (nil = it can).
@@ -94,7 +94,7 @@ struct CraftFlightPlan {
         let boosterTop: Double = uOrigin - bOrigin
         let upperTopRel: Double = topY(upperIDs) - uOrigin
 
-        var plan = CraftFlightPlan(design: F9Design.tsr(), craft: c)
+        var plan = CraftFlightPlan(design: FlightDesign.tsr(), craft: c)
         func place(_ ids: [Int], _ seg: String, _ origin: Double) {
             for id in ids {
                 guard let pose = poses[id] else { continue }
@@ -111,8 +111,8 @@ struct CraftFlightPlan {
         plan.engineParts = booster.engineParts + upper.engineParts
 
         // fairing halves
-        var fp: F9Assembly.SegmentSpec
-        var fm: F9Assembly.SegmentSpec
+        var fp: StackAssembly.SegmentSpec
+        var fm: StackAssembly.SegmentSpec
         var fairingBase: Double = upperTopRel
         if let f = fairing, let fpart = c.part(f), let fpose = poses[f] {
             fairingBase = fpose.position.y - uOrigin
@@ -127,7 +127,7 @@ struct CraftFlightPlan {
             fm = standIn("fairing.minusX", side: -1, radius: booster.spec.radius)
         }
         // payload
-        var pay: F9Assembly.SegmentSpec
+        var pay: StackAssembly.SegmentSpec
         var payloadBase: Double = fairingBase + CraftPart.fairingDeck
         if !payloadIDs.isEmpty {
             let pOrigin = baseY(payloadIDs)
@@ -141,9 +141,9 @@ struct CraftFlightPlan {
         if fairing == nil { payloadBase = max(payloadBase, upperTopRel) }
         booster.spec.length = boosterTop
         upper.spec.length = max(upperTopRel, payloadBase)
-        plan.design = F9Design(booster: booster.spec, upper: upper.spec, fairingPlus: fp, fairingMinus: fm, payload: pay,
+        plan.design = FlightDesign(booster: booster.spec, upper: upper.spec, fairingPlus: fp, fairingMinus: fm, payload: pay,
                                boosterTop: boosterTop, fairingBaseY: fairingBase, payloadBaseY: payloadBase)
-        // flight ids for action groups: engines in F9Flight order, RCS pods → their 4 ports, separators of the booster
+        // flight ids for action groups: engines in FlightSim order, RCS pods → their 4 ports, separators of the booster
         for (k, pid) in plan.engineParts.enumerated() {
             let id: String = k < booster.engineParts.count ? "booster.engine.\(k)" : "upper.engine.\(k - booster.engineParts.count)"
             plan.flightIDs[pid] = [id]
@@ -163,7 +163,7 @@ struct CraftFlightPlan {
 
     // MARK: segment mass properties
 
-    private struct Built { var spec: F9Assembly.SegmentSpec; var engineParts: [Int] }
+    private struct Built { var spec: StackAssembly.SegmentSpec; var engineParts: [Int] }
 
     private static func emptyAssembly(_ name: String, _ length: Double, _ r: Double) -> VehicleAssembly {
         VehicleAssembly(name: name, hull: HullProfile(points: [SIMD2(0, r), SIMD2(max(length, 0.1), r)]))
@@ -201,9 +201,9 @@ struct CraftFlightPlan {
     private static func segment(_ c: Craft, _ ids: [Int], _ poses: [Int: CraftPose], origin: Double, name: String, prefix: String,
                                 length: Double) -> Built {
         var items: [(Double, DVec3, DVec3)] = []
-        var engines: [F9Assembly.EngineSlot] = []
+        var engines: [StackAssembly.EngineSlot] = []
         var engineParts: [Int] = []
-        var rcs: [F9Assembly.Thruster] = []
+        var rcs: [StackAssembly.Thruster] = []
         var ox = 0.0, fuel = 0.0
         var mainTank: CraftPart? = nil
         var mainBase = 0.0
@@ -234,7 +234,7 @@ struct CraftFlightPlan {
                 let pivot: DVec3 = mount + down * 0.25
                 let exit: DVec3 = mount + down * def.heightM
                 let off: Double = simd_length(SIMD2<Double>(mount.x, mount.z))
-                engines.append(F9Assembly.EngineSlot(id: "\(prefix).engine.\(engines.count)", pivot: pivot, exit: exit, ring: off > 0.2,
+                engines.append(StackAssembly.EngineSlot(id: "\(prefix).engine.\(engines.count)", pivot: pivot, exit: exit, ring: off > 0.2,
                                                      maxGimbalDeg: min(def.maxGimbalDeg, max(p.gimbalLimit ?? def.maxGimbalDeg, 0)), def: def))
                 engineParts.append(id)
             case .rcs:
@@ -242,8 +242,8 @@ struct CraftFlightPlan {
                 let rr: Double = simd_length(SIMD2<Double>(pose.position.x, pose.position.z))
                 let y: Double = pose.position.y - origin
                 for j in 0..<4 {
-                    let port = F9Assembly.rcsPort(angle: ang, port: j, y: y, radius: max(rr, 0.3))
-                    rcs.append(F9Assembly.Thruster(id: "\(prefix).rcs.\(rcs.count)", position: port.position, exhaust: port.exhaust, force: 2_000))
+                    let port = StackAssembly.rcsPort(angle: ang, port: j, y: y, radius: max(rr, 0.3))
+                    rcs.append(StackAssembly.Thruster(id: "\(prefix).rcs.\(rcs.count)", position: port.position, exhaust: port.exhaust, force: 2_000))
                 }
                 rcsY += y; nPods += 1
             default:
@@ -251,7 +251,7 @@ struct CraftFlightPlan {
             }
         }
         let mp = combine(items)
-        var spec = F9Assembly.SegmentSpec(name: name, assembly: emptyAssembly(name, length, max(radius, 0.3)), mass: mp.0, com: mp.1,
+        var spec = StackAssembly.SegmentSpec(name: name, assembly: emptyAssembly(name, length, max(radius, 0.3)), mass: mp.0, com: mp.1,
                                           inertia: mp.2, length: length)
         spec.engines = engines
         spec.rcs = rcs
@@ -260,9 +260,9 @@ struct CraftFlightPlan {
         if let t = mainTank, ox + fuel > 1 {
             let rl: Double = max(t.radius - 0.02, 0.2)
             let area: Double = Double.pi * rl * rl
-            let oxH: Double = ox / prop.oxDensity / area * F9Assembly.ullage
-            spec.lox = F9Assembly.Tank(capacity: ox, baseY: mainBase, density: prop.oxDensity, radius: rl)
-            spec.ch4 = F9Assembly.Tank(capacity: fuel, baseY: mainBase + oxH, density: prop.fuelDensity, radius: rl)
+            let oxH: Double = ox / prop.oxDensity / area * StackAssembly.ullage
+            spec.lox = StackAssembly.Tank(capacity: ox, baseY: mainBase, density: prop.oxDensity, radius: rl)
+            spec.ch4 = StackAssembly.Tank(capacity: fuel, baseY: mainBase + oxH, density: prop.fuelDensity, radius: rl)
         }
         if nPods > 0 {
             spec.n2Capacity = 75 * Double(nPods)
@@ -271,8 +271,8 @@ struct CraftFlightPlan {
         return Built(spec: spec, engineParts: engineParts)
     }
 
-    /// One clamshell half of a fairing part (its own frame at the fairing base, like F9Assembly.fairingHalf).
-    private static func fairingHalf(_ f: CraftPart, side: Double) -> F9Assembly.SegmentSpec {
+    /// One clamshell half of a fairing part (its own frame at the fairing base, like StackAssembly.fairingHalf).
+    private static func fairingHalf(_ f: CraftPart, side: Double) -> StackAssembly.SegmentSpec {
         let m: Double = f.dryMass / 2
         let r = f.radius
         let L = f.height
@@ -280,16 +280,16 @@ struct CraftFlightPlan {
         let com = DVec3(cx, L * 0.4, 0)
         let ia: Double = m * r * r
         let it: Double = m * (r * r / 2 + L * L / 12)
-        var s = F9Assembly.SegmentSpec(name: side > 0 ? "fairing.plusX" : "fairing.minusX", assembly: emptyAssembly("fairing", L, r),
+        var s = StackAssembly.SegmentSpec(name: side > 0 ? "fairing.plusX" : "fairing.minusX", assembly: emptyAssembly("fairing", L, r),
                                        mass: m, com: com, inertia: DVec3(it, ia, it), length: L)
         s.side = side
         s.radius = r
         return s
     }
 
-    /// 1 kg placeholder (no fairing / payload on the craft): keeps F9Flight's sequence, never drawn.
-    private static func standIn(_ name: String, side: Double, radius: Double) -> F9Assembly.SegmentSpec {
-        var s = F9Assembly.SegmentSpec(name: name, assembly: emptyAssembly(name, 0.2, radius), mass: 1, com: DVec3(side * 0.1, 0.1, 0),
+    /// 1 kg placeholder (no fairing / payload on the craft): keeps FlightSim's sequence, never drawn.
+    private static func standIn(_ name: String, side: Double, radius: Double) -> StackAssembly.SegmentSpec {
+        var s = StackAssembly.SegmentSpec(name: name, assembly: emptyAssembly(name, 0.2, radius), mass: 1, com: DVec3(side * 0.1, 0.1, 0),
                                        inertia: DVec3(0.01, 0.01, 0.01), length: 0.2)
         s.side = side
         s.radius = name == "payload" ? 0.3 : radius

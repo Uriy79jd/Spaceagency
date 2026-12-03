@@ -135,7 +135,7 @@ extension Renderer {
     }
 
     /// Reentry glow ON the vehicle: re-draws every mesh of each hot body (TSR preset components and builder-craft parts
-    /// alike, mapped through FrameState.f9DrawHeat / craftDrawHeat) with the additive heat shader. Meshes come from the
+    /// alike, mapped through FrameState.stackDrawHeat / craftDrawHeat) with the additive heat shader. Meshes come from the
     /// same caches the opaque pass just used (drawScene / drawCraft), so the glow sits exactly on the hull.
     func drawReentryHeat(_ enc: MTLRenderCommandEncoder, fs: FrameState, fu: inout FrameUniforms, samples: Int, octaves: Int) {
         guard noiseReady, let noise = noiseBaseTex, let pso = heatPipeline(samples: samples) else { return }
@@ -162,11 +162,11 @@ extension Renderer {
             enc.drawIndexedPrimitives(type: .triangle, indexCount: m.indexCount, indexType: .uint32, indexBuffer: m.indexBuffer, indexBufferOffset: 0)
             if twoSided { enc.setCullMode(.back) }
         }
-        for (i, entry) in fs.f9Draws.enumerated() {
+        for (i, entry) in fs.stackDraws.enumerated() {
             let idx: Int = entry.0
-            let k: Int = i < fs.f9DrawHeat.count ? fs.f9DrawHeat[i] : -1
-            guard k >= 0, k < hus.count, idx < f9ComponentMeshes.count else { continue }
-            let (ms, twoSided) = f9ComponentMeshes[idx]
+            let k: Int = i < fs.stackDrawHeat.count ? fs.stackDrawHeat[i] : -1
+            guard k >= 0, k < hus.count, idx < stackComponentMeshes.count else { continue }
+            let (ms, twoSided) = stackComponentMeshes[idx]
             for m in ms { draw(m, entry.1, k, twoSided) }
         }
         for (i, d) in fs.craftDraws.enumerated() where !d.ghost {

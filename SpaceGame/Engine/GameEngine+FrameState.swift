@@ -89,11 +89,11 @@ extension GameEngine {
                                         Float((qd.imag.x * 2000).rounded() + (qd.imag.z * 2000).rounded() * 0.001))
         }
         if tsrMode, let fl = tsr {
-            f.f9Draws = tsrPlan == nil ? tsrComponentDraws(fl, cam: cam) : []
+            f.stackDraws = tsrPlan == nil ? tsrComponentDraws(fl, cam: cam) : []
             tsrSelection(fl, cam: cam, view: f.view, into: &f)
             let ec = GameEngine.earthCentreWorld
             f.earthCentre = ec
-            let camAlt = simd_length(cam - ec) - F9Frames.earthRadius
+            let camAlt = simd_length(cam - ec) - OrbitFrames.earthRadius
             f.cameraAltitude = camAlt
             // the flat Texas site (30 km ground plane, pads, stand) fades out onto the sphere between 6 and 22 km
             f.siteFade = Float(1 - smoothstepd(6_000, 22_000, camAlt))

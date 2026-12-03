@@ -17,7 +17,7 @@
 //     white-pink at peak, brightness from the same glowIntensity(T) as the engine bells (consistent bloom);
 //   - a thin ionised-gas film hugging the windward skin (pink → violet with speed), brighter at grazing angles,
 //     scaled by the plasma strength and dynamic pressure.
-// Inputs from the sim (visual only): F9Body.plasma, F9Body.leadingTemp / heat flux, dynamic pressure, air-relative
+// Inputs from the sim (visual only): FlightBody.plasma, FlightBody.leadingTemp / heat flux, dynamic pressure, air-relative
 // velocity. Cost: 1–3 noise taps per hull pixel (quality tier), only while a body is hot.
 
 struct HeatVOut {

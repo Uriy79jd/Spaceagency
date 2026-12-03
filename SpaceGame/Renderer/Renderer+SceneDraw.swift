@@ -72,23 +72,23 @@ extension Renderer {
             }
         }
         if fs.outdoor && siteOn {
-            let padModel = float4x4(translation: (F9PadSite.center - fs.cameraWorld).float)
-            for m in f9PadMeshes where (!shadowPass || m.castsShadow) { drawMesh(enc, m, model: padModel, site: dither) }
+            let padModel = float4x4(translation: (LaunchPadSite.center - fs.cameraWorld).float)
+            for m in launchPadMeshes where (!shadowPass || m.castsShadow) { drawMesh(enc, m, model: padModel, site: dither) }
             if let bay = fs.bay { drawBay(enc, bay, fs: fs, shadowPass: shadowPass, dither: dither) }
         }
         drawCraft(enc, fs: fs, shadowPass: shadowPass)
-        let nF9E = engine.tsrModel.engines.count
-        let iF9Rvac = 1 + nF9E + 2
-        for (idx, model) in fs.f9Draws where idx < f9ComponentMeshes.count {
-            let (ms, twoSided) = f9ComponentMeshes[idx]
+        let nStackE = engine.tsrModel.engines.count
+        let iStackRvac = 1 + nStackE + 2
+        for (idx, model) in fs.stackDraws where idx < stackComponentMeshes.count {
+            let (ms, twoSided) = stackComponentMeshes[idx]
             if twoSided && !shadowPass { enc.setCullMode(.none) }
             // engines: per-engine nozzle wall temperature + combustion → white/orange-hot bell interior (as on the
             // stand), fading with the wall after shutdown; extra.zw = liner exit / throat y (mesh-local) for kind 9
-            let glow = fs.f9Glow[idx] ?? SIMD2<Float>(293, 0)
+            let glow = fs.stackGlow[idx] ?? SIMD2<Float>(293, 0)
             var liner = SIMD2<Float>.zero
-            if idx >= 1 && idx <= nF9E {
+            if idx >= 1 && idx <= nStackE {
                 liner = EngineLook.bell(.raptor3).liner          // same Raptor (and glow) as the stand / crafts
-            } else if idx == iF9Rvac {
+            } else if idx == iStackRvac {
                 liner = EngineLook.bell(.raptor3Vac).liner
             }
             for m in ms where (!shadowPass || m.castsShadow) {
@@ -222,7 +222,7 @@ extension Renderer {
         }
     }
 
-    /// Terrain cut-outs (camera-relative, double → float): the F9 flame pit and the TV-1 flame trench go below the pad
+    /// Terrain cut-outs (camera-relative, double → float): the TSR flame pit and the TV-1 flame trench go below the pad
     /// plane, so the terrain over them is discarded and the site meshes show their walls and floors.
     func terrainParams(fs: FrameState, earthCentre: DVec3) -> TerrainParams {
         let cam = fs.cameraWorld
@@ -231,7 +231,7 @@ extension Renderer {
         }
         let oh = Double(LaunchPadConfig.standard.openingHalf) + 0.02
         let pd = Double(LaunchPadConfig.standard.openingDepth) + 1
-        let pit = box(F9PadSite.center + DVec3(-oh, -pd, -oh), F9PadSite.center + DVec3(oh, 0.5, oh))
+        let pit = box(LaunchPadSite.center + DVec3(-oh, -pd, -oh), LaunchPadSite.center + DVec3(oh, 0.5, oh))
         let tc = TV1Site.trenchCenter, th = TV1Site.trenchHalf
         let tr = box(DVec3(tc.x - th.x - 0.02, tc.y - th.y - 1, tc.z - th.z - 0.02), DVec3(tc.x + th.x + 0.02, 0.5, tc.z + th.z + 0.02))
         // detail-noise origin: camera world mod 4096 m (Double), so the close-range detail stays precise anywhere

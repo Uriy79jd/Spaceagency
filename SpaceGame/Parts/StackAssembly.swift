@@ -3,8 +3,8 @@ import simd
 
 /// TSR ("The Stainless Rocket"): Ren's expendable two-stage stainless launcher that looks like a Falcon 9 but flies
 /// Raptor 3s. Built from the part library, one `VehicleAssembly` per separable segment (booster, upper stage, the
-/// two fairing halves, the banana payload). Foundation + simd only: the flight sim (F9Flight) reads the mass
-/// properties / engine / RCS layout from here; the renderer (F9Mesh) is configured from the same numbers.
+/// two fairing halves, the banana payload). Foundation + simd only: the flight sim (FlightSim) reads the mass
+/// properties / engine / RCS layout from here; the renderer (StackMesh) is configured from the same numbers.
 ///
 /// Sizing (see tools/tsr_harness/tsr_model.py, the Python mirror):
 ///  - Ø5.8 m stainless: the 8-engine ring sits on a 2.0 m radius, which keeps 0.12 m between the 1.39 m sea-level
@@ -12,7 +12,7 @@ import simd
 ///  - Booster 1,400 t methalox, upper stage 300 t, both O/F 3.6, subcooled LOX 1,200 / CH4 440 kg/m³, 3 % ullage.
 ///  - Stainless dry masses from the part templates (4 mm barrels, 4.5 mm domes, 5–6 mm skirts / interstage).
 /// Segment frames: origin on the axis at the segment's base, +Y up. The booster base is the heat-shield plane.
-enum F9Assembly {
+enum StackAssembly {
     static let radius = 2.9
     static let liquidRadius = radius - 0.02
     static let loxDensity = 1_200.0
@@ -52,7 +52,7 @@ enum F9Assembly {
     static var fairingLength: Double { fairingCylinder + fairingNose }
     static var stackHeight: Double { boosterTop + upperTop + fairingLength }                    // ≈ 103.5 m
 
-    struct Tank { var capacity: Double; var baseY: Double; var density: Double; var radius: Double = F9Assembly.liquidRadius }
+    struct Tank { var capacity: Double; var baseY: Double; var density: Double; var radius: Double = StackAssembly.liquidRadius }
     struct EngineSlot {
         var id: String; var pivot: DVec3; var exit: DVec3; var ring: Bool; var maxGimbalDeg: Double
         var def: PartDefinition? = nil        // builder crafts: this slot's engine (nil = the segment's default Raptor)
@@ -74,8 +74,8 @@ enum F9Assembly {
         var n2Y: Double = 0
         var length: Double
         var side: Double = 0          // fairing halves: +1 / −1
-        var radius: Double = F9Assembly.radius           // hull radius (aero reference, ground contact, fairing hinge)
-        var mixtureRatio: Double = F9Assembly.mixtureRatio
+        var radius: Double = StackAssembly.radius           // hull radius (aero reference, ground contact, fairing hinge)
+        var mixtureRatio: Double = StackAssembly.mixtureRatio
     }
 
     private static func hull(_ h: Double) -> HullProfile { HullProfile(points: [SIMD2(0, radius), SIMD2(h, radius)]) }
@@ -86,7 +86,7 @@ enum F9Assembly {
                            inertia: DVec3(mp.inertia.xx, mp.inertia.yy, mp.inertia.zz), length: length)
     }
 
-    /// Flush RCS ports as drawn (F9Mesh.rcsPanel) and where the cold-gas puffs leave the skin: per pod a recessed
+    /// Flush RCS ports as drawn (StackMesh.rcsPanel) and where the cold-gas puffs leave the skin: per pod a recessed
     /// panel with four nozzle ports (+t, −t tangential at ±rcsPortTangent, +y, −y axial at ±rcsPortAxial). The sim's
     /// thrust points are these ports too (addRCS), mirrored in tools/tsr_harness/tsr_model.py rcs_port().
     static var boosterRCSY: Double { boosterTankTop + 4.5 }      // pod centre, booster segment frame
@@ -159,7 +159,7 @@ enum F9Assembly {
             var x = 0.0, z = 0.0
             if k > 0 {
                 let ang = Double(k - 1) * Double.pi / 4
-                x = ringRadius * sin(ang); z = ringRadius * cos(ang)          // same layout as F9Mesh (ring starts on +Z)
+                x = ringRadius * sin(ang); z = ringRadius * cos(ang)          // same layout as StackMesh (ring starts on +Z)
             }
             a.add("raptor\(k)", L.raptorEngine(def), PartTransform(translation: DVec3(x, 0, z)))
             engines.append(EngineSlot(id: "booster.engine.\(k)", pivot: DVec3(x, boosterEnginePivotY, z), exit: DVec3(x, -def.heightM, z),
@@ -214,7 +214,7 @@ enum F9Assembly {
         return s
     }
 
-    /// Fairing half: side +1 = the +X half (F9Mesh fairingA), −1 = the −X half (fairingB, the same part turned π about +Y).
+    /// Fairing half: side +1 = the +X half (StackMesh fairingA), −1 = the −X half (fairingB, the same part turned π about +Y).
     static func fairingHalf(side: Double) -> SegmentSpec {
         let a = VehicleAssembly(name: "TSR fairing", hull: hull(fairingLength))
         let rot = side > 0 ? simd_quatd(ix: 0, iy: 0, iz: 0, r: 1) : simd_quatd(angle: Double.pi, axis: DVec3(0, 1, 0))
@@ -234,21 +234,21 @@ enum F9Assembly {
     }
 }
 
-/// What F9Flight flies: booster + upper stage + two fairing halves + payload, and where they sit in the stack.
+/// What FlightSim flies: booster + upper stage + two fairing halves + payload, and where they sit in the stack.
 /// The TSR is the default; CraftFlight maps a builder craft onto the same layout.
-struct F9Design {
-    var booster: F9Assembly.SegmentSpec
-    var upper: F9Assembly.SegmentSpec
-    var fairingPlus: F9Assembly.SegmentSpec
-    var fairingMinus: F9Assembly.SegmentSpec
-    var payload: F9Assembly.SegmentSpec
+struct FlightDesign {
+    var booster: StackAssembly.SegmentSpec
+    var upper: StackAssembly.SegmentSpec
+    var fairingPlus: StackAssembly.SegmentSpec
+    var fairingMinus: StackAssembly.SegmentSpec
+    var payload: StackAssembly.SegmentSpec
     var boosterTop: Double            // upper-stage base, booster frame
     var fairingBaseY: Double          // fairing base above the upper-stage base
     var payloadBaseY: Double          // payload base above the upper-stage base
 
-    static func tsr() -> F9Design {
-        let A = F9Assembly.self
-        return F9Design(booster: A.booster(), upper: A.upper(), fairingPlus: A.fairingHalf(side: 1), fairingMinus: A.fairingHalf(side: -1),
+    static func tsr() -> FlightDesign {
+        let A = StackAssembly.self
+        return FlightDesign(booster: A.booster(), upper: A.upper(), fairingPlus: A.fairingHalf(side: 1), fairingMinus: A.fairingHalf(side: -1),
                         payload: A.payload(), boosterTop: A.boosterTop, fairingBaseY: A.upperTop, payloadBaseY: A.upperTop + A.adapterHeight)
     }
 }

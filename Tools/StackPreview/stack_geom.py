@@ -1,4 +1,4 @@
-"""Python mirror of SpaceGame/Renderer/{MeshBuilder (subset), F9Mesh, LaunchPadMesh}.swift and Parts/RaptorMesh.swift.
+"""Python mirror of SpaceGame/Renderer/{MeshBuilder (subset), StackMesh, LaunchPadMesh}.swift and Parts/RaptorMesh.swift.
 
 Same parameters, same profiles, same transforms, so preview renders show the real in-game geometry.
 Keep in step with the Swift when either changes. Pure numpy.
@@ -260,10 +260,10 @@ def raptor():
             "blue": blueCap, "plastic": blackPlastic}
     return [("raptor_" + k, merge(v), mats[k]) for k, v in parts.items() if v]
 
-# ---------------------------------------------------------------- F9Mesh mirror
+# ---------------------------------------------------------------- StackMesh mirror
 
 @dataclass
-class F9Config:
+class StackMeshConfig:
     radius: float = 3.0
     weldPitch: float = 1.83
     weldBead: float = 0.022
@@ -476,7 +476,7 @@ def banana(c):
 
 def fairing_open(side, angle): return Rot((0, 0, 1), -side * angle)
 
-def build_f9(c=F9Config()):
+def build_f9(c=StackMeshConfig()):
     """Returns dict name -> (parts, restTransform) in the vehicle frame (origin = booster heat-shield plane)."""
     comps = {}
     comps["booster"] = (booster(c), np.eye(4))

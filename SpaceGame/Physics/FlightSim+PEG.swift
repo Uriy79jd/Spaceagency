@@ -1,19 +1,19 @@
-// F9Flight+PEG.swift — second-stage guidance: Powered Explicit Guidance (pegState / pegInit / pegSolve /
+// FlightSim+PEG.swift — second-stage guidance: Powered Explicit Guidance (pegState / pegInit / pegSolve /
 // pegUpdate), s2Guidance to SECO, after-SECO handling and the circularization burn.
-// Depends on: F9Tuning (peg* constants), F9Frames, F9Flight+Attitude.
-// Naming: "F9*" is the historical name of the TSR / flight sim; F9Flight now flies every craft (see docs/ARCHITECTURE.md).
-// Moved verbatim from F9Flight.swift (organize pass); no behaviour change. Foundation + simd only.
+// Depends on: GuidanceTuning (peg* constants), OrbitFrames, FlightSim+Attitude.
+// FlightSim flies every craft: the TSR preset and builder crafts (naming history: docs/ARCHITECTURE.md).
+// Moved verbatim from FlightSim.swift (organize pass); no behaviour change. Foundation + simd only.
 
 import Foundation
 import simd
 
-extension F9Flight {
+extension FlightSim {
 
     // MARK: second stage (PEG)
 
     private struct PEGState { var r: Double; var vr: Double; var vt: Double; var vn: Double; var ve: Double; var a: Double; var rhat: DVec3; var thHat: DVec3 }
 
-    private func pegState(_ b: F9Body) -> PEGState {
+    private func pegState(_ b: FlightBody) -> PEGState {
         let comW = b.comWorld
         let r = simd_length(comW)
         let (rhat, thHat) = planeFrame(comW)
@@ -29,14 +29,14 @@ extension F9Flight {
     func pegInit() {
         guard let b = bodyU else { return }
         let s = pegState(b)
-        let vtT = sqrt(F9Frames.mu / rT)
+        let vtT = sqrt(OrbitFrames.mu / rT)
         let dv0 = (rT * vtT - s.r * s.vt) / ((s.r + rT) / 2) + 0.6 * abs(s.vr)
         let tau = s.ve / s.a
         peg = PEG()
         peg.T = tau * (1 - exp(-dv0 / s.ve))
         peg.t0 = time
         peg.dv = dv0
-        for _ in 0..<F9Tuning.pegInitIters { pegUpdate(initial: true) }
+        for _ in 0..<GuidanceTuning.pegInitIters { pegUpdate(initial: true) }
     }
 
     /// One PEG major cycle at time-to-go T: (A, B, T_new, Δv) or nil when the solution is unusable.
@@ -45,7 +45,7 @@ extension F9Flight {
         let s = pegState(b)
         let tau = s.ve / s.a
         let T = clampd(Tin, 1.0, tau * 0.98)
-        let vtT = sqrt(F9Frames.mu / rT)
+        let vtT = sqrt(OrbitFrames.mu / rT)
         let ve = s.ve, r = s.r, vr = s.vr, vt = s.vt, a = s.a
         let b0 = -ve * log(1 - T / tau)
         let b1 = b0 * tau - ve * T
@@ -59,10 +59,10 @@ extension F9Flight {
         let B = (-c0 * mb0 + b0 * mb1) / det
         let h = r * vt, hT = rT * vtT, dh = hT - h
         let rbar = (r + rT) / 2
-        let C = (F9Frames.mu / (r * r) - vt * vt / r) / a
+        let C = (OrbitFrames.mu / (r * r) - vt * vt / r) / a
         let fr = A + C
         let aT = a / (1 - T / tau)
-        let CT = (F9Frames.mu / (rT * rT) - vtT * vtT / rT) / aT
+        let CT = (OrbitFrames.mu / (rT * rT) - vtT * vtT / rT) / aT
         let frT = A + B * T + CT
         let frdot = (frT - fr) / T
         let fth = 1 - fr * fr / 2
@@ -72,7 +72,7 @@ extension F9Flight {
         if abs(den) < 1e-6 { return nil }
         let num: Double = dh / rbar + ve * T * (fthd + fthdd * tau) + fthdd * ve * T * T / 2
         let dv = num / den
-        if !(dv > 0) || abs(fr) > F9Tuning.pegFrMax || abs(frT) > F9Tuning.pegFrMax { return nil }
+        if !(dv > 0) || abs(fr) > GuidanceTuning.pegFrMax || abs(frT) > GuidanceTuning.pegFrMax { return nil }
         let Tn = tau * (1 - exp(-dv / ve))
         return (A, B, Tn, dv)
     }
@@ -84,7 +84,7 @@ extension F9Flight {
             peg.last = time
             if !initial {
                 peg.bad += 1; peg.ok = 0
-                if peg.bad >= F9Tuning.pegBadLimit && !peg.fallback {
+                if peg.bad >= GuidanceTuning.pegBadLimit && !peg.fallback {
                     peg.fallback = true
                     event("replan", "PEG has no solution from this state: best-effort climb-and-accelerate steering")
                 }
@@ -99,22 +99,22 @@ extension F9Flight {
                 event("replan", "PEG re-converged: closed-loop insertion resumed")
             }
         }
-        let Tn = tgo + F9Tuning.pegRelax * (TnRaw - tgo)
+        let Tn = tgo + GuidanceTuning.pegRelax * (TnRaw - tgo)
         peg.A = A; peg.B = B; peg.T = Tn; peg.t0 = time; peg.last = time; peg.dv = dv
         if initial { return }
         peg.good += 1
         guard let b = bodyU else { return }
         let s = pegState(b)
         let need = b.mass * (1 - exp(-dv / s.ve))
-        let have = usable(segU, reserve: F9Tuning.s2Reserve)
+        let have = usable(segU, reserve: GuidanceTuning.s2Reserve)
         peg.short = (peg.good > 5 && need > have) ? peg.short + 1 : 0
-        if peg.short >= 3 && rT > F9Frames.earthRadius + F9Tuning.minTargetAlt {
+        if peg.short >= 3 && rT > OrbitFrames.earthRadius + GuidanceTuning.minTargetAlt {
             let old = rT
-            rT = max(rT - F9Tuning.retargetStep, F9Frames.earthRadius + F9Tuning.minTargetAlt)
+            rT = max(rT - GuidanceTuning.retargetStep, OrbitFrames.earthRadius + GuidanceTuning.minTargetAlt)
             shortfall = rTNominal - rT
             peg.short = 0
             event("replan", String(format: "S2 propellant short by %.1f t: re-target %.0f -> %.0f km circular", (need - have) / 1000,
-                                   (old - F9Frames.earthRadius) / 1000, (rT - F9Frames.earthRadius) / 1000))
+                                   (old - OrbitFrames.earthRadius) / 1000, (rT - OrbitFrames.earthRadius) / 1000))
         }
     }
 
@@ -123,15 +123,15 @@ extension F9Flight {
         let e = rvac
         let s = e.sim
         let tgo = peg.T - (time - peg.t0)
-        if !peg.frozen && time - peg.last >= F9Tuning.pegCycle {
-            if tgo > F9Tuning.pegFreeze { pegUpdate() } else { peg.frozen = true }
+        if !peg.frozen && time - peg.last >= GuidanceTuning.pegCycle {
+            if tgo > GuidanceTuning.pegFreeze { pegUpdate() } else { peg.frozen = true }
         }
-        if peg.frozen && tgo < -F9Tuning.pegFreeze && !peg.fallback {
+        if peg.frozen && tgo < -GuidanceTuning.pegFreeze && !peg.fallback {
             event("replan", "PEG re-converge (cutoff overdue)")
             pegInit()
         }
         let st = pegState(b)
-        let C = (F9Frames.mu / (st.r * st.r) - st.vt * st.vt / st.r) / st.a
+        let C = (OrbitFrames.mu / (st.r * st.r) - st.vt * st.vt / st.r) / st.a
         var fr: Double
         if peg.fallback {
             let vrCmd = clampd((rT - st.r) / 40.0, -100.0, 250.0)
@@ -144,21 +144,21 @@ extension F9Flight {
         let ft = max(1 - fr * fr - fn * fn, 0.0).squareRoot()
         let d = st.rhat * fr + st.thHat * ft + nHat * fn
         let f100 = upperThrust.full
-        s.throttleCmd = clampd(F9Tuning.aMaxUpper * Atmosphere.g0 * b.mass / max(f100, 1.0), 0.4, 1.0)
+        s.throttleCmd = clampd(GuidanceTuning.aMaxUpper * Atmosphere.g0 * b.mass / max(f100, 1.0), 0.4, 1.0)
         attitudeControl(b, d, dt)
         if fairing == "attached" {
             let v = simd_length(airVelocity(b))
             let fmh = 0.5 * Atmosphere.sample(altitude: b.altitude).density * v * v * v
-            if (b.altitude >= 110_000 && fmh < F9Tuning.fmhLimit) || b.altitude >= 125_000 { separateFairing(by: "autopilot") }
+            if (b.altitude >= 110_000 && fmh < GuidanceTuning.fmhLimit) || b.altitude >= 125_000 { separateFairing(by: "autopilot") }
         }
-        var energy = simd_dot(b.velocity, b.velocity) / 2 - F9Frames.mu / simd_length(b.comWorld)
-        let eT = -F9Frames.mu / (2 * rT)
-        energy += simd_length(b.velocity) * (s.thrust / b.mass) * F9Tuning.secoTail
+        var energy = simd_dot(b.velocity, b.velocity) / 2 - OrbitFrames.mu / simd_length(b.comWorld)
+        let eT = -OrbitFrames.mu / (2 * rT)
+        energy += simd_length(b.velocity) * (s.thrust / b.mass) * GuidanceTuning.secoTail
         let out = usable(segU, reserve: 0) <= 0 || !e.enabled || !s.phase.isRunning
         var cut = energy >= eT
         if peg.fallback {
-            let ap = F9Frames.apsides(b.comWorld, b.velocity)
-            cut = (ap.apoapsis ?? Double.infinity) >= rT - F9Frames.earthRadius
+            let ap = OrbitFrames.apsides(b.comWorld, b.velocity)
+            cut = (ap.apoapsis ?? Double.infinity) >= rT - OrbitFrames.earthRadius
         }
         if cut || out {
             s.requestShutdown()
@@ -172,9 +172,9 @@ extension F9Flight {
 
     func afterSECO() {
         guard let b = bodyU else { return }
-        let ap = F9Frames.apsides(b.comWorld, b.velocity)
+        let ap = OrbitFrames.apsides(b.comWorld, b.velocity)
         let e = rvac
-        if let peri = ap.periapsis, let apo = ap.apoapsis, peri < rT - F9Frames.earthRadius - F9Tuning.circTol,
+        if let peri = ap.periapsis, let apo = ap.apoapsis, peri < rT - OrbitFrames.earthRadius - GuidanceTuning.circTol,
            usable(segU, reserve: 0) > 0, e.enabled {
             event("replan", String(format: "Periapsis %.0f km below target: coast to apoapsis (%.0f km) and circularize", peri / 1000, apo / 1000))
             enterPhase("circCoast")
@@ -183,7 +183,7 @@ extension F9Flight {
         }
     }
 
-    private func circDir(_ b: F9Body) -> DVec3 {
+    private func circDir(_ b: FlightBody) -> DVec3 {
         let s = pegState(b)
         let fr = clampd(-s.vr / (s.a * 20.0), -0.2, 0.2)
         let fn = clampd(-s.vn / (s.a * 20.0), -0.05, 0.05)
@@ -196,12 +196,12 @@ extension F9Flight {
         let e = rvac
         let s = e.sim
         let st = pegState(b)
-        let ap = F9Frames.apsides(b.comWorld, b.velocity)
+        let ap = OrbitFrames.apsides(b.comWorld, b.velocity)
         if phase == "circCoast" {
-            let ra = (ap.apoapsis ?? 0) + F9Frames.earthRadius
-            let dv = sqrt(F9Frames.mu / ra) - simd_length(ap.h) / ra
+            let ra = (ap.apoapsis ?? 0) + OrbitFrames.earthRadius
+            let dv = sqrt(OrbitFrames.mu / ra) - simd_length(ap.h) / ra
             let tb = max(dv, 0.0) / st.a
-            let tApo = F9Frames.timeToApoapsis(b.comWorld, b.velocity)
+            let tApo = OrbitFrames.timeToApoapsis(b.comWorld, b.velocity)
             let lead = tb / 2 + 1.5
             attitudeControl(b, circDir(b), dt, ullage: tApo < lead + 8.0)
             if tApo <= lead && (s.phase == .safed || s.phase == .purge || s.phase == .shutdown) {
@@ -212,13 +212,13 @@ extension F9Flight {
             }
             return
         }
-        s.throttleCmd = clampd(F9Tuning.aMaxUpper * Atmosphere.g0 * b.mass / max(upperThrust.full, 1.0), 0.4, 1.0)
+        s.throttleCmd = clampd(GuidanceTuning.aMaxUpper * Atmosphere.g0 * b.mass / max(upperThrust.full, 1.0), 0.4, 1.0)
         attitudeControl(b, circDir(b), dt, ullage: !s.phase.isRunning)
-        let ra: Double = ap.periapsis != nil ? min(rT, (ap.apoapsis ?? 0) + F9Frames.earthRadius) : rT
-        let energy = simd_dot(b.velocity, b.velocity) / 2 - F9Frames.mu / simd_length(b.comWorld)
-            + simd_length(b.velocity) * (s.thrust / b.mass) * F9Tuning.secoTail
+        let ra: Double = ap.periapsis != nil ? min(rT, (ap.apoapsis ?? 0) + OrbitFrames.earthRadius) : rT
+        let energy = simd_dot(b.velocity, b.velocity) / 2 - OrbitFrames.mu / simd_length(b.comWorld)
+            + simd_length(b.velocity) * (s.thrust / b.mass) * GuidanceTuning.secoTail
         let out = usable(segU, reserve: 0) <= 0 || !e.enabled || (phaseT > 5.0 && !s.phase.isRunning)
-        if (s.phase.isRunning && energy >= -F9Frames.mu / (2 * ra)) || out {
+        if (s.phase.isRunning && energy >= -OrbitFrames.mu / (2 * ra)) || out {
             s.requestShutdown()
             seco = time
             secoInfo = snapshot(b)

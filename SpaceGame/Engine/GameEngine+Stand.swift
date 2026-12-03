@@ -97,7 +97,7 @@ extension GameEngine {
         if tsrMode, let f = tsr {
             // zoom out to ~20,000 km to see the whole orbit around the round Earth
             camera.maxDistance = 2.0e7
-            camera.planet = (GameEngine.earthCentreWorld, F9Frames.earthRadius)
+            camera.planet = (GameEngine.earthCentreWorld, OrbitFrames.earthRadius)
             camera.yaw = 0.62; camera.pitch = 0.12; camera.distance = 170
             camera.screenOffset = SIMD2(0, 0)
             camera.distanceGoal = nil

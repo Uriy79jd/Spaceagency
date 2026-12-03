@@ -1,14 +1,14 @@
-// F9Frames.swift — reference frames + orbital helpers for the flight sim (F9Frames: μ, R⊕, ω⊕, pad latitude /
+// OrbitFrames.swift — reference frames + orbital helpers for the flight sim (OrbitFrames: μ, R⊕, ω⊕, pad latitude /
 // longitude, ECI ↔ pad-frame conversions, apsides, orbit points, time to apoapsis) and the guidance / control
-// constants (F9Tuning, mirrored in tools/tsr_harness/tsr_model.py).
+// constants (GuidanceTuning, mirrored in tools/tsr_harness/tsr_model.py).
 // Depends on: MathUtil (DVec3, simd_quatd helpers).
-// Naming: "F9*" is the historical name of the TSR / flight sim; F9Flight now flies every craft (see docs/ARCHITECTURE.md).
-// Moved verbatim from F9Flight.swift (organize pass); no behaviour change. Foundation + simd only.
+// FlightSim flies every craft: the TSR preset and builder crafts (naming history: docs/ARCHITECTURE.md).
+// Moved verbatim from FlightSim.swift (organize pass); no behaviour change. Foundation + simd only.
 
 import Foundation
 import simd
 
-enum F9Frames {
+enum OrbitFrames {
     static let mu = 398600.4418e9
     static let earthRadius = 6_371_000.0
     static let earthRate = 7.2921159e-5
@@ -131,7 +131,7 @@ enum F9Frames {
 }
 
 /// Guidance / control constants (mirrored in tsr_model.py).
-enum F9Tuning {
+enum GuidanceTuning {
     static let kickAngle = 5.0 * Double.pi / 180
     static let kickRate = 0.6 * Double.pi / 180
     static let gammaMECO = 13.0
@@ -168,7 +168,7 @@ enum F9Tuning {
     static let rcsDeadband = 0.02
     static let rcsIters = 16
     static let rcsForceWeight = 6.0
-    // spent booster after staging: RCS flip to engines-first and entry attitude hold (F9Flight.boosterAttitude)
+    // spent booster after staging: RCS flip to engines-first and entry attitude hold (FlightSim.boosterAttitude)
     static let boosterFlipDelay = 3.0          // s after separation before the flip (upper stage clears)
     static let boosterWMax = 0.025             // rad/s flip rate cap (~1.4°/s: 2 kN cold gas on a ~6e7 kg·m² booster)
     static let boosterRCSQMax = 3000.0         // Pa: above this the air holds it engine-first, RCS stands down

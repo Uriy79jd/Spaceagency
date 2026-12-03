@@ -31,7 +31,7 @@ struct TerrainDraw {
 
 /// Per-frame constants for Terrain.metal (mirrored there as TerrainParams).
 struct TerrainParams {
-    var cut0Min: SIMD4<Float> // camera-relative AABBs where the terrain is cut away (F9 flame pit, TV-1 trench)
+    var cut0Min: SIMD4<Float> // camera-relative AABBs where the terrain is cut away (TSR flame pit, TV-1 trench)
     var cut0Max: SIMD4<Float>
     var cut1Min: SIMD4<Float>
     var cut1Max: SIMD4<Float>

@@ -1,4 +1,4 @@
-"""Mirror of SpaceGame/Physics/F9Water.swift: per-slice buoyancy, drag and added damping against the Gerstner swell."""
+"""Mirror of SpaceGame/Physics/FlightWater.swift: per-slice buoyancy, drag and added damping against the Gerstner swell."""
 import math
 import numpy as np
 import planet_surface as ps

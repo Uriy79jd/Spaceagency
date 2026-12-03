@@ -84,7 +84,7 @@ struct TV1Telemetry: Equatable {
 /// TSR (The Stainless Rocket) launch-to-orbit state for the HUD / panels (pushed at ~10 Hz).
 /// A vehicle marker on the map / far view (screen point in view points).
 struct TSRMarker: Equatable, Identifiable {
-    var id: String                  // F9Body name: "stack", "booster", "upper", "payload"
+    var id: String                  // FlightBody name: "stack", "booster", "upper", "payload"
     var label: String
     var detail: String
     var x: Double
@@ -103,7 +103,7 @@ struct FlightActionState: Equatable, Identifiable {
 
 /// One engine dot of the in-flight engine diagram, at the engine's real position on its stage base (−1…1).
 struct EngineDot: Equatable, Identifiable {
-    var id: String              // F9Flight engine id (tap selects it)
+    var id: String              // FlightSim engine id (tap selects it)
     var stage: Int              // 1 booster, 2 upper
     var x: Double
     var y: Double
@@ -141,7 +141,7 @@ struct TSRUIState: Equatable {
     var fairing = "attached"
     var payloadFlags: [String] = []
     var events: [String] = []
-    var parts: [F9PartInfo] = []
+    var parts: [FlightPartInfo] = []
     var idle = true
     var engineOn: [Bool] = []
     var engineEnabled: [Bool] = []

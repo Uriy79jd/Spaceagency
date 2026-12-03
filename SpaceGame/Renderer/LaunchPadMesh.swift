@@ -1,9 +1,9 @@
 import simd
 import Foundation
 
-/// Pad dimensions for the F9 launch pad (matches the f9_stacked reference: square concrete pad, squat stainless
+/// Pad dimensions for the TSR launch pad (matches the f9_stacked reference: square concrete pad, squat stainless
 /// launch mount on four legs, flame opening under it, cryo lines and ground pipes snaking in, equipment boxes and tanks).
-/// Pad frame: origin = pad centre at deck level, +Y up. Mirrored by Tools/F9Preview/f9_geom.py.
+/// Pad frame: origin = pad centre at deck level, +Y up. Mirrored by Tools/StackPreview/stack_geom.py.
 struct LaunchPadConfig {
     var padHalf: Float = 26.0               // square concrete pad, 52 × 52 m
     var mountHeight: Float = 6.0            // top of the mount = booster heat-shield plane (vehicle origin)
@@ -21,9 +21,9 @@ struct LaunchPadConfig {
     var vehicleOrigin: Vec3 { Vec3(0, mountHeight, 0) }
 }
 
-/// World placement of the F9 pad at the Texas site: 110 m north (+Z) of the TV-1 pad (TV1Site.padCenter = (−400, 0, 0)),
+/// World placement of the TSR pad at the Texas site: 110 m north (+Z) of the TV-1 pad (TV1Site.padCenter = (−400, 0, 0)),
 /// clear of the TV-1 pad, its +X flame trench and its landing zone at z = −300. Kept here, not in Physics, until wired in.
-enum F9PadSite {
+enum LaunchPadSite {
     static let center = DVec3(-400, 0, 110)
 }
 

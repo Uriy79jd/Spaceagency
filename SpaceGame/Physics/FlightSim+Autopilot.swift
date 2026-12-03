@@ -1,18 +1,18 @@
-// F9Flight+Autopilot.swift — the ascent autopilot phase machine (autopilot), upper-engine sync, usable propellant,
+// FlightSim+Autopilot.swift — the ascent autopilot phase machine (autopilot), upper-engine sync, usable propellant,
 // and booster guidance (gravity turn + guided pitch, engine-out manager, max-Q throttle bucket).
-// Depends on: F9Tuning, F9Flight+PEG (second stage), F9Flight+Attitude (holdAttitude / attitudeControl).
-// Naming: "F9*" is the historical name of the TSR / flight sim; F9Flight now flies every craft (see docs/ARCHITECTURE.md).
-// Moved verbatim from F9Flight.swift (organize pass); no behaviour change. Foundation + simd only.
+// Depends on: GuidanceTuning, FlightSim+PEG (second stage), FlightSim+Attitude (holdAttitude / attitudeControl).
+// FlightSim flies every craft: the TSR preset and builder crafts (naming history: docs/ARCHITECTURE.md).
+// Moved verbatim from FlightSim.swift (organize pass); no behaviour change. Foundation + simd only.
 
 import Foundation
 import simd
 
-extension F9Flight {
+extension FlightSim {
 
     // MARK: autopilot
 
     /// Usable propellant (kg) above a reserve fraction of the full load, limited by the scarcer tank at O/F.
-    func usable(_ seg: F9Segment, reserve: Double) -> Double {
+    func usable(_ seg: FlightSegment, reserve: Double) -> Double {
         guard let tl = seg.spec.lox, let tc = seg.spec.ch4 else { return 0 }
         let mr = seg.spec.mixtureRatio
         let lox = seg.lox - reserve * tl.capacity, ch4 = seg.ch4 - reserve * tc.capacity
@@ -138,7 +138,7 @@ extension F9Flight {
         let b = bodies[0]
         let comW = b.comWorld
         let (rhat, thHat) = planeFrame(comW)
-        let vrel = b.velocity - simd_cross(DVec3(0, 0, F9Frames.earthRate), comW)
+        let vrel = b.velocity - simd_cross(DVec3(0, 0, OrbitFrames.earthRate), comW)
         let vin = vrel - nHat * simd_dot(vrel, nHat)
         let vup = simd_dot(b.velocity, rhat)
         let ph = phase
@@ -156,43 +156,43 @@ extension F9Flight {
                 event("pitchKick", "Pitch kick")
             }
         } else if ph == "pitchKick" {
-            let kick = min(F9Tuning.kickAngle, F9Tuning.kickRate * (time - kickT0))
+            let kick = min(GuidanceTuning.kickAngle, GuidanceTuning.kickRate * (time - kickT0))
             d = rhat * cos(kick) + thHat * sin(kick)
             let vpitch = atan2(simd_dot(vin, thHat), simd_dot(vin, rhat))
-            if kick >= F9Tuning.kickAngle && vpitch >= F9Tuning.kickAngle {
+            if kick >= GuidanceTuning.kickAngle && vpitch >= GuidanceTuning.kickAngle {
                 enterPhase("gravityTurn"); event("gravityTurn", "Gravity turn (zero angle of attack)")
             }
         } else if ph == "gravityTurn" {
             let vmag = simd_length(vin)
             let grel = atan2(simd_dot(vin, rhat), simd_dot(vin, thHat))
-            let gref = F9Tuning.interp(F9Tuning.gtProfile, vmag) * Double.pi / 180
-            let amax = min(F9Tuning.alphaCapGT, F9Tuning.qAlphaMax / max(b.dynamicPressure, 1.0)) * Double.pi / 180
-            let delta = vmag > F9Tuning.gtProfile[0].0 ? clampd(F9Tuning.kGT * (gref - grel), -amax, amax) : 0.0
+            let gref = GuidanceTuning.interp(GuidanceTuning.gtProfile, vmag) * Double.pi / 180
+            let amax = min(GuidanceTuning.alphaCapGT, GuidanceTuning.qAlphaMax / max(b.dynamicPressure, 1.0)) * Double.pi / 180
+            let delta = vmag > GuidanceTuning.gtProfile[0].0 ? clampd(GuidanceTuning.kGT * (gref - grel), -amax, amax) : 0.0
             let th = grel + delta
             d = thHat * cos(th) + rhat * sin(th)
-            if b.altitude > F9Tuning.guidedAlt && maxQ > 0 && b.dynamicPressure < F9Tuning.guidedQ {
+            if b.altitude > GuidanceTuning.guidedAlt && maxQ > 0 && b.dynamicPressure < GuidanceTuning.guidedQ {
                 enterPhase("guidedAscent")
                 gammaRef = atan2(simd_dot(b.velocity, rhat), simd_dot(b.velocity, thHat))
                 event("guidedAscent", "Closed-loop ascent: flight-path angle to MECO target")
             }
         } else {
-            let use = usable(segB, reserve: F9Tuning.mecoReserve)
+            let use = usable(segB, reserve: GuidanceTuning.mecoReserve)
             var mdot = 0.0
             for e in boosterEngines { mdot += e.sim.massFlow }
             let trem = use / max(mdot, 1.0)
             let frac = thrustFraction()
-            let gEnd = (F9Tuning.gammaMECO + F9Tuning.loftPerLostThrust * (1 - frac)) * Double.pi / 180
+            let gEnd = (GuidanceTuning.gammaMECO + GuidanceTuning.loftPerLostThrust * (1 - frac)) * Double.pi / 180
             gammaRef += (gEnd - gammaRef) * dt / max(trem, 1.0)
             let gam = atan2(simd_dot(b.velocity, rhat), simd_dot(b.velocity, thHat))
-            let amax = min(F9Tuning.alphaCap, F9Tuning.qAlphaMax / max(b.dynamicPressure, 1.0)) * Double.pi / 180
-            let delta = clampd(F9Tuning.kGamma * (gammaRef - gam), -amax, amax)
+            let amax = min(GuidanceTuning.alphaCap, GuidanceTuning.qAlphaMax / max(b.dynamicPressure, 1.0)) * Double.pi / 180
+            let delta = clampd(GuidanceTuning.kGamma * (gammaRef - gam), -amax, amax)
             let th = gam + delta
             d = thHat * cos(th) + rhat * sin(th)
         }
         boosterThrottle(b)
         attitudeControl(b, d, dt)
         let anyRunning = boosterEngines.contains { $0.running }
-        if (ph != "vertical" && usable(segB, reserve: F9Tuning.mecoReserve) <= 0) || (!anyRunning && time >= apGraceUntil) {
+        if (ph != "vertical" && usable(segB, reserve: GuidanceTuning.mecoReserve) <= 0) || (!anyRunning && time >= apGraceUntil) {
             for e in boosterEngines { e.sim.requestShutdown() }
             meco = time
             mecoInfo = snapshot(b)
@@ -206,7 +206,7 @@ extension F9Flight {
         return Double(n) / 9.0
     }
 
-    private func engineOutManager(_ b: F9Body) {
+    private func engineOutManager(_ b: FlightBody) {
         for e in boosterEngines {
             if engineOutHandled.contains(e.id) { continue }
             guard !e.enabled || e.sim.phase == .shutdown || e.sim.phase == .purge || e.sim.phase == .safed else { continue }
@@ -218,12 +218,12 @@ extension F9Flight {
             for e2 in run { cx += e2.slot.pivot.x; cz += e2.slot.pivot.z }
             cx /= Double(n); cz /= Double(n)
             let off = (cx * cx + cz * cz).squareRoot()
-            let arm = max(b.com.y - (boosterSpec.engines.first?.pivot.y ?? F9Assembly.boosterEnginePivotY), 1.0)
+            let arm = max(b.com.y - (boosterSpec.engines.first?.pivot.y ?? StackAssembly.boosterEnginePivotY), 1.0)
             let trim = atan2(off, arm) * 180 / Double.pi
             event("engineOut", String(format: "%@ out: %d engines left; thrust centroid offset %.2f m -> %.2f deg trim", e.id, n, off, trim))
             if trim > 0.5 * 6.0 && e.slot.ring {
                 let px = e.slot.pivot.x, pz = e.slot.pivot.z
-                var best: (Double, F9Engine)? = nil
+                var best: (Double, FlightEngine)? = nil
                 for e2 in boosterEngines where !engineOutHandled.contains(e2.id) && e2.slot.ring {
                     let dd = e2.slot.pivot.x * px + e2.slot.pivot.z * pz
                     if best == nil || dd < best!.0 { best = (dd, e2) }
@@ -234,16 +234,16 @@ extension F9Flight {
                 }
             }
             event("replan", String(format: "Re-plan: throttle up remaining engines, longer burn (MECO re-predicted), MECO flight-path target +%.1f deg",
-                                   F9Tuning.loftPerLostThrust * (1 - thrustFraction())))
+                                   GuidanceTuning.loftPerLostThrust * (1 - thrustFraction())))
             trims.append((e.id, off, trim))
         }
     }
 
-    private func boosterThrottle(_ b: F9Body) {
+    private func boosterThrottle(_ b: FlightBody) {
         let run = boosterEngines.filter { $0.enabled && $0.running }
         if run.isEmpty { return }
         let m = b.mach
-        let bucket = 1 - (1 - F9Tuning.bucketMin) * smoothstepd(0.70, 0.90, m) * (1 - smoothstepd(1.25, 1.55, m))
+        let bucket = 1 - (1 - GuidanceTuning.bucketMin) * smoothstepd(0.70, 0.90, m) * (1 - smoothstepd(1.25, 1.55, m))
         if bucket < 0.99 && bucketState == 0 { bucketState = 1; event("throttleBucket", "Max-Q throttle bucket") }
         if bucketState == 1 && bucket >= 0.999 && m > 1.55 { bucketState = 2; event("throttleUp", "Throttle up after max-Q") }
         // water-fill the wanted cluster thrust over the engines' player throttle limits (capped ones saturate,
@@ -261,7 +261,7 @@ extension F9Flight {
         let base: Double = k > 0 ? min(1.0, rem / Double(k)) : 1.0
         var f100 = 0.0
         for e in run { f100 += e.fullThrustEstimate }
-        let lim = F9Tuning.aMaxBooster * Atmosphere.g0 * b.mass / max(f100, 1.0)
+        let lim = GuidanceTuning.aMaxBooster * Atmosphere.g0 * b.mass / max(f100, 1.0)
         let thr = clampd(min(base, lim), 0.4, 1.0)
         for e in run { e.sim.throttleCmd = clampd(thr + e.diff, 0.4, 1.0) }
     }

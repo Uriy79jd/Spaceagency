@@ -29,14 +29,14 @@ extension GameEngine {
             let vehicle = tsrFocusWorld(fl)
             // orbit frame follows the local vertical under the vehicle, so pitch / yaw stay level with the horizon
             let ec = GameEngine.earthCentreWorld
-            camera.planet = (ec, F9Frames.earthRadius)
+            camera.planet = (ec, OrbitFrames.earthRadius)
             let rel = vehicle - ec
             let rl = simd_length(rel)
             if rl > 1 { camera.frame = GameEngine.upFrame(rel / rl) }
             // seamless map: zooming out past ~100 km slides the pivot to the Earth's centre by ~2,000 km
             let w: Double = smoothstepd(1.0e5, 2.0e6, camera.distance)
             camera.mapBlend = w
-            camera.mapRadius = F9Frames.earthRadius
+            camera.mapRadius = OrbitFrames.earthRadius
             let inMap = w > 0.5
             camera.pitchMin = inMap ? -2.7 : -0.35
             camera.pitchMax = inMap ? 0.3 : 1.45

@@ -1,11 +1,11 @@
-"""Software preview renderer for the F9 meshes (numba z-buffer rasteriser + deferred brushed-metal shading, sun shadow map,
+"""Software preview renderer for the stack meshes (StackMesh) (numba z-buffer rasteriser + deferred brushed-metal shading, sun shadow map,
 sky-gradient environment). Usage: python3 render.py <outdir>"""
 import math, sys, os
 import numpy as np
 from numba import njit
 from PIL import Image
 sys.path.insert(0, os.path.dirname(__file__))
-import f9_geom as G
+import stack_geom as G
 
 # ---------------------------------------------------------------- raster core
 

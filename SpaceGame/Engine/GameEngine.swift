@@ -2,7 +2,7 @@
 // entry point (frame(now:) → FixedStepClock at 120 Hz → fixedStep) and renderer-failure / clock-health hooks.
 // Mode and subsystem code lives in extensions next to this file: GameEngine+TSR, +Reentry, +TSRVehicles, +Stand,
 // +Input, +Particles, +FrameState, +Camera, +UIPush, +Builder, +Manual. Render-facing value types: FrameState.swift.
-// Depends on: Physics/ sims (RaptorSim, TV1Flight, F9Flight), Builder, GameUIModel (UI/), SynthAudio (Audio/).
+// Depends on: Physics/ sims (RaptorSim, TV1Flight, FlightSim), Builder, GameUIModel (UI/), SynthAudio (Audio/).
 import Foundation
 import simd
 import CoreGraphics
@@ -36,16 +36,16 @@ final class GameEngine {
     /// TV-1 launch-pad site: the engine rides the vehicle, the flight sim drives everything.
     var tv1Mode = false
     var flight: TV1Flight?
-    /// TSR launch pad site: the orbital launch vehicle (F9Flight sim, F9Mesh components on the F9 pad).
+    /// TSR launch pad site: the orbital launch vehicle (FlightSim, StackMesh components on the TSR pad).
     var tsrMode = false
-    var tsr: F9Flight?
+    var tsr: FlightSim?
     var tsrWarp: Double = 1
-    /// Body the camera follows / the player controls (F9Body name); nil = the autopilot's active vehicle.
+    /// Body the camera follows / the player controls (FlightBody name); nil = the autopilot's active vehicle.
     var tsrFocus: String? = nil
     /// Builder craft flying instead of the preset TSR (nil = the TSR and its own model).
     var tsrPlan: CraftFlightPlan? = nil
     var craftGlow: [Int: SIMD2<Float>] = [:]
-    /// Reentry plasma trails per body name (pad-frame history), and the segment name of each f9Draws / craftDraws entry.
+    /// Reentry plasma trails per body name (pad-frame history), and the segment name of each stackDraws / craftDraws entry.
     var plasmaTrails: [String: PlasmaTrailHistory] = [:]
     var plasmaTrailTime: Double = -1
     var tsrComponentSegs: [String] = []
@@ -89,7 +89,7 @@ final class GameEngine {
     private static let buildings: [(String, DVec3, DVec3, DVec3, Double)] = [
         ("megabay", MegaBayMesh.center + DVec3(-23, 0, -25), MegaBayMesh.center + DVec3(23, 60, 25), MegaBayMesh.center + DVec3(0, 25, 0), 150),
         ("stand", DVec3(-12, 0, -9), DVec3(12, 48, 9), DVec3(0, 25, 0), 70),
-        ("tsrpad", F9PadSite.center + DVec3(-25, 0, -25), F9PadSite.center + DVec3(25, 30, 25), F9PadSite.center + DVec3(0, 15, 0), 140),
+        ("tsrpad", LaunchPadSite.center + DVec3(-25, 0, -25), LaunchPadSite.center + DVec3(25, 30, 25), LaunchPadSite.center + DVec3(0, 15, 0), 140),
     ]
 
     func pickBuilding(_ ray: Ray) -> String? {
@@ -119,7 +119,7 @@ final class GameEngine {
         frameCamera()
     }
     var camAnimDt: Double = 1.0 / 60.0
-    let tsrModel = F9Mesh.build(TSRRender.config)
+    let tsrModel = StackMesh.build(TSRRender.config)
     var mountPoint: DVec3 { DVec3(0, Double(outdoor ? TestSiteMesh.mountHeight : HangarMesh.mountHeight), 0) }
 
     // fixed timestep (policy in Engine/FixedStepClock.swift: fixed 120 Hz steps, clamped frame dt, bounded

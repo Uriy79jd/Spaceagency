@@ -14,7 +14,7 @@ UI/         SwiftUI + UIKit screens. They read GameUIModel and call GameEngine
 Renderer/   Metal: Renderer, meshes → GPUMesh, terrain / ocean. Reads FrameState only
 Shaders/    .metal + ShaderCommon.h (Metal-shared structs live in Renderer/ShaderTypes.swift; keep both in sync)
 Engine/     GameEngine (mode routing, fixed-step loop, FrameState, UI push), Builder, cameras, clock, settings
-Physics/    SIM CORE: Foundation + simd only. RaptorSim, TV1Flight, F9Flight (+ CraftFlight), Craft, saves
+Physics/    SIM CORE: Foundation + simd only. RaptorSim, TV1Flight, FlightSim (+ CraftFlight), Craft, saves
 Parts/      part definitions, assemblies, EngineLook, procedural mesh builders (Foundation + simd)
 Audio/      SynthAudio (AVAudioEngine) fed through the lock-free SynthControlBridge; UI sounds
 ```
@@ -27,7 +27,7 @@ Dependency direction: `UI → Engine → Physics / Parts`, and `Renderer → Eng
 |---|---|---|
 | `Renderer` | `Renderer/Renderer.swift`: stored GPU state, init, `draw(in:)` | `+Pipelines`, `+Resources`, `+SceneDraw`, `+Plumes`, `+Quality` |
 | `GameEngine` | `Engine/GameEngine.swift`: state, init, menu / scene routing, `frame(now:)`, `fixedStep` | `+TSR`, `+Reentry`, `+TSRVehicles`, `+Stand`, `+Input`, `+Particles`, `+FrameState`, `+Camera`, `+UIPush`, `+Builder`, `+Manual`; value types in `FrameState.swift` |
-| `F9Flight` | `Physics/F9Flight.swift`: state, init, player API, main loop, bookkeeping, renderer API | `+Dynamics`, `+Staging`, `+Autopilot`, `+PEG`, `+Attitude`, `+Manual`, `F9Ground`, `F9Water`; types in `F9Frames.swift`, `F9Body.swift`, `F9Telemetry.swift` |
+| `FlightSim` | `Physics/FlightSim.swift`: state, init, player API, main loop, bookkeeping, renderer API | `+Dynamics`, `+Staging`, `+Autopilot`, `+PEG`, `+Attitude`, `+Manual`, `FlightGround`, `FlightWater`; types in `OrbitFrames.swift`, `FlightBody.swift`, `FlightTelemetry.swift` |
 | `Builder` | `Engine/Builder.swift`: craft / selection / undo / files / tick / picking | `+Placement`, `+Inspector`, `+UIState`; value types in `BuilderState.swift` |
 | `BuilderUI` | `UI/Builder/BuilderUI.swift`: state, body, rails | `+Tray`, `+Inspector`, `+Stages`, `+Library`, `+Preflight`; `BuilderHandlesLayer.swift` |
 
@@ -43,7 +43,7 @@ Every split file starts with a header comment that says what lives in it and wha
 
 1. `FixedStepClock.advance(now:)` (`Engine/FixedStepClock.swift`, Foundation only) returns how many fixed steps to run this frame. The step is **1/120 s (120 Hz)**. Sim results depend only on the step count, never on the frame rate. A gap over 0.25 s counts as an interruption and resets the clock (no catch-up burst). Backlog catch-up is spread over frames and bounded. `alpha` is the leftover fraction, used for interpolation.
 2. Frame-rate work runs on the real dt, clamped to 0.1 s: builder animation and camera easing.
-3. `fixedStep(simDt)` runs once per step and advances the active sim: the stand `RaptorSim`, `TV1Flight`, or `F9Flight`. `F9Flight` integrates internally at its own fixed 50 Hz (`F9Flight.dt = 0.02`, accumulator in `advance`).
+3. `fixedStep(simDt)` runs once per step and advances the active sim: the stand `RaptorSim`, `TV1Flight`, or `FlightSim`. `FlightSim` integrates internally at its own fixed 50 Hz (`FlightSim.dt = 0.02`, accumulator in `advance`).
 4. The UI push into `GameUIModel` is throttled to about 10 Hz (`pushUI` / `pushTSR` / `pushBuilderUI`).
 5. `buildFrameState()` assembles one `FrameState` value: camera, meshes, plumes, plasma, particles, overlays. The renderer draws only that, and never reaches into sim objects.
 
@@ -69,10 +69,8 @@ Tweak an engine's look in `EngineLook` or the shared shaders, never per vehicle.
 
 ## Naming legend
 
-- **F9\*** (`F9Flight`, `F9Body`, `F9Engine`, `F9Frames`, `F9Tuning`, `F9Assembly`, `F9Mesh` …) is the TSR / flight sim. The name is historical: it began as a Falcon-9-style launch-to-orbit sim. `F9Flight` now flies **every** craft. The TSR preset is `F9Design.tsr()`, and builder crafts arrive through `CraftFlightPlan` (`Physics/CraftFlight.swift`), which maps a craft onto booster / upper / fairing halves / payload segments.
+- **Flight sim** (`FlightSim`, `FlightBody`, `FlightEngine`, `OrbitFrames`, `GuidanceTuning`, `FlightDesign`, `StackAssembly`, `StackMesh` …) flies **every** craft. The TSR preset is `FlightDesign.tsr()`, and builder crafts arrive through `CraftFlightPlan` (`Physics/CraftFlight.swift`), which maps a craft onto booster / upper / fairing halves / payload segments. These types were formerly named `F9*` (the sim began as a Falcon-9-style launch-to-orbit sim); renamed in one mechanical pass (`F9Flight` → `FlightSim`, `F9Frames` → `OrbitFrames`, `F9Tuning` → `GuidanceTuning`, `F9Assembly` → `StackAssembly`, `F9PadSite` → `LaunchPadSite`, `F9Mesh`/`F9Model`/`F9Component`/`F9Config` → `StackMesh`/`StackModel`/`StackComponent`/`StackMeshConfig`, every other `F9X` → `FlightX`).
 - **TSR** ("The Stainless Rocket") is the launch-to-orbit mode in `GameEngine` (`tsr*` members, `GameEngine+TSR*.swift`).
 - **TV-1 / TV1\*** is the hop test vehicle at the test site (`TV1Flight`, `TV1Vehicle`, `TV1Assembly`).
 - **Stand** is the hangar / outdoor engine test stand (`RaptorSim` on the mount, `GameEngine+Stand.swift`).
 - **Bay / Builder** is the Mega Bay craft editor (`Builder*`, `BuilderUI*`, `MegaBayMesh`).
-
-A rename of the F9 types (for example `F9Flight` → `FlightSim`) is planned for a later pass, after the pending feature branches land.

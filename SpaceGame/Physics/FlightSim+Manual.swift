@@ -1,9 +1,9 @@
-// F9Flight+Manual.swift — manual flight (Juno-style controls, ManualControl.swift): autopilot on/off hand-over,
+// FlightSim+Manual.swift — manual flight (Juno-style controls, ManualControl.swift): autopilot on/off hand-over,
 // local frames + attitude angles (nose, prograde / retrograde, roll), staging by the player, manual engines,
 // manual attitude with RCS authority and the translate + rotate RCS wrench allocation.
-// Depends on: ManualInput / AttitudeAngles (ManualControl.swift), F9Flight+Attitude, F9Flight+Staging.
-// Naming: "F9*" is the historical name of the TSR / flight sim; F9Flight now flies every craft (see docs/ARCHITECTURE.md).
-// Moved verbatim from F9Flight.swift (organize pass); no behaviour change. Foundation + simd only.
+// Depends on: ManualInput / AttitudeAngles (ManualControl.swift), FlightSim+Attitude, FlightSim+Staging.
+// FlightSim flies every craft: the TSR preset and builder crafts (naming history: docs/ARCHITECTURE.md).
+// Moved verbatim from FlightSim.swift (organize pass); no behaviour change. Foundation + simd only.
 
 import Foundation
 import simd
@@ -16,7 +16,7 @@ import simd
 // body axes. Any player input hands off from the autopilot (GameEngine); engageAutopilot() picks the mission up from
 // the current state. Not mirrored in tools/tsr_harness/tsr_model.py (the autopilot path is; manual never runs there).
 
-extension F9Flight {
+extension FlightSim {
     /// True while the autopilot flies (no manual input, none pending for liftoff).
     var autopilotOn: Bool { manual == nil && !manualPending }
 
@@ -51,12 +51,12 @@ extension F9Flight {
     }
 
     /// The vehicle the player flies (stack, then the upper stage).
-    var controlledBody: F9Body { activeBody }
+    var controlledBody: FlightBody { activeBody }
 
     /// Nose direction of the controlled vehicle.
     var noseAngles: AttitudeAngles {
         let b = controlledBody
-        return F9Flight.angles(of: simd_act(b.orientation, DVec3(0, 1, 0)), at: b.comWorld)
+        return FlightSim.angles(of: simd_act(b.orientation, DVec3(0, 1, 0)), at: b.comWorld)
     }
 
     /// Prograde of the controlled vehicle: air-relative below ManualTuning.surfaceFrameAltitude, orbital above.
@@ -66,7 +66,7 @@ extension F9Flight {
         let surface = b.altitude < ManualTuning.surfaceFrameAltitude
         let v: DVec3 = surface ? airVelocity(b) : b.velocity
         if simd_length(v) < 2 { return nil }
-        return (F9Flight.angles(of: v, at: b.comWorld), surface)
+        return (FlightSim.angles(of: v, at: b.comWorld), surface)
     }
 
     static func retrograde(_ a: AttitudeAngles) -> AttitudeAngles {
@@ -76,7 +76,7 @@ extension F9Flight {
     }
 
     /// Roll of body b about its nose from the autopilot's roll reference (degrees).
-    func rollDeg(_ b: F9Body) -> Double {
+    func rollDeg(_ b: FlightBody) -> Double {
         let yw: DVec3 = simd_act(b.orientation, DVec3(0, 1, 0))
         let zw: DVec3 = simd_act(b.orientation, DVec3(0, 0, 1))
         let zref: DVec3 = -nHat
@@ -93,7 +93,7 @@ extension F9Flight {
     }
 
     /// Engines the throttle drives: the booster while stacked, the upper stage after separation.
-    private var stageSegment: F9Segment { bodyU == nil ? segB : segU }
+    private var stageSegment: FlightSegment { bodyU == nil ? segB : segU }
 
     /// Player throttle as the engines see it (0…1, nil before any manual input).
     var stageThrottleCommand: Double {
@@ -141,7 +141,7 @@ extension F9Flight {
         let b = controlledBody
         cmdDir = simd_act(b.orientation, DVec3(0, 1, 0))
         if bodyU == nil {
-            if manualSepAt != nil || usable(segB, reserve: F9Tuning.mecoReserve) <= 0 {
+            if manualSepAt != nil || usable(segB, reserve: GuidanceTuning.mecoReserve) <= 0 {
                 manualSepAt = nil
                 for e in boosterEngines { e.sim.requestShutdown() }
                 if meco == nil { meco = time; mecoInfo = snapshot(b) }
@@ -151,7 +151,7 @@ extension F9Flight {
                     e.sim.requestRelight()
                     apGraceUntil = time + 6
                 }
-                if b.altitude > F9Tuning.guidedAlt {
+                if b.altitude > GuidanceTuning.guidedAlt {
                     let (rhat, thHat) = planeFrame(b.comWorld)
                     gammaRef = atan2(simd_dot(b.velocity, rhat), simd_dot(b.velocity, thHat))
                     enterPhase("guidedAscent")
@@ -163,19 +163,19 @@ extension F9Flight {
             return
         }
         let rv = rvac
-        let ap = F9Frames.apsides(b.comWorld, b.velocity)
-        let tgtAlt: Double = rT - F9Frames.earthRadius
+        let ap = OrbitFrames.apsides(b.comWorld, b.velocity)
+        let tgtAlt: Double = rT - OrbitFrames.earthRadius
         if rv.sim.phase.isRunning {
             if ses == nil { ses = time; sesInfo = snapshot(b) }
             pegInit()
             enterPhase("s2Burn")
             event("manual", "Autopilot on: second-stage guidance re-planned from here")
-        } else if let peri = ap.periapsis, peri >= tgtAlt - F9Tuning.circTol {
+        } else if let peri = ap.periapsis, peri >= tgtAlt - GuidanceTuning.circTol {
             secoChecked = true
             if seco == nil { seco = time }
             enterPhase(payloadSep ? "done" : "secoCoast")
             event("manual", "Autopilot on: in orbit, holding attitude")
-        } else if let apo = ap.apoapsis, apo >= tgtAlt - F9Tuning.circTol, rv.enabled, usable(segU, reserve: 0) > 0 {
+        } else if let apo = ap.apoapsis, apo >= tgtAlt - GuidanceTuning.circTol, rv.enabled, usable(segU, reserve: 0) > 0 {
             enterPhase("circCoast")
             event("manual", "Autopilot on: coast to apoapsis and circularize")
         } else if rv.enabled && usable(segU, reserve: 0) > 0 {
@@ -244,7 +244,7 @@ extension F9Flight {
             manual = m
         }
         if m.lock != .none, let pg = prograde {
-            let a: AttitudeAngles = m.lock == .prograde ? pg.angles : F9Flight.retrograde(pg.angles)
+            let a: AttitudeAngles = m.lock == .prograde ? pg.angles : FlightSim.retrograde(pg.angles)
             m.targetPitchDeg = a.pitchDeg
             m.targetHeadingDeg = a.headingDeg
             manual = m
@@ -288,7 +288,7 @@ extension F9Flight {
 
     /// Angular acceleration (body x, y, z) the controller can count on: gimbal (engines firing), RCS (when on),
     /// reaction torque.
-    private func manualAuthority(_ b: F9Body, rcs: Bool) -> DVec3 {
+    private func manualAuthority(_ b: FlightBody, rcs: Bool) -> DVec3 {
         var tq = DVec3.zero
         let com = b.com
         for e in engines where b.contains(e.segment) && e.running {
@@ -306,9 +306,9 @@ extension F9Flight {
 
     /// Turn to the target attitude and hold it: rate command (braking curve from the available authority) → angular
     /// acceleration → torque, split gimbal / RCS / reaction torque.
-    private func manualAttitude(_ b: F9Body, _ m: ManualInput, _ dt: Double, ullage: Bool) {
+    private func manualAttitude(_ b: FlightBody, _ m: ManualInput, _ dt: Double, ullage: Bool) {
         let tgt = AttitudeAngles(pitchDeg: m.targetPitchDeg, headingDeg: m.targetHeadingDeg)
-        let d: DVec3 = F9Flight.direction(tgt, at: b.comWorld)
+        let d: DVec3 = FlightSim.direction(tgt, at: b.comWorld)
         cmdDir = d
         let yw: DVec3 = simd_act(b.orientation, DVec3(0, 1, 0))
         let e: DVec3 = simd_cross(yw, d)
@@ -366,7 +366,7 @@ extension F9Flight {
     /// Cold-gas RCS for a wanted torque AND a wanted body force (translation; −1…1 per axis of
     /// ManualTuning.translateShare × the summed thrust): the same projected-gradient NNLS as allocateRCS with the force
     /// target instead of zero. Manual flight only.
-    private func allocateRCSWrench(_ b: F9Body, _ tau: DVec3, translate: DVec3) {
+    private func allocateRCSWrench(_ b: FlightBody, _ tau: DVec3, translate: DVec3) {
         let ths = thrusters.filter { b.contains($0.segment) }
         let act = ths.filter { $0.enabled && $0.segment.n2 > 0.1 }
         for t in ths where !act.contains(where: { $0 === t }) { t.duty = 0 }
@@ -387,14 +387,14 @@ extension F9Flight {
         var u = [Double](repeating: 0, count: n)
         let tn = simd_length(tau)
         let wantForce = simd_length(translate) > 0.01
-        let solved = wantForce || tn > F9Tuning.rcsDeadband * auth / Double(n)
+        let solved = wantForce || tn > GuidanceTuning.rcsDeadband * auth / Double(n)
         if solved {
-            let w2: Double = F9Tuning.rcsForceWeight * F9Tuning.rcsForceWeight
+            let w2: Double = GuidanceTuning.rcsForceWeight * GuidanceTuning.rcsForceWeight
             var Lc = 0.0
             for j in 0..<n { Lc += fm[j] * fm[j] * (simd_dot(tq[j], tq[j]) + w2 * simd_dot(fv[j], fv[j])) }
             let stepSize: Double = 1.0 / max(Lc, 1e-9)
             for j in 0..<n { u[j] = act[j].warm }
-            for _ in 0..<F9Tuning.rcsIters {
+            for _ in 0..<GuidanceTuning.rcsIters {
                 var res: DVec3 = -tau
                 var resf: DVec3 = -fWant
                 for j in 0..<n {

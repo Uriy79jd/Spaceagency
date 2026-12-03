@@ -7,7 +7,7 @@ import CoreGraphics
 // vertical = pitch, orange horizontal = heading, built each frame around the controlled vehicle and drawn by the
 // renderer as glowing constant-width lines), their screen markers (target knobs, nose, prograde, retrograde) and the
 // ring drag (finger → nearest ring angle, 5° detents or 1° fine, magnet to prograde / retrograde) with its tick +
-// click feedback through UIFeedback. The sim (F9Flight manual extension) owns the controller.
+// click feedback through UIFeedback. The sim (FlightSim manual extension) owns the controller.
 
 enum SteeringRing: Equatable { case pitch, heading }
 
@@ -42,7 +42,7 @@ extension GameEngine {
 
     /// Largest time warp allowed now: manual flight keeps 1× while an engine burns or below 70 km; 50× only on a
     /// coast above 70 km in any mode.
-    func tsrMaxWarp(_ f: F9Flight) -> Double {
+    func tsrMaxWarp(_ f: FlightSim) -> Double {
         let b = f.controlledBody
         let coastingHigh = !f.controlledThrusting && b.altitude > 70_000
         if f.manual != nil && !coastingHigh { return 1 }
@@ -128,7 +128,7 @@ extension GameEngine {
     }
 
     /// What STAGE does next (button label), nil = nothing left.
-    func tsrNextStage(_ f: F9Flight) -> String? {
+    func tsrNextStage(_ f: FlightSim) -> String? {
         if f.phase == "idle" { return "LAUNCH" }
         guard f.tPlus != nil else { return nil }
         if f.bodyU == nil { return "STAGE" }
@@ -140,14 +140,14 @@ extension GameEngine {
     // MARK: rings (geometry, drawing, markers)
 
     /// Ring frame around the controlled vehicle (render space), nil when the rings are hidden.
-    func tsrRingFrame(_ f: F9Flight) -> RingFrame? {
+    func tsrRingFrame(_ f: FlightSim) -> RingFrame? {
         guard ringsShown else { return nil }
         let b = f.controlledBody
-        let lf = F9Flight.localFrame(b.comWorld)
-        let up: DVec3 = simd_normalize(F9Frames.padVector(lf.up, time: f.time))
-        let north: DVec3 = simd_normalize(F9Frames.padVector(lf.north, time: f.time))
-        let east: DVec3 = simd_normalize(F9Frames.padVector(lf.east, time: f.time))
-        let center: DVec3 = tsrWorld(F9Frames.padPosition(b.comWorld, time: f.time))
+        let lf = FlightSim.localFrame(b.comWorld)
+        let up: DVec3 = simd_normalize(OrbitFrames.padVector(lf.up, time: f.time))
+        let north: DVec3 = simd_normalize(OrbitFrames.padVector(lf.north, time: f.time))
+        let east: DVec3 = simd_normalize(OrbitFrames.padVector(lf.east, time: f.time))
+        let center: DVec3 = tsrWorld(OrbitFrames.padPosition(b.comWorld, time: f.time))
         let camDist: Double = simd_length(center - camera.eye)
         // sized to frame the craft (Juno), never smaller than ~6 % of the view
         let radius: Double = max(0.6 * b.length, 0.06 * camDist)
@@ -181,7 +181,7 @@ extension GameEngine {
 
     /// Line segments (pairs of camera-relative points, w = colour index + 0.999 × alpha) for the renderer, and the
     /// screen markers for the HUD. Called every frame from the frame build.
-    func tsrSteeringRings(_ f: F9Flight, cam: DVec3, view: float4x4) -> [Vec4] {
+    func tsrSteeringRings(_ f: FlightSim, cam: DVec3, view: float4x4) -> [Vec4] {
         guard let rf = tsrRingFrame(f) else {
             ringFrame = nil
             if !ui.tsrRingMarkers.isEmpty { ui.tsrRingMarkers = [] }
@@ -204,7 +204,7 @@ extension GameEngine {
         // Juno look (Ren 13:08): just the two thin rings, no ticks or spokes; the nose / prograde / retrograde and
         // the target handles are small flat chevrons drawn by the HUD (Theme.SteeringMarker)
         let b = f.controlledBody
-        let noseW: DVec3 = simd_normalize(F9Frames.padVector(simd_act(b.orientation, DVec3(0, 1, 0)), time: f.time))
+        let noseW: DVec3 = simd_normalize(OrbitFrames.padVector(simd_act(b.orientation, DVec3(0, 1, 0)), time: f.time))
         var markers: [RingMarker] = []
         if let pg = f.prograde {
             let d: DVec3 = GameEngine.ringDirection(rf, pg.angles)
@@ -305,7 +305,7 @@ extension GameEngine {
             let pd: DVec3 = GameEngine.ringDirection(rf, pg.angles)
             let c: Double = simd_dot(td, pd)
             let lim: Double = cos(mag * Double.pi / 180)
-            if c >= lim { target = pg.angles; lock = .prograde } else if -c >= lim { target = F9Flight.retrograde(pg.angles); lock = .retrograde }
+            if c >= lim { target = pg.angles; lock = .prograde } else if -c >= lim { target = FlightSim.retrograde(pg.angles); lock = .retrograde }
         }
         // a tick each time the value crosses a detent (5° / 1° fine), the snap sound when it locks on
         let detent = Int((ringDragValue / step).rounded(.down))

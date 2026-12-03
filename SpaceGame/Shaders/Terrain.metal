@@ -14,7 +14,7 @@ struct TerrainDraw {
     float4 edges;    // edge stitch steps (1 = same level as the neighbour, 2^d = neighbour d levels coarser), psStitch
 };
 struct TerrainParams {
-    float4 cut0Min, cut0Max;    // camera-relative AABBs cut out of the terrain (F9 flame pit, TV-1 trench)
+    float4 cut0Min, cut0Max;    // camera-relative AABBs cut out of the terrain (TSR flame pit, TV-1 trench)
     float4 cut1Min, cut1Max;
     float4 earth;               // xyz Earth centre camera-relative, w radius
     float4 detail;              // xyz camera world mod 4096 m (detail-noise origin), w detail octaves (tier)
@@ -127,7 +127,7 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
 
     // ---- materials: seafloor, wet / dry sand, dunes, grass & scrub, alpine, rock (strata), snow, polar ice ----
     float3 n = normalize(in.worldPos - tp.earth.xyz);                    // Earth-centred direction (pad frame)
-    float sinLat = dot(n, float3(0.0, 0.43837, -0.89879));               // pad at 26.0° N (F9Frames.padLatitude)
+    float sinLat = dot(n, float3(0.0, 0.43837, -0.89879));               // pad at 26.0° N (OrbitFrames.padLatitude)
     float xd = fma(0.45, n.x, 0.893 * n.z) * tp.earth.w;                  // metres toward the pad's beach
     float padW = 1.0 - psSmooth(8.869e-07, 253685.25, psPadDist2(n));
     float dist = length(in.worldPos);

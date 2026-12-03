@@ -1,7 +1,7 @@
 // GameEngine+TSRVehicles.swift — TSR vehicles after staging: focus body, take control, map view + orbit lines,
 // screen projection of markers, craft action groups (tsrAction), selection, and pushTSR (the per-frame TSR HUD
 // push into GameUIModel, incl. builder-craft part infos).
-// Depends on: F9Flight / F9Body, CraftFlightPlan + CraftAction, GameUIModel.
+// Depends on: FlightSim / FlightBody, CraftFlightPlan + CraftAction, GameUIModel.
 // Moved verbatim from GameEngine.swift (organize pass); no behaviour change.
 
 import Foundation
@@ -16,18 +16,18 @@ extension GameEngine {
     static let tsrVehicleNames: [String] = ["stack", "booster", "upper", "payload"]
 
     /// The body the camera follows: the focused one (Take Control), else the autopilot's active vehicle.
-    func tsrFocusBody(_ f: F9Flight) -> F9Body {
+    func tsrFocusBody(_ f: FlightSim) -> FlightBody {
         if let n = tsrFocus, let b = f.bodies.first(where: { $0.name == n }) { return b }
         return f.activeBody
     }
 
     /// World (render) position of the focused body's CoM.
-    func tsrFocusWorld(_ f: F9Flight) -> DVec3 {
-        tsrWorld(F9Frames.padPosition(tsrFocusBody(f).comWorld, time: f.time))
+    func tsrFocusWorld(_ f: FlightSim) -> DVec3 {
+        tsrWorld(OrbitFrames.padPosition(tsrFocusBody(f).comWorld, time: f.time))
     }
 
     /// Bodies shown as vehicles on the map (booster, upper stage / stack, payload; not the fairing halves).
-    private func tsrVehicles(_ f: F9Flight) -> [F9Body] {
+    private func tsrVehicles(_ f: FlightSim) -> [FlightBody] {
         f.bodies.filter { GameEngine.tsrVehicleNames.contains($0.name) }
     }
 
@@ -49,21 +49,21 @@ extension GameEngine {
     /// Camera-relative trajectory of every vehicle in flight: the osculating Kepler orbit from the vehicle forward,
     /// cut where it meets the surface (ballistic booster arc to impact), one strip per vehicle. Point w encodes
     /// colour index + 0.999 × fraction along (0 = focused vehicle, 1 = others).
-    func tsrOrbitLines(_ f: F9Flight, cam: DVec3) -> (points: [Vec4], ranges: [Range<Int>]) {
+    func tsrOrbitLines(_ f: FlightSim, cam: DVec3) -> (points: [Vec4], ranges: [Range<Int>]) {
         guard f.tPlus != nil else { return ([], []) }
         let focus = tsrFocusBody(f)
         var out: [Vec4] = []
         var ranges: [Range<Int>] = []
-        let R: Double = F9Frames.earthRadius
+        let R: Double = OrbitFrames.earthRadius
         for b in tsrVehicles(f) where !b.landed && b.altitude > 2_000 && ranges.count < 4 {
-            let pts = F9Frames.orbitPoints(b.comWorld, b.velocity, count: 256)
+            let pts = OrbitFrames.orbitPoints(b.comWorld, b.velocity, count: 256)
             if pts.count < 2 { continue }
             let colour: Float = b === focus ? 0 : 1
             let start = out.count
             let n = Double(max(pts.count - 1, 1))
             for (i, p) in pts.enumerated() {
                 if i > 0 && simd_length(p) < R { break }
-                let w = tsrWorld(F9Frames.padPosition(p, time: f.time))
+                let w = tsrWorld(OrbitFrames.padPosition(p, time: f.time))
                 let along: Float = Float(Double(i) / n) * 0.999
                 out.append(Vec4((w - cam).float, colour + along))
             }
@@ -85,7 +85,7 @@ extension GameEngine {
     }
 
     /// Vehicle markers: shown once there is more than one vehicle or the view is zooming out to the map.
-    func tsrUpdateMarkers(_ f: F9Flight, cam: DVec3, view: float4x4) {
+    func tsrUpdateMarkers(_ f: FlightSim, cam: DVec3, view: float4x4) {
         let vehicles = tsrVehicles(f)
         guard vehicles.count > 1 || camera.mapBlend > 0.02 else {
             if !ui.tsrMarkers.isEmpty { ui.tsrMarkers = [] }
@@ -93,12 +93,12 @@ extension GameEngine {
         }
         let focus = tsrFocusBody(f)
         let ec = GameEngine.earthCentreWorld
-        let R: Double = F9Frames.earthRadius
+        let R: Double = OrbitFrames.earthRadius
         var list: [TSRMarker] = []
         for b in vehicles {
             // close in, the focused vehicle fills the view: no marker over it (it would eat part taps)
             if b === focus && camera.mapBlend < 0.3 { continue }
-            let w = tsrWorld(F9Frames.padPosition(b.comWorld, time: f.time))
+            let w = tsrWorld(OrbitFrames.padPosition(b.comWorld, time: f.time))
             // hidden behind the planet: the eye → vehicle segment enters the sphere first
             let d: DVec3 = w - cam
             let L: Double = simd_length(d)
@@ -136,7 +136,7 @@ extension GameEngine {
         return ids
     }
 
-    private func flightActionState(_ a: CraftAction, _ plan: CraftFlightPlan, _ f: F9Flight) -> FlightActionState {
+    private func flightActionState(_ a: CraftAction, _ plan: CraftFlightPlan, _ f: FlightSim) -> FlightActionState {
         let ids = actionIDs(a, plan)
         let engines = ids.compactMap { f.engine($0) }
         let rcs = f.thrusters.filter { ids.contains($0.id) }
@@ -186,7 +186,7 @@ extension GameEngine {
         ui.tsrSelected = ui.tsrSelected == id ? nil : id
     }
 
-    func pushTSR(_ f: F9Flight) {
+    func pushTSR(_ f: FlightSim) {
         var u = TSRUIState()
         let t = f.snapshot()
         u.phase = TSRUIState.phaseName(f.phase)
@@ -208,7 +208,7 @@ extension GameEngine {
         u.orbit = t.orbitAchieved
         u.fairing = t.fairing
         u.payloadFlags = t.payloadFlags
-        u.events = f.events.suffix(7).map { (e: F9Event) -> String in
+        u.events = f.events.suffix(7).map { (e: FlightEvent) -> String in
             let ts = e.tPlus.map { String(format: "T+%03.0f", $0) } ?? "T-"
             return ts + "  " + e.text
         }
@@ -265,7 +265,7 @@ extension GameEngine {
 
     /// Flight part-card names for a builder craft: the craft's own parts (CraftPart.displayName, the builder's names),
     /// never the TSR preset's. Ids stay the sim's; only the names change.
-    private func craftPartInfos(_ parts: [F9PartInfo], _ plan: CraftFlightPlan, _ st: CraftStats) -> [F9PartInfo] {
+    private func craftPartInfos(_ parts: [FlightPartInfo], _ plan: CraftFlightPlan, _ st: CraftStats) -> [FlightPartInfo] {
         var names: [String: String] = [:]
         for (pid, ids) in plan.flightIDs {
             guard let p = plan.craft.part(pid) else { continue }

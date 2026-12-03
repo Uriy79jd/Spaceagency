@@ -1,14 +1,14 @@
-"""Render the three F9 preview PNGs: python3 previews.py <outdir> [which...]"""
+"""Render the three stack preview PNGs: python3 previews.py <outdir> [which...]"""
 import math, os, sys, time
 import numpy as np
 sys.path.insert(0, os.path.dirname(__file__))
-import f9_geom as G
+import stack_geom as G
 import render as Rn
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "."
 WHICH = sys.argv[2:] or ["stack", "sep", "fairing"]
 os.makedirs(OUT, exist_ok=True)
-cfg, pcfg = G.F9Config(), G.LaunchPadConfig()
+cfg, pcfg = G.StackMeshConfig(), G.LaunchPadConfig()
 t0 = time.time()
 comps = G.build_f9(cfg)
 pad = G.build_pad(pcfg)

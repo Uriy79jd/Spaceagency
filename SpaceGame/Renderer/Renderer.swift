@@ -109,14 +109,14 @@ final class Renderer: NSObject, MTKViewDelegate {
     // scene meshes
     var hangarMeshes: [GPUMesh] = []
     var siteMeshes: [GPUMesh] = []
-    var f9PadMeshes: [GPUMesh] = []                  // TSR launch pad (pad frame, drawn at F9PadSite.center)
+    var launchPadMeshes: [GPUMesh] = []                  // TSR launch pad (pad frame, drawn at LaunchPadSite.center)
     var terrain: PlanetTerrain?                       // whole-world terrain (TSR only), replaces the flat .field planes
     var terrainPipelines: [Int: MTLRenderPipelineState?] = [:]
     private var ocean: PlanetOcean?                           // ocean surface (TSR only): wet terrain patches at sea level + near wave grid
     var oceanPatchPipelines: [Int: MTLRenderPipelineState?] = [:]
     var oceanGridPipelines: [Int: MTLRenderPipelineState?] = [:]
     var oceanFogPipelines: [Int: MTLRenderPipelineState?] = [:]
-    var f9ComponentMeshes: [([GPUMesh], Bool)] = []  // per F9Model.all component: (meshes, double-sided)
+    var stackComponentMeshes: [([GPUMesh], Bool)] = []  // per StackModel.all component: (meshes, double-sided)
     var lastEnvOutdoor = true
     var engineMeshes: [(GPUMesh, Bool, Bool)] = []    // (mesh, gimballed, interior liner: drawn double-sided)
     var unitCylinder: GPUMesh?
@@ -366,7 +366,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let rel = ec - fs.cameraWorld
             let rl = simd_length(rel)
             let up: DVec3 = rl > 1 ? -rel / rl : DVec3(0, 1, 0)
-            fu.earth = Vec4(rel.float, Float(F9Frames.earthRadius))
+            fu.earth = Vec4(rel.float, Float(OrbitFrames.earthRadius))
             fu.earthUp = Vec4(up.float, Float(max(fs.cameraAltitude, 0)))
             let stars = Float(smoothstepd(60_000, 90_000, fs.cameraAltitude))
             // z: the flat site's ground plane (y = 0) means nothing for a vehicle high up / far downrange on the sphere

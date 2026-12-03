@@ -1,36 +1,36 @@
-// F9Flight+Dynamics.swift — rigid-body integration of one F9Body per fixed step (gravity, engines, RCS, aero,
+// FlightSim+Dynamics.swift — rigid-body integration of one FlightBody per fixed step (gravity, engines, RCS, aero,
 // ground / water contact), the aero model (axial drag with transonic rise, normal force at the CoP, damping) and
 // reentry heating (Sutton–Graves flux, leading-edge temperature, plasma glow).
-// Depends on: F9Body / F9Engine / F9Thruster (F9Body.swift), F9Frames + F9Tuning, Atmosphere, PlanetSurface.
-// Naming: "F9*" is the historical name of the TSR / flight sim; F9Flight now flies every craft (see docs/ARCHITECTURE.md).
-// Moved verbatim from F9Flight.swift (organize pass); no behaviour change. Foundation + simd only.
+// Depends on: FlightBody / FlightEngine / FlightThruster (FlightBody.swift), OrbitFrames + GuidanceTuning, Atmosphere, PlanetSurface.
+// FlightSim flies every craft: the TSR preset and builder crafts (naming history: docs/ARCHITECTURE.md).
+// Moved verbatim from FlightSim.swift (organize pass); no behaviour change. Foundation + simd only.
 
 import Foundation
 import simd
 
-extension F9Flight {
+extension FlightSim {
 
     // MARK: dynamics
 
-    func integrate(_ b: F9Body, _ dt: Double) {
+    func integrate(_ b: FlightBody, _ dt: Double) {
         b.updateMass()
         let m = b.mass, com = b.com, I = b.inertia
         let comW = b.comWorld
         let r = comW, rr = simd_length(r)
-        b.altitude = rr - F9Frames.earthRadius
+        b.altitude = rr - OrbitFrames.earthRadius
         if b.held {
             placeOnPad(b, time)
-            b.altitude = simd_length(b.comWorld) - F9Frames.earthRadius
+            b.altitude = simd_length(b.comWorld) - OrbitFrames.earthRadius
             _ = aero(b, comW: comW, com: com)
             updateHeating(b, dt)
             return
         }
         let thrusting = engines.contains { b.contains($0.segment) && $0.sim.thrust > 0 }
         if b.resting {
-            if !thrusting { F9Ground.carry(b, time: time); return }
+            if !thrusting { FlightGround.carry(b, time: time); return }
             b.resting = false; b.stillTime = 0
         }
-        var F = r * (-F9Frames.mu * m / (rr * rr * rr))
+        var F = r * (-OrbitFrames.mu * m / (rr * rr * rr))
         var Tb = DVec3.zero
         var fng = DVec3.zero
         for e in engines where b.contains(e.segment) {
@@ -46,7 +46,7 @@ extension F9Flight {
             let pb = t.segment.toBody(t.spec.position)
             fng += fb
             Tb += simd_cross(pb - com, fb)
-            let used = t.spec.force * t.duty / (F9Assembly.rcsIsp * Atmosphere.g0) * dt
+            let used = t.spec.force * t.duty / (StackAssembly.rcsIsp * Atmosphere.g0) * dt
             t.segment.n2 = max(0, t.segment.n2 - used)
             n2Used += used
         }
@@ -55,10 +55,10 @@ extension F9Flight {
         updateHeating(b, dt)
         fng += fa
         Tb += ta
-        let wr = F9Water.forces(b, time: time, waveTime: waveClock, padOrigin: waveOrigin)
+        let wr = FlightWater.forces(b, time: time, waveTime: waveClock, padOrigin: waveOrigin)
         // everything but the contact, as an ECI acceleration: friction / rolling resistance hold against it
         let extAccel = (F + simd_act(b.orientation, fng) + wr.force) / m
-        let gc = F9Ground.contact(b, time: time, extAccel: extAccel)
+        let gc = FlightGround.contact(b, time: time, extAccel: extAccel)
         if gc.touching {
             if !b.landed { event("impact", b.name + String(format: " touched down at %.1f m/s", gc.impactSpeed)) }
             b.landed = true
@@ -68,10 +68,10 @@ extension F9Flight {
         b.touching = gc.touching
         if wr.wetFraction > 0 {
             if b.wetFraction == 0 && b.dryTime > 0.5, let pe = wr.entryPoint {
-                let vRel = b.velocity - simd_cross(F9Ground.earthW, comW)
+                let vRel = b.velocity - simd_cross(FlightGround.earthW, comW)
                 let energy = 0.5 * m * simd_length_squared(vRel)
                 if simd_length(vRel) > 1 {
-                    splashes.append(F9Splash(position: F9Frames.padPosition(pe, time: time), energy: energy, time: time))
+                    splashes.append(FlightSplash(position: OrbitFrames.padPosition(pe, time: time), energy: energy, time: time))
                 }
                 if !b.landed { event("splashdown", b.name + String(format: " hit the water at %.1f m/s", simd_length(vRel))) }
             }
@@ -79,7 +79,7 @@ extension F9Flight {
             b.dryTime = 0
             Tb += wr.torque
             fng += simd_act(b.orientation.inverse, wr.force)
-            if wr.wetFraction > 0.999 && wr.buoyancy < m * F9Frames.mu / (rr * rr) && !b.sinkReported {
+            if wr.wetFraction > 0.999 && wr.buoyancy < m * OrbitFrames.mu / (rr * rr) && !b.sinkReported {
                 b.sinkReported = true
                 event("sinking", b.name + " is sinking to the seafloor")
             }
@@ -96,19 +96,19 @@ extension F9Flight {
         b.omega += (Tb - gyro) / I * dt
         if b.landed {
             // tumbling debris guard: cap the spin relative to the Earth (explicit gyro term on slender bodies)
-            let wE = simd_act(b.orientation.inverse, F9Ground.earthW)
+            let wE = simd_act(b.orientation.inverse, FlightGround.earthW)
             let wr = b.omega - wE, wl = simd_length(wr)
-            if wl > F9Ground.maxSpin { b.omega = wE + wr * (F9Ground.maxSpin / wl) }
+            if wl > FlightGround.maxSpin { b.omega = wE + wr * (FlightGround.maxSpin / wl) }
         }
         let wq = simd_quatd(ix: b.omega.x, iy: b.omega.y, iz: b.omega.z, r: 0)
         b.orientation = simd_normalize(b.orientation + (b.orientation * wq) * (0.5 * dt))
         b.position = comNew - simd_act(b.orientation, com)
         // sleep once still on the ground (relative to the rotating Earth): then carried round on an Earth-fixed pose
-        let (vRel, wRel) = F9Ground.relativeMotion(b)
+        let (vRel, wRel) = FlightGround.relativeMotion(b)
         let afloat = b.wetFraction > 0 && b.wetFraction < 0.999          // bobbing on the swell: never sleeps
-        if b.touching && !thrusting && !afloat && vRel < F9Ground.sleepSpeed && wRel < F9Ground.sleepRate {
+        if b.touching && !thrusting && !afloat && vRel < FlightGround.sleepSpeed && wRel < FlightGround.sleepRate {
             b.stillTime += dt
-            if b.stillTime >= F9Ground.sleepTime { F9Ground.sleep(b, time: time) }
+            if b.stillTime >= FlightGround.sleepTime { FlightGround.sleep(b, time: time) }
         } else {
             b.stillTime = 0
         }
@@ -116,7 +116,7 @@ extension F9Flight {
 
     private struct AeroConfig { var aref: Double; var cd: Double; var cna: Double; var cp: Double; var L: Double }
 
-    private func aeroConfig(_ b: F9Body) -> AeroConfig {
+    private func aeroConfig(_ b: FlightBody) -> AeroConfig {
         let names = b.segments.map { $0.name }
         let L = b.length
         let fl = fairingPlusSpec.length
@@ -138,11 +138,11 @@ extension F9Flight {
         return AeroConfig(aref: aref, cd: fairingOn ? 0.30 : 0.80, cna: 2.4, cp: 0.65 * L, L: L)
     }
 
-    private func aero(_ b: F9Body, comW: DVec3, com: DVec3) -> (DVec3, DVec3) {
+    private func aero(_ b: FlightBody, comW: DVec3, com: DVec3) -> (DVec3, DVec3) {
         let atm = Atmosphere.sample(altitude: b.altitude)
         b.ambient = atm
         let rho = atm.density
-        let vrel = b.velocity - simd_cross(DVec3(0, 0, F9Frames.earthRate), comW)
+        let vrel = b.velocity - simd_cross(DVec3(0, 0, OrbitFrames.earthRate), comW)
         let vb = simd_act(b.orientation.inverse, vrel)
         b.vRelBody = vb
         let speed = simd_length(vb)
@@ -154,7 +154,7 @@ extension F9Flight {
             return (.zero, .zero)
         }
         let cfg = aeroConfig(b)
-        let mf = F9Tuning.machFactor(b.mach)
+        let mf = GuidanceTuning.machFactor(b.mach)
         let L = cfg.L
         if cfg.cna == 0 {
             let f = vb * (-0.5 * rho * speed * cfg.cd * cfg.aref)
@@ -179,7 +179,7 @@ extension F9Flight {
     /// glow it drives (b.plasma: needs v ≳ 1.5–2.5 km/s and q ≳ 20–300 kW/m², strongest ~40–70 km, weaker in the
     /// dense low air where the booster has slowed; smoothed τ 0.6 s) and the lumped temperature of the leading
     /// end (4 mm steel / bell wall: absorbs q, radiates ε 0.85). Visual + telemetry only (no force).
-    private func updateHeating(_ b: F9Body, _ dt: Double) {
+    private func updateHeating(_ b: FlightBody, _ dt: Double) {
         let rho = b.ambient.density
         let v: Double = simd_length(b.vRelBody)
         let v3: Double = v * v * v

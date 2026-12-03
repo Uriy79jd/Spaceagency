@@ -5,7 +5,7 @@ import simd
 // (procedural tanks / fuselages with drag handles for length and diameter, attach nodes, symmetry, part inspector)
 // and KSP (stack node snapping, radial surface attach, angle snap, staging by decouplers).
 // Foundation + simd only: the builder (GameEngine), the stats panel, save/load (Codable) and the flight mapping
-// (CraftFlight.swift → F9Flight) all read this one model. 1 unit = 1 m, masses in kg.
+// (CraftFlight.swift → FlightSim) all read this one model. 1 unit = 1 m, masses in kg.
 
 // MARK: propellants
 
@@ -315,7 +315,7 @@ struct CraftPart: Codable, Identifiable, Equatable {
     // MARK: mass
 
     static let steelDensity = 7_900.0
-    /// 304L stainless wall: 4 mm on the Ø5.8 m TSR barrel (as F9Assembly), scales with diameter (hoop stress), ≥ 2 mm.
+    /// 304L stainless wall: 4 mm on the Ø5.8 m TSR barrel (as StackAssembly), scales with diameter (hoop stress), ≥ 2 mm.
     var wall: Double { max(0.002, 0.0007 * diameter) }
 
     /// Propellant volume (m³): barrel minus ullage and the domes' unused crowns (≈ 90 % usable).
@@ -881,7 +881,7 @@ struct Craft: Codable, Equatable {
     /// upper stage with an RVac, 4 RCS pods per stage, 5 t payload under a 13 m fairing.
     static func tsr() -> Craft {
         var c = Craft(name: "TSR")
-        let A = F9Assembly.self
+        let A = StackAssembly.self
         let bH: Double = (A.boosterLOXHeight + A.boosterCH4Height) / 0.9 * 0.97
         let uH: Double = (A.upperLOXHeight + A.upperCH4Height) / 0.9 * 0.97
         let booster = c.add(CraftPart(id: 0, kind: .tank, diameter: 5.8, height: bH, aftSkirt: A.boosterSkirt, propellant: .methalox))

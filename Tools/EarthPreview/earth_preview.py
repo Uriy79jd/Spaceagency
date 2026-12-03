@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw
 
 R = 6_371_000.0
 SUN = np.array([0.45, 0.62, 0.65]); SUN /= np.linalg.norm(SUN)
-EC = np.array([0.0, -R, 0.0])           # Earth centre in the pad frame (renderer world = pad frame + F9PadSite.center)
+EC = np.array([0.0, -R, 0.0])           # Earth centre in the pad frame (renderer world = pad frame + LaunchPadSite.center)
 
 def fract(x): return x - np.floor(x)
 def hash31(p):
