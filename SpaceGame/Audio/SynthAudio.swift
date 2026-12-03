@@ -18,32 +18,51 @@ struct SynthParams {
 /// procedural synth (vent hiss, turbopump whine, ignition crack, filtered-noise roar, crackle, rumble).
 /// Throttle drives pitch/level/brightness, altitude thins and quiets everything, vacuum leaves only a faint
 /// structure-borne rumble.
+///
+/// Threading: every public method here runs on the game / UI side. Nothing on this class is touched by the
+/// render callback; all communication with `SynthDSP` goes through its `SynthControlBridge` (lock-free triple
+/// buffer + trigger counters + SPSC UI ring, see SynthControlBridge.swift).
+///
+/// Merge note (controls-rcs round, app-background pause): pausing should go through `setEnabled`-style
+/// producer calls or `engine.pause()` on this class; never touch SynthDSP state directly.
 final class SynthAudio {
     private let engine = AVAudioEngine()
     private var source: AVAudioSourceNode?
-    private let dsp = SynthDSP()
+    private let dsp: SynthDSP
     private var started = false
     private var lastIgnition = 0
     private var lastPop = 0
     private var enabled = true
 
     init() {
-        dsp.startupSample = SynthAudio.loadSample("raptor_startup")
-        dsp.loopSample = SynthAudio.loadSample("raptor_mainstage_loop")
         // recorded UI clicks (Kenney "Interface Sounds", CC0; work/audio/MANIFEST.md), index = UISound.rawValue
-        dsp.uiSamples = ["ui_tap", "ui_primary", "ui_toggle_on", "ui_toggle_off", "ui_back", "ui_detent", "ui_snap", "ui_select"]
+        let ui = ["ui_tap", "ui_primary", "ui_toggle_on", "ui_toggle_off", "ui_back", "ui_detent", "ui_snap", "ui_select"]
             .map { SynthAudio.loadSample($0, ext: "caf") }
         let d = UserDefaults.standard
-        dsp.sfxVolume = Float(d.object(forKey: "sfxVolume") as? Double ?? 1.0)
-        dsp.musicVolume = Float(d.object(forKey: "musicVolume") as? Double ?? 0.6)
-        music.volume = dsp.musicVolume
+        var c = SynthControl()
+        c.sfxVolume = Float(min(max(d.object(forKey: "sfxVolume") as? Double ?? 1.0, 0), 1))
+        c.musicVolume = Float(min(max(d.object(forKey: "musicVolume") as? Double ?? 0.6, 0), 1))
+        dsp = SynthDSP(startup: SynthAudio.loadSample("raptor_startup"),
+                       loop: SynthAudio.loadSample("raptor_mainstage_loop"),
+                       ui: ui, initial: c)
+        music.volume = c.musicVolume
     }
 
-    /// Settings sliders (0…1, persisted by the Settings screen).
-    func setSFXVolume(_ v: Double) { dsp.sfxVolume = Float(min(max(v, 0), 1)) }
+    deinit {
+        // the render callback holds an unretained reference to `dsp`: stop it before `dsp` goes away
+        engine.stop()
+        if let s = source { engine.detach(s) }
+    }
+
+    /// Settings sliders (0…1, persisted by the Settings screen). Smoothed on the render side (no zipper noise).
+    func setSFXVolume(_ v: Double) {
+        let f = Float(min(max(v, 0), 1))
+        dsp.bridge.update { $0.sfxVolume = f }
+    }
     func setMusicVolume(_ v: Double) {
-        dsp.musicVolume = Float(min(max(v, 0), 1))
-        music.volume = Float(min(max(v, 0), 1))
+        let f = Float(min(max(v, 0), 1))
+        dsp.bridge.update { $0.musicVolume = f }
+        music.volume = f
     }
     /// Ambient space music: one generative pad in this one shared player, started once at launch and left running
     /// through every scene (menu, builder, flight, test stand) so it never restarts; Settings music volume scales it.
@@ -52,10 +71,11 @@ final class SynthAudio {
         // bundled tracks (Audio/Music/*.m4a) play as a shuffled crossfading playlist; the generative pad is only
         // the fallback when no track is bundled
         if music.hasTracks {
-            dsp.musicTarget = 0
+            dsp.bridge.update { $0.musicTarget = 0 }
             music.setPlaying(on && enabled)
         } else {
-            dsp.musicTarget = on ? 1 : 0
+            let target: Float = on ? 1 : 0
+            dsp.bridge.update { $0.musicTarget = target }
         }
     }
     private let music = MusicPlaylist()
@@ -77,12 +97,16 @@ final class SynthAudio {
         try? session.setActive(true)
         let sr = engine.outputNode.outputFormat(forBus: 0).sampleRate
         let rate = sr > 0 ? sr : 48_000
-        dsp.sampleRate = Float(rate)
-        guard let fmt = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2) else { return }
-        let d = dsp
+        // published before the node exists, so the very first render buffer already sees it
+        dsp.bridge.update { $0.sampleRate = Float(rate) }
+        guard let fmt = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2) else { started = false; return }
+        // Unretained handle: the render block must not retain / release a class object. `self` owns `dsp` and
+        // stops the engine in deinit before releasing it, so the reference stays valid for the block's lifetime.
+        let dspRef = Unmanaged.passUnretained(dsp)
         let node = AVAudioSourceNode(format: fmt) { _, _, frameCount, audioBufferList -> OSStatus in
-            let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
-            d.render(frames: Int(frameCount), buffers: abl)
+            dspRef._withUnsafeGuaranteedRef {
+                $0.render(frames: Int(frameCount), buffers: UnsafeMutableAudioBufferListPointer(audioBufferList))
+            }
             return noErr
         }
         source = node
@@ -112,33 +136,42 @@ final class SynthAudio {
         UserDefaults.standard.set(on, forKey: "soundEnabled")
         if on { startIfNeeded() }
         engine.mainMixerNode.outputVolume = on ? 1 : 0
-        dsp.master = on ? 1 : 0
+        let m: Float = on ? 1 : 0
+        dsp.bridge.update { $0.master = m }
         if music.hasTracks { music.setPlaying(on) }
     }
 
     /// Builder attach: short metallic click + clunk (one-shot, SFX volume).
     func click() {
         if enabled { startIfNeeded() }
-        dsp.triggerClick = true
+        dsp.bridge.fire(.click)
     }
 
     /// UI one-shot (UIFeedback.play): queued to the render thread, mixed at the SFX volume.
     func uiSound(_ s: UISound, pitch: Double = 1) {
         if enabled { startIfNeeded() }
-        dsp.queueUI(s, pitch: Float(min(max(pitch, 0.5), 2)))
+        dsp.bridge.pushUI(SynthDSP.uiCode(s, pitch: Float(min(max(pitch, 0.5), 2))))
     }
 
     func update(_ p: SynthParams) {
         if enabled { startIfNeeded() }
         if p.ignitionEvents != lastIgnition {
-            if p.ignitionEvents > lastIgnition { dsp.triggerIgnition = true }
+            if p.ignitionEvents > lastIgnition { dsp.bridge.fire(.ignition) }
             lastIgnition = p.ignitionEvents
         }
         if p.popEvents != lastPop {
-            if p.popEvents > lastPop { dsp.triggerPop = true }
+            if p.popEvents > lastPop { dsp.bridge.fire(.pop) }
             lastPop = p.popEvents
         }
-        dsp.target = p
+        dsp.bridge.update { c in
+            c.vent = p.vent
+            c.rpm = p.rpm
+            c.combustion = p.combustion
+            c.pc = p.pc
+            c.air = p.air
+            c.ground = p.ground
+            c.distanceGain = p.distanceGain
+        }
     }
 }
 
@@ -148,76 +181,138 @@ private final class WeakSynthAudio: @unchecked Sendable {
     init(_ a: SynthAudio) { audio = a }
 }
 
-/// Runs on the audio render thread. Parameter fields are written from the main thread; single-word
-/// reads/writes of Float/Bool are benign races here (values are smoothed per sample).
-final class SynthDSP {
-    var target = SynthParams()
-    var triggerIgnition = false
-    var triggerPop = false
-    var triggerClick = false
-    var master: Float = 1
-    var sfxVolume: Float = 1
-    var musicVolume: Float = 0.6
-    var musicTarget: Float = 0
-    var sampleRate: Float = 48_000
-    var startupSample: [Float] = []
-    var loopSample: [Float] = []
-    /// Recorded UI one-shots (44.1 kHz mono), index = UISound.rawValue; empty = the synthesized voice.
-    var uiSamples: [[Float]] = []
-    let sampleSR: Float = 44_100
-
-    // smoothed params
-    private var vent: Float = 0, rpm: Float = 0, comb: Float = 0, pc: Float = 0, air: Float = 1, ground: Float = 0, dist: Float = 1
-    private var masterS: Float = 0
+/// Render-thread scalar state. Copied into a local at the start of each buffer and written back at the end, so
+/// the per-sample loop works on locals (no class-property access, no exclusivity bookkeeping).
+private struct SynthDSPState {
+    // smoothed controls
+    var vent: Float = 0, rpm: Float = 0, comb: Float = 0, pc: Float = 0, air: Float = 1, ground: Float = 0, dist: Float = 1
+    var masterS: Float = 0
+    var sfxS: Float = 1, musicVolS: Float = 0.6
+    var primed = false
     // noise / filters
-    private var seed: UInt32 = 22222
-    private var hpPrev: Float = 0, hpOut: Float = 0
-    private var brown: Float = 0
-    private var lpRoar: Float = 0, lpRoar2: Float = 0
-    private var lpSample: Float = 0, lpSample2: Float = 0
-    private var phase1: Float = 0, phase2: Float = 0, phase3: Float = 0, rumbleP1: Float = 0, rumbleP2: Float = 0
-    private var crackle: Float = 0
+    var seed: UInt32 = 22222
+    var hpPrev: Float = 0, hpOut: Float = 0
+    var brown: Float = 0
+    var lpRoar: Float = 0, lpRoar2: Float = 0
+    var lpSample: Float = 0, lpSample2: Float = 0
+    var phase1: Float = 0, phase2: Float = 0, phase3: Float = 0, rumbleP1: Float = 0, rumbleP2: Float = 0
+    var crackle: Float = 0
     // one-shots
-    private var ignT: Float = 10, popT: Float = 10, clickT: Float = 10
-    // ambient music (generative pad: two chord layers crossfading, sine-table oscillators, feedback echo)
-    private var musicGain: Float = 0
-    private var musicTime: Double = 0
-    private var padPhase = [Float](repeating: 0, count: 30)
-    private var echo = [Float](repeating: 0, count: 48_000)
-    private var echoIdx = 0
-    private var windLP: Float = 0
-    private static let sineTable: [Float] = (0..<4096).map { sinf(Float($0) / 4096 * 2 * .pi) }
-    /// Chord progression (Hz): Dm9, Bbmaj7, Fmaj7(add9), C6/9 — open voicings, low register; 14 s each.
-    private static let chords: [[Float]] = [
-        [73.42, 110.00, 174.61, 261.63, 329.63],
-        [58.27, 87.31, 146.83, 220.00, 293.66],
-        [87.31, 130.81, 164.81, 220.00, 392.00],
-        [65.41, 98.00, 146.83, 220.00, 293.66],
-    ]
-    private static let chordLength: Double = 14
+    var ignT: Float = 10, popT: Float = 10, clickT: Float = 10
+    // ambient music
+    var musicGain: Float = 0
+    var musicTime: Double = 0
+    var echoIdx = 0
+    var windLP: Float = 0
     // samples
-    private var startupPos: Double = -1
-    private var loopPos: Double = 0
-    private var loopGain: Float = 0
-    private var startupGain: Float = 0
-    // slapback delay (ground reflection)
-    private var delay = [Float](repeating: 0, count: 4096)
-    private var delayIdx = 0
-    // UI one-shots: a small lock-free queue (main thread writes, render thread reads; single-word races are benign)
-    // feeding four voices. Entry = kind | pitch × 1000 << 8.
-    private let uiQueue = UnsafeMutablePointer<Int32>.allocate(capacity: 16)
-    private var uiWrite = 0
-    private var uiRead = 0
-    private var uiKind = [Int32](repeating: -1, count: 4)
-    private var uiT = [Float](repeating: 0, count: 4)
-    private var uiPitch = [Float](repeating: 1, count: 4)
-    private var uiNext = 0
-    static let uiGain: Float = 0.42
+    var startupPos: Double = -1
+    var loopPos: Double = 0
+    var loopGain: Float = 0
+    var startupGain: Float = 0
+    // slapback delay
+    var delayIdx = 0
+    // UI voices
+    var uiNext = 0
+}
 
-    func queueUI(_ s: UISound, pitch: Float) {
+/// Runs on the audio render thread. Real-time contract for `render`: no locks, no allocation, no ARC traffic on
+/// class objects, no Swift Array / Dictionary access, no logging. All buffers are raw memory allocated in `init`
+/// and freed in `deinit`; controls arrive through `bridge` (see SynthControlBridge.swift).
+final class SynthDSP {
+    /// Producer-side handle (game / UI threads). Owned here so its lifetime matches the DSP.
+    let bridge: SynthControlBridge
+    private let bridgeRef: Unmanaged<SynthControlBridge>
+
+    let sampleSR: Float = 44_100
+    static let uiGain: Float = 0.42
+    static let uiVoices = 4
+    static let uiKinds = 8                      // UISound cases (index = rawValue)
+
+    private let state: UnsafeMutablePointer<SynthDSPState>
+    // recorded samples (immutable after init)
+    private let startupSample: UnsafeMutableBufferPointer<Float>
+    private let loopSample: UnsafeMutableBufferPointer<Float>
+    /// Recorded UI one-shots (44.1 kHz mono), index = UISound.rawValue; empty = the synthesized voice.
+    private let uiSamples: UnsafeMutablePointer<UnsafeMutableBufferPointer<Float>>
+    // UI voices
+    private let uiKind: UnsafeMutablePointer<Int32>
+    private let uiT: UnsafeMutablePointer<Float>
+    private let uiPitch: UnsafeMutablePointer<Float>
+    // generative pad
+    private static let padVoices = 30
+    private let padPhase: UnsafeMutablePointer<Float>
+    private static let echoCapacity = 96_000      // ≥ 0.43 s up to 192 kHz
+    private let echo: UnsafeMutablePointer<Float>
+    private static let sineSize = 4096
+    private let sineTable: UnsafeMutablePointer<Float>
+    /// Chord progression (Hz): Dm9, Bbmaj7, Fmaj7(add9), C6/9 — open voicings, low register; 14 s each.
+    /// Stored flat: 4 chords × 5 notes.
+    private let chords: UnsafeMutablePointer<Float>
+    private static let chordCount = 4
+    private static let chordNotes = 5
+    private static let chordLength: Double = 14
+    // slapback delay (ground reflection)
+    private static let delayCapacity = 16_384      // ≥ 26 ms up to 192 kHz with room to spare
+    private let delay: UnsafeMutablePointer<Float>
+
+    private static func copyOut(_ a: [Float]) -> UnsafeMutableBufferPointer<Float> {
+        let b = UnsafeMutableBufferPointer<Float>.allocate(capacity: max(a.count, 1))
+        _ = b.initialize(from: a)
+        if a.isEmpty { b[0] = 0 }
+        // count the real samples only (an empty sample keeps a 1-element allocation so deallocate stays uniform)
+        return UnsafeMutableBufferPointer(start: b.baseAddress, count: a.count)
+    }
+
+    init(startup: [Float], loop: [Float], ui: [[Float]], initial: SynthControl) {
+        bridge = SynthControlBridge(initial: initial)
+        bridgeRef = Unmanaged.passUnretained(bridge)
+        state = .allocate(capacity: 1)
+        var st = SynthDSPState()
+        st.sfxS = initial.sfxVolume
+        st.musicVolS = initial.musicVolume
+        state.initialize(to: st)
+        startupSample = SynthDSP.copyOut(startup)
+        loopSample = SynthDSP.copyOut(loop)
+        uiSamples = .allocate(capacity: SynthDSP.uiKinds)
+        for k in 0..<SynthDSP.uiKinds {
+            (uiSamples + k).initialize(to: SynthDSP.copyOut(k < ui.count ? ui[k] : []))
+        }
+        uiKind = .allocate(capacity: SynthDSP.uiVoices); uiKind.initialize(repeating: -1, count: SynthDSP.uiVoices)
+        uiT = .allocate(capacity: SynthDSP.uiVoices); uiT.initialize(repeating: 0, count: SynthDSP.uiVoices)
+        uiPitch = .allocate(capacity: SynthDSP.uiVoices); uiPitch.initialize(repeating: 1, count: SynthDSP.uiVoices)
+        padPhase = .allocate(capacity: SynthDSP.padVoices); padPhase.initialize(repeating: 0, count: SynthDSP.padVoices)
+        echo = .allocate(capacity: SynthDSP.echoCapacity); echo.initialize(repeating: 0, count: SynthDSP.echoCapacity)
+        sineTable = .allocate(capacity: SynthDSP.sineSize)
+        for i in 0..<SynthDSP.sineSize {
+            let x: Float = Float(i) / Float(SynthDSP.sineSize) * 2 * .pi
+            (sineTable + i).initialize(to: sinf(x))
+        }
+        let chordHz: [Float] = [
+            73.42, 110.00, 174.61, 261.63, 329.63,
+            58.27, 87.31, 146.83, 220.00, 293.66,
+            87.31, 130.81, 164.81, 220.00, 392.00,
+            65.41, 98.00, 146.83, 220.00, 293.66,
+        ]
+        chords = .allocate(capacity: chordHz.count)
+        chords.initialize(from: chordHz, count: chordHz.count)
+        delay = .allocate(capacity: SynthDSP.delayCapacity); delay.initialize(repeating: 0, count: SynthDSP.delayCapacity)
+    }
+
+    /// Only after the render callback can no longer run (SynthAudio.deinit stops the engine first).
+    deinit {
+        state.deinitialize(count: 1); state.deallocate()
+        startupSample.baseAddress?.deallocate()
+        loopSample.baseAddress?.deallocate()
+        for k in 0..<SynthDSP.uiKinds { uiSamples[k].baseAddress?.deallocate() }
+        uiSamples.deinitialize(count: SynthDSP.uiKinds); uiSamples.deallocate()
+        uiKind.deallocate(); uiT.deallocate(); uiPitch.deallocate()
+        padPhase.deallocate(); echo.deallocate(); sineTable.deallocate(); chords.deallocate(); delay.deallocate()
+    }
+
+    /// UI ring entry = kind | (pitch × 1000) << 8.
+    static func uiCode(_ s: UISound, pitch: Float) -> Int32 {
         let p = Int32(min(max(pitch, 0.5), 2) * 1000)
-        uiQueue[uiWrite & 15] = s.rawValue | (p << 8)
-        uiWrite &+= 1
+        return s.rawValue | (p << 8)
     }
 
     /// Seconds a UI voice lasts.
@@ -232,7 +327,7 @@ final class SynthDSP {
     }
 
     /// One sample of a UI voice at time t (s). Short, punchy, game-like: tonal pops, two-note toggles, a chime.
-    private func uiSample(_ k: Int32, _ t: Float, _ pitch: Float, _ wn: Float) -> Float {
+    private static func uiSample(_ k: Int32, _ t: Float, _ pitch: Float, _ wn: Float) -> Float {
         let tau: Float = 2 * .pi
         switch k {
         case 0:   // tap: soft pop, pitch dropping 900 → 520 Hz, tiny transient
@@ -240,9 +335,10 @@ final class SynthDSP {
             let ph: Float = tau * f * t
             return (sinf(ph) + 0.25 * sinf(2 * ph)) * expf(-t / 0.028) * 0.55 + wn * expf(-t / 0.0015) * 0.15
         case 1:   // primary: bright chime, G major arpeggio with a shimmer
-            let notes: [Float] = [783.99, 987.77, 1174.66, 1567.98]
+            // (no array literal here: that would allocate on the render thread every sample)
             var out: Float = 0
-            for (i, f0) in notes.enumerated() {
+            for i in 0..<4 {
+                let f0: Float = i == 0 ? 783.99 : (i == 1 ? 987.77 : (i == 2 ? 1174.66 : 1567.98))
                 let t0: Float = t - Float(i) * 0.045
                 if t0 <= 0 { continue }
                 let f: Float = f0 * pitch
@@ -273,231 +369,285 @@ final class SynthDSP {
         }
     }
 
-    @inline(__always) private func noise() -> Float {
+    @inline(__always) private static func noise(_ seed: inout UInt32) -> Float {
         seed = seed &* 1664525 &+ 1013904223
         return Float(Int32(bitPattern: seed)) / Float(Int32.max)
     }
 
-    @inline(__always) private func sampleAt(_ s: [Float], _ pos: Double) -> Float {
+    @inline(__always) private static func sampleAt(_ s: UnsafeMutableBufferPointer<Float>, _ pos: Double) -> Float {
         let n = s.count
         if n < 2 { return 0 }
+        guard let p = s.baseAddress else { return 0 }
         let i = Int(pos)
         let f = Float(pos - Double(i))
-        let a = s[i % n], b = s[(i + 1) % n]
+        let a: Float = p[i % n]
+        let b: Float = p[(i + 1) % n]
         return a + (b - a) * f
     }
+
+    /// One-pole smoothing coefficient for a time constant at this sample interval.
+    @inline(__always) private static func pole(_ dt: Float, _ tau: Float) -> Float { 1 - expf(-dt / tau) }
 
     func render(frames: Int, buffers: UnsafeMutableAudioBufferListPointer) {
         guard buffers.count > 0, let l = buffers[0].mData?.assumingMemoryBound(to: Float.self) else { return }
         let r: UnsafeMutablePointer<Float>? = buffers.count > 1 ? buffers[1].mData?.assumingMemoryBound(to: Float.self) : nil
-        let sr = sampleRate
-        let dt = 1 / sr
-        let t = target
-        if triggerIgnition {
-            triggerIgnition = false
-            ignT = 0
+
+        // ---- pull controls, triggers and UI codes from the bridge (lock-free; unretained reference) ----
+        var t = SynthControl()
+        var fireIgnition = false, firePop = false, fireClick = false
+        var s = state.pointee
+        let kind = uiKind, uT = uiT, uP = uiPitch
+        bridgeRef._withUnsafeGuaranteedRef { b in
+            t = b.acquireControls()
+            fireIgnition = b.consumeTrigger(.ignition)
+            firePop = b.consumeTrigger(.pop)
+            fireClick = b.consumeTrigger(.click)
+            while let e = b.popUI() {
+                let v = s.uiNext & (SynthDSP.uiVoices - 1)
+                s.uiNext &+= 1
+                kind[v] = e & 0xff
+                uT[v] = 0
+                uP[v] = Float(e >> 8) / 1000
+            }
+        }
+
+        let sr: Float = t.sampleRate > 1000 ? t.sampleRate : 48_000
+        let dt: Float = 1 / sr
+        if !s.primed {
+            // first buffer: start the volume smoothers at their targets (masterS still fades in from 0)
+            s.sfxS = t.sfxVolume
+            s.musicVolS = t.musicVolume
+            s.primed = true
+        }
+        if fireIgnition {
+            s.ignT = 0
             // start the recorded start-up just before its ignition transient
-            startupPos = Double(0.30 * sampleSR)
-            startupGain = 1
+            s.startupPos = Double(0.30 * sampleSR)
+            s.startupGain = 1
         }
-        if triggerPop { triggerPop = false; popT = 0 }
-        if triggerClick { triggerClick = false; clickT = 0 }
-        while uiRead != uiWrite {
-            let e = uiQueue[uiRead & 15]
-            uiRead &+= 1
-            let v = uiNext & 3
-            uiNext &+= 1
-            uiKind[v] = e & 0xff
-            uiT[v] = 0
-            uiPitch[v] = Float(e >> 8) / 1000
-        }
-        let uiActive = uiKind.contains { $0 >= 0 }
-        let table = SynthDSP.sineTable
-        let chords = SynthDSP.chords
-        let musicOn = musicGain > 0.0005 || musicTarget > 0
-        let kSlow = 1 - expf(-dt / 0.06)
-        let kFast = 1 - expf(-dt / 0.015)
+        if firePop { s.popT = 0 }
+        if fireClick { s.clickT = 0 }
+        var uiActive = false
+        for v in 0..<SynthDSP.uiVoices where kind[v] >= 0 { uiActive = true }
+        let table = sineTable
+        let tableMax: Float = Float(SynthDSP.sineSize - 1)
+        let chordTab = chords
+        let echoBuf = echo, echoLen = min(SynthDSP.echoCapacity, max(1, Int(0.43 * sr)))
+        let delayBuf = delay, delayCount = SynthDSP.delayCapacity
+        let pads = padPhase
+        let startup = startupSample, loop = loopSample
+        let musicOn = s.musicGain > 0.0005 || t.musicTarget > 0
+        let kSlow = SynthDSP.pole(dt, 0.06)
+        let kFast = SynthDSP.pole(dt, 0.015)
+        let kVol = SynthDSP.pole(dt, 0.03)         // volume sliders: ~30 ms ramp, no zipper steps
+        let kMusic = SynthDSP.pole(dt, 1.2)
         let sampleStep = Double(sampleSR / sr)
-        let delaySamples = min(Int(0.026 * sr), delay.count - 1)
+        let delaySamples = min(Int(0.026 * sr), delayCount - 1)
+        let twoPi: Float = 2 * .pi
 
         for i in 0..<frames {
-            vent += (t.vent - vent) * kSlow
-            rpm += (t.rpm - rpm) * kSlow
+            s.vent += (t.vent - s.vent) * kSlow
+            s.rpm += (t.rpm - s.rpm) * kSlow
             // roar: fast attack, very fast release (abrupt shutdown cut-off)
-            let kc: Float = t.combustion > comb ? kSlow : kFast * 1.5
-            comb += (t.combustion - comb) * min(kc, 1)
-            pc += (t.pc - pc) * kSlow
-            air += (t.air - air) * kSlow
-            ground += (t.ground - ground) * kSlow
-            dist += (t.distanceGain - dist) * kSlow
-            masterS += (master - masterS) * kSlow
+            let kc: Float = t.combustion > s.comb ? kSlow : kFast * 1.5
+            s.comb += (t.combustion - s.comb) * min(kc, 1)
+            s.pc += (t.pc - s.pc) * kSlow
+            s.air += (t.air - s.air) * kSlow
+            s.ground += (t.ground - s.ground) * kSlow
+            s.dist += (t.distanceGain - s.dist) * kSlow
+            s.masterS += (t.master - s.masterS) * kSlow
+            s.sfxS += (t.sfxVolume - s.sfxS) * kVol
+            s.musicVolS += (t.musicVolume - s.musicVolS) * kVol
+            let comb = s.comb, pc = s.pc, air = s.air, sfx = s.sfxS, masterS = s.masterS
 
-            let airLevel = 0.04 + 0.96 * powf(air, 0.6)
-            let wn = noise()
+            let airLevel: Float = 0.04 + 0.96 * powf(air, 0.6)
+            let wn = SynthDSP.noise(&s.seed)
 
             // 1. cryogenic vent hiss (high-passed white noise)
-            hpOut = 0.93 * (hpOut + wn - hpPrev)
-            hpPrev = wn
-            var out = hpOut * vent * 0.16 * powf(air, 0.5)
+            s.hpOut = 0.93 * (s.hpOut + wn - s.hpPrev)
+            s.hpPrev = wn
+            var out: Float = s.hpOut * s.vent * 0.16 * powf(air, 0.5)
 
             // 2. turbopump whine, rising with RPM, masked once the chamber roars
-            if rpm > 0.01 {
-                let f1 = rpm * 540, f2 = rpm * 1320, f3 = rpm * 3300
-                phase1 += f1 * dt; phase2 += f2 * dt; phase3 += f3 * dt
-                phase1 -= floorf(phase1); phase2 -= floorf(phase2); phase3 -= floorf(phase3)
-                let w = sinf(phase1 * 2 * .pi) * 0.5 + sinf(phase2 * 2 * .pi) * 0.35 + sinf(phase3 * 2 * .pi) * 0.22
-                out += w * 0.05 * min(rpm * 3, 1) * (1 - 0.55 * comb) * airLevel
+            if s.rpm > 0.01 {
+                let f1: Float = s.rpm * 540, f2: Float = s.rpm * 1320, f3: Float = s.rpm * 3300
+                s.phase1 += f1 * dt; s.phase2 += f2 * dt; s.phase3 += f3 * dt
+                s.phase1 -= floorf(s.phase1); s.phase2 -= floorf(s.phase2); s.phase3 -= floorf(s.phase3)
+                let w1: Float = sinf(s.phase1 * twoPi) * 0.5
+                let w2: Float = sinf(s.phase2 * twoPi) * 0.35
+                let w3: Float = sinf(s.phase3 * twoPi) * 0.22
+                let mask: Float = min(s.rpm * 3, 1) * (1 - 0.55 * comb)
+                out += (w1 + w2 + w3) * 0.05 * mask * airLevel
             }
 
             // 3. ignition crack + thump, 4. pops (preburner light / shutdown)
-            if ignT < 1.2 {
-                let crack = wn * expf(-ignT / 0.025) * 0.9
-                let thump = sinf(2 * .pi * (48 - 20 * ignT) * ignT) * expf(-ignT / 0.22) * 0.7
+            if s.ignT < 1.2 {
+                let ignT = s.ignT
+                let crack: Float = wn * expf(-ignT / 0.025) * 0.9
+                let thumpF: Float = 48 - 20 * ignT
+                let thump: Float = sinf(twoPi * thumpF * ignT) * expf(-ignT / 0.22) * 0.7
                 out += (crack + thump) * airLevel
-                ignT += dt
+                s.ignT += dt
             }
-            if popT < 0.6 {
-                out += (wn * expf(-popT / 0.012) * 0.5 + sinf(2 * .pi * 70 * popT) * expf(-popT / 0.08) * 0.35) * airLevel
-                popT += dt
+            if s.popT < 0.6 {
+                let popT = s.popT
+                let pn: Float = wn * expf(-popT / 0.012) * 0.5
+                let pt: Float = sinf(twoPi * 70 * popT) * expf(-popT / 0.08) * 0.35
+                out += (pn + pt) * airLevel
+                s.popT += dt
             }
 
             // 5. recorded static-fire: start-up one-shot crossfading into the seamless mainstage loop
             var smp: Float = 0
             let pitch = Double(0.88 + 0.12 * pc)
-            if startupPos >= 0 && !startupSample.isEmpty {
-                let s = sampleAt(startupSample, startupPos)
-                let tS = Float(startupPos) / sampleSR
+            if s.startupPos >= 0 && startup.count > 1 {
+                let sv = SynthDSP.sampleAt(startup, s.startupPos)
+                let tS: Float = Float(s.startupPos) / sampleSR
                 // crossfade window 2.3–2.8 s of the recording (already into its mainstage section)
-                let x = min(max((tS - 2.3) / 0.5, 0), 1)
-                let gS = cosf(x * .pi / 2)
-                smp += s * gS * startupGain
-                loopGain = max(loopGain, sinf(x * .pi / 2))
-                startupPos += sampleStep * pitch
-                if Int(startupPos) >= startupSample.count - 2 || x >= 1 { startupPos = -1 }
+                let x: Float = min(max((tS - 2.3) / 0.5, 0), 1)
+                let gS: Float = cosf(x * .pi / 2)
+                smp += sv * gS * s.startupGain
+                s.loopGain = max(s.loopGain, sinf(x * .pi / 2))
+                s.startupPos += sampleStep * pitch
+                if Int(s.startupPos) >= startup.count - 2 || x >= 1 { s.startupPos = -1 }
             }
-            if comb > 0.02 && !loopSample.isEmpty {
-                if startupPos < 0 && loopGain < 1 { loopGain = min(1, loopGain + dt * 2) }
-                smp += sampleAt(loopSample, loopPos) * loopGain
-                loopPos += sampleStep * pitch
-                if loopPos >= Double(loopSample.count) { loopPos -= Double(loopSample.count) }
+            if comb > 0.02 && loop.count > 1 {
+                if s.startupPos < 0 && s.loopGain < 1 { s.loopGain = min(1, s.loopGain + dt * 2) }
+                smp += SynthDSP.sampleAt(loop, s.loopPos) * s.loopGain
+                s.loopPos += sampleStep * pitch
+                if s.loopPos >= Double(loop.count) { s.loopPos -= Double(loop.count) }
             } else if comb <= 0.02 {
-                loopGain = 0
+                s.loopGain = 0
             }
             // altitude / throttle tone: low-pass the recording as the air thins and at low throttle
-            let fc = (900 + 15_000 * powf(air, 0.7)) * (0.6 + 0.4 * pc)
-            let a = min(1, 2 * .pi * fc * dt)
-            lpSample += (smp - lpSample) * a
-            lpSample2 += (lpSample - lpSample2) * a
-            let sampleLevel = comb * (0.55 + 0.45 * pc) * powf(air, 0.65)
-            out += lpSample2 * sampleLevel * 0.9
+            let fc: Float = (900 + 15_000 * powf(air, 0.7)) * (0.6 + 0.4 * pc)
+            let a: Float = min(1, twoPi * fc * dt)
+            s.lpSample += (smp - s.lpSample) * a
+            s.lpSample2 += (s.lpSample - s.lpSample2) * a
+            let sampleLevel: Float = comb * (0.55 + 0.45 * pc) * powf(air, 0.65)
+            out += s.lpSample2 * sampleLevel * 0.9
 
             // 6. procedural roar layer: filtered brown noise + crackle + low rumble
-            brown = (brown + wn * 0.02) * 0.998
-            let fcR = 160 + 700 * pc * (0.3 + 0.7 * air)
-            let aR = min(1, 2 * .pi * fcR * dt)
-            lpRoar += (brown * 6 - lpRoar) * aR
-            lpRoar2 += (lpRoar - lpRoar2) * aR
-            var roar = lpRoar2 * 0.55
+            s.brown = (s.brown + wn * 0.02) * 0.998
+            let fcR: Float = 160 + 700 * pc * (0.3 + 0.7 * air)
+            let aR: Float = min(1, twoPi * fcR * dt)
+            s.lpRoar += (s.brown * 6 - s.lpRoar) * aR
+            s.lpRoar2 += (s.lpRoar - s.lpRoar2) * aR
+            var roar: Float = s.lpRoar2 * 0.55
             // Poisson crackle (shock-associated N-waves), rate ∝ throttle, needs air
-            if noise() * 0.5 + 0.5 < 45 * pc * air * dt { crackle = (noise() > 0 ? 1 : -1) * (0.3 + 0.5 * (noise() * 0.5 + 0.5)) }
-            roar += crackle * 0.35
-            crackle *= 0.86
-            rumbleP1 += 31 * dt; rumbleP2 += 46 * dt
-            rumbleP1 -= floorf(rumbleP1); rumbleP2 -= floorf(rumbleP2)
-            let rumble = (sinf(rumbleP1 * 2 * .pi) + 0.6 * sinf(rumbleP2 * 2 * .pi)) * (0.6 + 0.4 * lpRoar2 * 4)
-            let synthLevel = comb * (0.4 + 0.6 * pc)
+            let u0: Float = SynthDSP.noise(&s.seed) * 0.5 + 0.5
+            if u0 < 45 * pc * air * dt {
+                let sign: Float = SynthDSP.noise(&s.seed) > 0 ? 1 : -1
+                let mag: Float = 0.3 + 0.5 * (SynthDSP.noise(&s.seed) * 0.5 + 0.5)
+                s.crackle = sign * mag
+            }
+            roar += s.crackle * 0.35
+            s.crackle *= 0.86
+            s.rumbleP1 += 31 * dt; s.rumbleP2 += 46 * dt
+            s.rumbleP1 -= floorf(s.rumbleP1); s.rumbleP2 -= floorf(s.rumbleP2)
+            let rumbleTone: Float = sinf(s.rumbleP1 * twoPi) + 0.6 * sinf(s.rumbleP2 * twoPi)
+            let rumble: Float = rumbleTone * (0.6 + 0.4 * s.lpRoar2 * 4)
+            let synthLevel: Float = comb * (0.4 + 0.6 * pc)
             out += roar * synthLevel * airLevel * 0.55
             // vacuum: only a faint structure-borne rumble remains
             out += rumble * synthLevel * (0.04 + 0.12 * air) * 0.5
 
             // 7. ground reflection: slapback + low-end boost
-            let delayed = delay[(delayIdx - delaySamples + delay.count) % delay.count]
-            delay[delayIdx] = out
-            delayIdx = (delayIdx + 1) % delay.count
-            out += delayed * 0.32 * ground + lpRoar2 * 0.25 * ground * comb
+            let delayed: Float = delayBuf[(s.delayIdx - delaySamples + delayCount) % delayCount]
+            delayBuf[s.delayIdx] = out
+            s.delayIdx = (s.delayIdx + 1) % delayCount
+            out += delayed * 0.32 * s.ground + s.lpRoar2 * 0.25 * s.ground * comb
 
             // master, distance, soft clip (rocket / site sounds scale with the SFX slider)
-            out = tanhf(out * dist * masterS * 1.1) * sfxVolume
+            out = tanhf(out * s.dist * masterS * 1.1) * sfx
 
             // builder attach: metallic click (bright pings + noise tick) and a soft low clunk, second "clack" at 55 ms
-            if clickT < 0.35 {
+            if s.clickT < 0.35 {
+                let clickT = s.clickT
                 let c1: Float = wn * expf(-clickT / 0.0025) * 0.6
-                let ping: Float = (sinf(2 * .pi * 2450 * clickT) * 0.5 + sinf(2 * .pi * 3720 * clickT) * 0.3) * expf(-clickT / 0.03)
-                let clunk: Float = sinf(2 * .pi * (120 - 60 * clickT) * clickT) * expf(-clickT / 0.07) * 0.55
+                let ping: Float = (sinf(twoPi * 2450 * clickT) * 0.5 + sinf(twoPi * 3720 * clickT) * 0.3) * expf(-clickT / 0.03)
+                let clunkF: Float = 120 - 60 * clickT
+                let clunk: Float = sinf(twoPi * clunkF * clickT) * expf(-clickT / 0.07) * 0.55
                 let t2: Float = clickT - 0.055
-                let c2: Float = t2 > 0 ? (wn * expf(-t2 / 0.002) * 0.3 + sinf(2 * .pi * 1900 * t2) * expf(-t2 / 0.02) * 0.25) : 0
-                out += (c1 + ping * 0.35 + clunk + c2) * 0.5 * sfxVolume * masterS
-                clickT += dt
+                let c2: Float = t2 > 0 ? (wn * expf(-t2 / 0.002) * 0.3 + sinf(twoPi * 1900 * t2) * expf(-t2 / 0.02) * 0.25) : 0
+                out += (c1 + ping * 0.35 + clunk + c2) * 0.5 * sfx * masterS
+                s.clickT += dt
             }
 
             // UI one-shots (buttons, toggles, detents, part taps) at the SFX volume
             if uiActive {
                 var ui: Float = 0
-                for v in 0..<4 where uiKind[v] >= 0 {
-                    let k = Int(uiKind[v])
-                    if k < uiSamples.count && !uiSamples[k].isEmpty {
+                for v in 0..<SynthDSP.uiVoices where kind[v] >= 0 {
+                    let k = Int(kind[v])
+                    let rec = k < SynthDSP.uiKinds ? uiSamples[k] : UnsafeMutableBufferPointer<Float>(start: nil, count: 0)
+                    if rec.count > 1, let rp = rec.baseAddress {
                         // recorded sample, resampled by the pitch (detent ticks rise with the value)
-                        let smp = uiSamples[k]
-                        let pos: Float = uiT[v] * sampleSR * uiPitch[v]
+                        let pos: Float = uT[v] * sampleSR * uP[v]
                         let i0 = Int(pos)
-                        if i0 + 1 < smp.count {
+                        if i0 + 1 < rec.count {
                             let f: Float = pos - Float(i0)
-                            ui += (smp[i0] + (smp[i0 + 1] - smp[i0]) * f) / SynthDSP.uiGain
-                            uiT[v] += dt
+                            let a0: Float = rp[i0], a1: Float = rp[i0 + 1]
+                            ui += (a0 + (a1 - a0) * f) / SynthDSP.uiGain
+                            uT[v] += dt
                         } else {
-                            uiKind[v] = -1
+                            kind[v] = -1
                         }
                         continue
                     }
-                    ui += uiSample(uiKind[v], uiT[v], uiPitch[v], wn)
-                    uiT[v] += dt
-                    if uiT[v] > SynthDSP.uiDuration(uiKind[v]) { uiKind[v] = -1 }
+                    ui += SynthDSP.uiSample(kind[v], uT[v], uP[v], wn)
+                    uT[v] += dt
+                    if uT[v] > SynthDSP.uiDuration(kind[v]) { kind[v] = -1 }
                 }
-                out += ui * SynthDSP.uiGain * sfxVolume * masterS
+                out += ui * SynthDSP.uiGain * sfx * masterS
             }
 
             // ambient space pad (one continuous player: menu, builder, flight, stand)
             if musicOn {
-                musicGain += (musicTarget - musicGain) * (1 - expf(-dt / 1.2))
-                musicTime += Double(dt)
-                let cl = SynthDSP.chordLength
-                let pos: Double = musicTime / cl
-                let ci = Int(pos) % chords.count
-                let ni = (ci + 1) % chords.count
+                s.musicGain += (t.musicTarget - s.musicGain) * kMusic
+                s.musicTime += Double(dt)
+                let mt = s.musicTime
+                let pos: Double = mt / SynthDSP.chordLength
+                let ci = Int(pos) % SynthDSP.chordCount
+                let ni = (ci + 1) % SynthDSP.chordCount
                 let frac = Float(pos - floor(pos))
                 // hold, then a 4 s cosine crossfade into the next chord
                 let xf: Float = frac < 0.72 ? 0 : (1 - cosf((frac - 0.72) / 0.28 * .pi)) * 0.5
                 var pad: Float = 0
                 for layer in 0..<2 {
-                    let chord = layer == 0 ? chords[ci] : chords[ni]
+                    let chordBase = (layer == 0 ? ci : ni) * SynthDSP.chordNotes
                     let lg: Float = layer == 0 ? 1 - xf : xf
                     if lg < 0.001 { continue }
-                    for (v, f0) in chord.enumerated() {
+                    for v in 0..<SynthDSP.chordNotes {
+                        let f0: Float = chordTab[chordBase + v]
                         // three slightly detuned voices per note, slow breathing amplitude
-                        let breath: Float = 0.75 + 0.25 * sinf(Float(musicTime) * (0.11 + 0.03 * Float(v)) + Float(v))
+                        let rate: Float = 0.11 + 0.03 * Float(v)
+                        let breath: Float = 0.75 + 0.25 * sinf(Float(mt) * rate + Float(v))
                         let vg: Float = (v == 0 ? 0.9 : 0.55 / Float(v)) * breath
                         for d in 0..<3 {
                             let idx = layer * 15 + v * 3 + d
                             let det: Float = 1 + (Float(d) - 1) * 0.0018
-                            padPhase[idx] += f0 * det * dt
-                            padPhase[idx] -= floorf(padPhase[idx])
-                            pad += table[Int(padPhase[idx] * 4095)] * vg * lg
+                            pads[idx] += f0 * det * dt
+                            pads[idx] -= floorf(pads[idx])
+                            let ti = min(max(Int(pads[idx] * tableMax), 0), SynthDSP.sineSize - 1)
+                            pad += table[ti] * vg * lg
                         }
                     }
                 }
                 pad *= 0.06
                 // faint solar-wind noise bed
-                windLP += (wn - windLP) * 0.004
-                pad += windLP * 0.6 * (0.6 + 0.4 * sinf(Float(musicTime) * 0.07))
+                s.windLP += (wn - s.windLP) * 0.004
+                pad += s.windLP * 0.6 * (0.6 + 0.4 * sinf(Float(mt) * 0.07))
                 // long feedback echo for space
-                let e = echo[echoIdx]
-                echo[echoIdx] = pad + e * 0.48
-                echoIdx = (echoIdx + 1) % min(echo.count, Int(0.43 * sr))
+                if s.echoIdx >= echoLen { s.echoIdx = 0 }
+                let e: Float = echoBuf[s.echoIdx]
+                echoBuf[s.echoIdx] = pad + e * 0.48
+                s.echoIdx = (s.echoIdx + 1) % echoLen
                 pad += e * 0.35
-                out += tanhf(pad * 1.4) * 0.5 * musicGain * musicVolume * masterS
+                out += tanhf(pad * 1.4) * 0.5 * s.musicGain * s.musicVolS * masterS
             }
             l[i] = out
             r?[i] = out
         }
+        state.pointee = s
     }
 }
