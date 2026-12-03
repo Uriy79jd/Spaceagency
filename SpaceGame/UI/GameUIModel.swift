@@ -201,6 +201,8 @@ final class GameUIModel: ObservableObject {
     @Published var fps: Double = 60
     /// Fixed-step clock health for the FPS overlay ("" = nothing to report). Formatted by GameEngine.pushUI.
     @Published var simHealth = ""
+    /// Set when the renderer's required core could not start (RendererError); the UI shows RenderErrorCard.
+    @Published var renderError: String?
     @Published var gpuMs: Double = 0
     @Published var thermalName = "OK"
     @Published var showHint = true

@@ -61,6 +61,9 @@ struct ContentView: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                                 .allowsHitTesting(false)
                         }
+                        if let err = ui.renderError {
+                            RenderErrorCard(message: err)
+                        }
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
                     .animation(Theme.spring, value: ui.menuStage)

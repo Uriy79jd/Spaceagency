@@ -7,6 +7,27 @@ import QuartzCore
 /// GPU particle simulation (compute) → HALF-RES translucent layer (volumetric plume + particles) → upsample onto
 /// the HDR image → auto-exposure → bloom → composite (heat haze, ACES) → [FXAA] → drawable.
 /// Frame pacing: capped at 60 fps (30 when idle), quality drops on GPU time or thermal state.
+/// Why the renderer could not start. Only the required core can fail init (Metal device, command queue, shader
+/// library, the lum buffer, the main PBR pipeline, the drawable composite, the main depth state); every other
+/// resource is optional and only switches its own feature off (see `disabledFeatures`).
+enum RendererError: Error, CustomStringConvertible {
+    case noDevice
+    case noCommandQueue
+    case noShaderLibrary
+    case bufferAllocation(String)
+    case corePipeline(String)
+
+    var description: String {
+        switch self {
+        case .noDevice: return "This device has no Metal GPU available."
+        case .noCommandQueue: return "The GPU command queue could not be created."
+        case .noShaderLibrary: return "The shader library could not be loaded."
+        case .bufferAllocation(let what): return "Out of GPU memory (\(what))."
+        case .corePipeline(let what): return "A required GPU pipeline failed to build (\(what))."
+        }
+    }
+}
+
 final class Renderer: NSObject, MTKViewDelegate {
     /// The single sun direction (world, pad frame: x E, y up, z S), unit vector toward the sun. Fed to FrameUniforms.sunDir
     /// and lightDir and to the environment generator; nothing else may hard-code it.
@@ -23,15 +44,15 @@ final class Renderer: NSObject, MTKViewDelegate {
     static let distortFormat = MTLPixelFormat.r16Float
 
     // pipelines
-    private var pbrPipelines: [Int: MTLRenderPipelineState] = [:]
-    private var skyPipelines: [Int: MTLRenderPipelineState] = [:]
-    private var grassPipelines: [Int: MTLRenderPipelineState] = [:]
-    private var treePipelines: [Int: MTLRenderPipelineState] = [:]
-    private var treeImpostorPipelines: [Int: MTLRenderPipelineState] = [:]
+    private var pbrPipelines: [Int: MTLRenderPipelineState?] = [:]
+    private var skyPipelines: [Int: MTLRenderPipelineState?] = [:]
+    private var grassPipelines: [Int: MTLRenderPipelineState?] = [:]
+    private var treePipelines: [Int: MTLRenderPipelineState?] = [:]
+    private var treeImpostorPipelines: [Int: MTLRenderPipelineState?] = [:]
     private var treeMesh: GPUMesh?
-    private var shadowPipeline: MTLRenderPipelineState!
-    private var aoApplyPipeline: MTLRenderPipelineState!
-    private var plumePipeline: MTLRenderPipelineState!
+    private var shadowPipeline: MTLRenderPipelineState?
+    private var aoApplyPipeline: MTLRenderPipelineState?
+    private var plumePipeline: MTLRenderPipelineState?
     private var plumeCorePipeline: MTLRenderPipelineState?   // full-res shock core + Mach diamonds (additive)
     /// The jets themselves (mode 0): same shader as plumePipeline, but MAX blending into the cleared half-res
     /// layer. One plume (test stand) = identical to before (max(0, src) = src); a cluster (TSR, up to 10 jets)
@@ -39,42 +60,42 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var plumeJetPipeline: MTLRenderPipelineState?
     private var plasmaPipeline: MTLRenderPipelineState?      // reentry bow shock (half res, premultiplied OVER)
     private var trailPipeline: MTLRenderPipelineState?       // reentry plasma trail ribbons (half res, premultiplied OVER)
-    private var heatPipelines: [Int: MTLRenderPipelineState] = [:]   // reentry glow on the hull meshes (additive, per MSAA count)
+    private var heatPipelines: [Int: MTLRenderPipelineState?] = [:]   // reentry glow on the hull meshes (additive, per MSAA count)
     private var trailBuffers: [MTLBuffer] = []
     private static let trailMaxTrails = 6
     private static let trailMaxPoints = 256
-    private var particlePipeline: MTLRenderPipelineState!
-    private var compositePipeline: MTLRenderPipelineState!
-    private var compositeDrawablePipeline: MTLRenderPipelineState!
-    private var transCompositePipeline: MTLRenderPipelineState!
-    private var cloudPipeline: MTLRenderPipelineState!
-    private var particleSpawnPipeline: MTLComputePipelineState!
-    private var particleUpdatePipeline: MTLComputePipelineState!
+    private var particlePipeline: MTLRenderPipelineState?
+    private var compositePipeline: MTLRenderPipelineState?
+    private var compositeDrawablePipeline: MTLRenderPipelineState?
+    private var transCompositePipeline: MTLRenderPipelineState?
+    private var cloudPipeline: MTLRenderPipelineState?
+    private var particleSpawnPipeline: MTLComputePipelineState?
+    private var particleUpdatePipeline: MTLComputePipelineState?
     private var natureGroundPipeline: MTLComputePipelineState?
     private var natureGroundBuffer: MTLBuffer?
     /// Nature ground lattice: 72 × 72 nodes, 32 m apart (2.3 km, covers the largest tree impostor grid).
     static let natureNodes = 72
     static let natureSpacing: Float = 32
-    private var noiseBasePipeline: MTLComputePipelineState!
-    private var noiseDetailPipeline: MTLComputePipelineState!
-    private var materialDetailPipeline: MTLComputePipelineState!
-    private var fxaaPipeline: MTLRenderPipelineState!
-    private var envGenPipeline: MTLComputePipelineState!
-    private var envPrefilterPipeline: MTLComputePipelineState!
-    private var ssaoPipeline: MTLComputePipelineState!
-    private var lumPipeline: MTLComputePipelineState!
-    private var bloomDownPipeline: MTLComputePipelineState!
-    private var bloomUpPipeline: MTLComputePipelineState!
-    private var depthWrite: MTLDepthStencilState!        // main pass, reversed-Z (greater)
-    private var depthShadow: MTLDepthStencilState!       // shadow map, conventional orthographic depth (less)
-    private var depthSky: MTLDepthStencilState!
-    private var depthLine: MTLDepthStencilState!         // orbit line: tested, not written
-    private var orbitLinePipelines: [Int: MTLRenderPipelineState] = [:]
+    private var noiseBasePipeline: MTLComputePipelineState?
+    private var noiseDetailPipeline: MTLComputePipelineState?
+    private var materialDetailPipeline: MTLComputePipelineState?
+    private var fxaaPipeline: MTLRenderPipelineState?
+    private var envGenPipeline: MTLComputePipelineState?
+    private var envPrefilterPipeline: MTLComputePipelineState?
+    private var ssaoPipeline: MTLComputePipelineState?
+    private var lumPipeline: MTLComputePipelineState?
+    private var bloomDownPipeline: MTLComputePipelineState?
+    private var bloomUpPipeline: MTLComputePipelineState?
+    private var depthWrite: MTLDepthStencilState?        // main pass, reversed-Z (greater)
+    private var depthShadow: MTLDepthStencilState?       // shadow map, conventional orthographic depth (less)
+    private var depthSky: MTLDepthStencilState?
+    private var depthLine: MTLDepthStencilState?         // orbit line: tested, not written
+    private var orbitLinePipelines: [Int: MTLRenderPipelineState?] = [:]
     private var orbitLineBuffers: [MTLBuffer] = []
-    private var ringPipelines: [Int: MTLRenderPipelineState] = [:]
+    private var ringPipelines: [Int: MTLRenderPipelineState?] = [:]
     private var ringBuffers: [MTLBuffer] = []
     private var ringUniforms = RingUniforms.fromTokens()
-    private var depthNone: MTLDepthStencilState!
+    private var depthNone: MTLDepthStencilState?
     private let vertexDescriptor: MTLVertexDescriptor
 
     // scene meshes
@@ -82,11 +103,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var siteMeshes: [GPUMesh] = []
     private var f9PadMeshes: [GPUMesh] = []                  // TSR launch pad (pad frame, drawn at F9PadSite.center)
     private var terrain: PlanetTerrain?                       // whole-world terrain (TSR only), replaces the flat .field planes
-    private var terrainPipelines: [Int: MTLRenderPipelineState] = [:]
+    private var terrainPipelines: [Int: MTLRenderPipelineState?] = [:]
     private var ocean: PlanetOcean?                           // ocean surface (TSR only): wet terrain patches at sea level + near wave grid
-    private var oceanPatchPipelines: [Int: MTLRenderPipelineState] = [:]
-    private var oceanGridPipelines: [Int: MTLRenderPipelineState] = [:]
-    private var oceanFogPipelines: [Int: MTLRenderPipelineState] = [:]
+    private var oceanPatchPipelines: [Int: MTLRenderPipelineState?] = [:]
+    private var oceanGridPipelines: [Int: MTLRenderPipelineState?] = [:]
+    private var oceanFogPipelines: [Int: MTLRenderPipelineState?] = [:]
     private var f9ComponentMeshes: [([GPUMesh], Bool)] = []  // per F9Model.all component: (meshes, double-sided)
     private var lastEnvOutdoor = true
     private var engineMeshes: [(GPUMesh, Bool, Bool)] = []    // (mesh, gimballed, interior liner: drawn double-sided)
@@ -122,7 +143,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var transHistoryValid = false
     private var prevViewProj = matrix_identity_float4x4
     private var prevCamWorld = SIMD3<Double>(0, 0, 0)
-    private var temporalPipeline: MTLRenderPipelineState!
+    private var temporalPipeline: MTLRenderPipelineState?
     /// Screen scale of the drawable (px per pt), set by the view.
     var drawableScale: Float = 2
     private var noiseBaseTex: MTLTexture?
@@ -167,11 +188,26 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var gpuTimeLatest: Double = 0
     private var frameMsAvg: Double = 16.7
 
-    init?(view: MTKView, engine: GameEngine) {
-        guard let device = view.device ?? MTLCreateSystemDefaultDevice(),
-              let queue = device.makeCommandQueue(),
-              let library = device.makeDefaultLibrary(),
-              let lum = device.makeBuffer(length: 16, options: .storageModeShared) else { return nil }
+    /// Optional features switched off because a resource failed to build (logged once each). Read on the main
+    /// thread only (setup / draw).
+    private(set) var disabledFeatures: Set<String> = []
+    private var loggedFailures: Set<String> = []
+    // lazily allocated triple buffers: one attempt each (a failed allocation is not retried every frame)
+    private var orbitLineBuffersTried = false
+    private var ringBuffersTried = false
+    private var trailBuffersTried = false
+    /// MSAA sample count of the current HDR / depth targets (rebuildTargets); pipelines are picked to match it.
+    private var builtMSAA = 1
+
+    /// Throws `RendererError` when the required core cannot be built (MetalView surfaces it to the UI instead of
+    /// crashing). Optional resources never throw: they log once and disable their feature.
+    init(view: MTKView, engine: GameEngine) throws {
+        guard let device = view.device ?? MTLCreateSystemDefaultDevice() else { throw RendererError.noDevice }
+        guard let queue = device.makeCommandQueue() else { throw RendererError.noCommandQueue }
+        guard let library = device.makeDefaultLibrary() else { throw RendererError.noShaderLibrary }
+        guard let lum = device.makeBuffer(length: 16, options: .storageModeShared) else {
+            throw RendererError.bufferAllocation("exposure buffer")
+        }
         self.device = device
         self.queue = queue
         self.library = library
@@ -200,6 +236,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         view.preferredFramesPerSecond = 60
         if isSimulator { quality = 0 } else { quality = 1 }   // start at Medium, climb if the GPU has headroom
         buildPipelines()
+        // required core: without these nothing can be drawn at all
+        if pbrPipeline(samples: 1) == nil { throw RendererError.corePipeline("pbr") }
+        if compositeDrawablePipeline == nil { throw RendererError.corePipeline("composite") }
+        if depthWrite == nil { throw RendererError.corePipeline("depth state") }
         buildScene()
         terrain = PlanetTerrain(device: device)
         ocean = PlanetOcean(device: device)
@@ -207,13 +247,50 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let b = device.makeBuffer(length: stateLen, options: .storageModeShared) {
             memset(b.contents(), 0, stateLen)       // life = 0: every slot starts dead
             particleState = b
+        } else {
+            disable("particles", "particle state buffer allocation failed")
         }
+        var spawns: [MTLBuffer] = []
         for _ in 0..<3 {
             if let b = device.makeBuffer(length: MemoryLayout<ParticleSpawn>.stride * ParticleSystem.maxSpawnsPerFrame, options: .storageModeShared) {
-                spawnBuffers.append(b)
+                spawns.append(b)
             }
         }
+        // all three or none: fewer than the 3 frames in flight would overwrite a buffer the GPU is still reading
+        if spawns.count == 3 { spawnBuffers = spawns } else { disable("particles", "spawn buffer allocation failed") }
+        if terrain == nil { disable("terrain", "PlanetTerrain init failed") }
+        if ocean == nil { disable("ocean", "PlanetOcean init failed") }
         makeNoiseTextures()
+    }
+
+    // MARK: failure bookkeeping (setup / lazy creation only, never per frame once a result is cached)
+
+    /// Log a resource failure once per key.
+    private func logOnce(_ key: String, _ message: String) {
+        guard !loggedFailures.contains(key) else { return }
+        loggedFailures.insert(key)
+        print("[Renderer] \(message)")
+    }
+
+    /// Switch an optional feature off (its draw is skipped because its resource is nil) and log it once.
+    private func disable(_ feature: String, _ why: String) {
+        disabledFeatures.insert(feature)
+        logOnce("feature." + feature, "feature '\(feature)' disabled: \(why)")
+    }
+
+    /// Exactly `count` shared buffers of `length`, or [] (and the feature disabled) — attempted once per feature.
+    private func makeFrameBuffers(_ feature: String, length: Int, count: Int = 3, tried: inout Bool) -> [MTLBuffer] {
+        guard !tried else { return [] }
+        tried = true
+        var out: [MTLBuffer] = []
+        for _ in 0..<count {
+            guard let b = device.makeBuffer(length: length, options: .storageModeShared) else {
+                disable(feature, "buffer allocation (\(length) B) failed")
+                return []
+            }
+            out.append(b)
+        }
+        return out
     }
 
     // MARK: setup
@@ -223,15 +300,25 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func makeRender(_ v: String, _ f: String?, colors: [MTLPixelFormat], depth: MTLPixelFormat, samples: Int = 1,
                             vertexDesc: Bool = false, configure: ((MTLRenderPipelineDescriptor) -> Void)? = nil) -> MTLRenderPipelineState? {
         let d = MTLRenderPipelineDescriptor()
-        d.vertexFunction = fn(v)
-        if let f = f { d.fragmentFunction = fn(f) }
+        guard let vf = fn(v) else {
+            logOnce("fn." + v, "shader function \(v) missing: pipeline \(v)/\(f ?? "-") skipped")
+            return nil
+        }
+        d.vertexFunction = vf
+        if let f = f {
+            guard let ff = fn(f) else {
+                logOnce("fn." + f, "shader function \(f) missing: pipeline \(v)/\(f) skipped")
+                return nil
+            }
+            d.fragmentFunction = ff
+        }
         for (i, c) in colors.enumerated() { d.colorAttachments[i].pixelFormat = c }
         d.depthAttachmentPixelFormat = depth
         d.rasterSampleCount = samples
         if vertexDesc { d.vertexDescriptor = vertexDescriptor }
         configure?(d)
         do { return try device.makeRenderPipelineState(descriptor: d) } catch {
-            print("Pipeline \(v)/\(f ?? "-") failed: \(error)")
+            logOnce("pso.\(v)/\(f ?? "-")/\(samples)", "pipeline \(v)/\(f ?? "-") ×\(samples) failed: \(error)")
             return nil
         }
     }
@@ -255,6 +342,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         m.usage = [.shaderRead, .shaderWrite]
         m.storageMode = .private
         materialDetailTex = device.makeTexture(descriptor: m)
+        if noiseBaseTex == nil || noiseDetailTex == nil { disable("volumetric noise", "3-D noise texture allocation failed") }
+        if materialDetailTex == nil { disable("material detail", "detail texture allocation failed") }
     }
 
     /// Generates the tileable 3D noise once (first frame).
@@ -281,8 +370,14 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     private func makeCompute(_ name: String) -> MTLComputePipelineState? {
-        guard let f = fn(name) else { return nil }
-        return try? device.makeComputePipelineState(function: f)
+        guard let f = fn(name) else {
+            logOnce("fn." + name, "compute function \(name) missing: kernel skipped")
+            return nil
+        }
+        do { return try device.makeComputePipelineState(function: f) } catch {
+            logOnce("cpso." + name, "compute pipeline \(name) failed: \(error)")
+            return nil
+        }
     }
 
     private func pbrPipeline(samples: Int) -> MTLRenderPipelineState? {
@@ -298,7 +393,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let p = heatPipelines[samples] { return p }
         let p = makeRender("heatVertex", "heatFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples,
                            vertexDesc: true) { d in
-            let c = d.colorAttachments[0]!
+            guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
@@ -334,7 +429,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func orbitLinePipeline(samples: Int) -> MTLRenderPipelineState? {
         if let p = orbitLinePipelines[samples] { return p }
         let p = makeRender("orbitLineVertex", "orbitLineFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
-            let c = d.colorAttachments[0]!
+            guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
@@ -348,7 +443,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func ringPipeline(samples: Int) -> MTLRenderPipelineState? {
         if let p = ringPipelines[samples] { return p }
         let p = makeRender("steeringRingVertex", "steeringRingFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
-            let c = d.colorAttachments[0]!
+            guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             // premultiplied alpha: thin translucent lines (Juno), not additive glow
@@ -371,7 +466,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if let p = (grid ? oceanGridPipelines : oceanPatchPipelines)[samples] { return p }
         let p = makeRender(grid ? "oceanGridVertex" : "oceanPatchVertex", "oceanFragment", colors: [Renderer.hdrFormat],
                            depth: Renderer.depthFormat, samples: samples) { d in
-            let c = d.colorAttachments[0]!
+            guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add
             c.alphaBlendOperation = .add
@@ -388,7 +483,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func oceanFogPipeline(samples: Int) -> MTLRenderPipelineState? {
         if let p = oceanFogPipelines[samples] { return p }
         let p = makeRender("oceanFogVertex", "oceanFogFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
-            let c = d.colorAttachments[0]!
+            guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.sourceRGBBlendFactor = .one
             c.destinationRGBBlendFactor = .oneMinusSourceAlpha
@@ -409,14 +504,14 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func buildPipelines() {
         shadowPipeline = makeRender("shadowVertex", nil, colors: [], depth: Renderer.depthFormat, vertexDesc: true)
         aoApplyPipeline = makeRender("fullscreenVertex", "aoApplyFragment", colors: [Renderer.hdrFormat], depth: .invalid) { d in
-            let c = d.colorAttachments[0]!
+            guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             c.sourceRGBBlendFactor = .zero; c.destinationRGBBlendFactor = .sourceColor
             c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
         }
         transCompositePipeline = makeRender("fullscreenVertex", "transCompositeFragment", colors: [Renderer.hdrFormat], depth: .invalid) { d in
-            let c = d.colorAttachments[0]!
+            guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
@@ -426,13 +521,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         temporalPipeline = makeRender("fullscreenVertex", "temporalResolveFragment", colors: [Renderer.hdrFormat], depth: .invalid)
         plumePipeline = makeRender("plumeVertex", "plumeFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
             // colour: premultiplied emission + absorption (dense far plume partly hides what is behind it)
-            let c = d.colorAttachments[0]!
+            guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
             c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
             // heat-haze channel: additive
-            let h = d.colorAttachments[1]!
+            guard let h = d.colorAttachments[1] else { return }
             h.isBlendingEnabled = true
             h.rgbBlendOperation = .add; h.alphaBlendOperation = .add
             h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
@@ -441,36 +536,36 @@ final class Renderer: NSObject, MTKViewDelegate {
         plumeJetPipeline = makeRender("plumeVertex", "plumeFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
             // per pixel the strongest jet wins (colour, coverage and haze alike); order-independent, so the
             // instanced draw renders each engine exactly like the single test-stand plume
-            let c = d.colorAttachments[0]!
+            guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .max; c.alphaBlendOperation = .max
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
             c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .one
-            let h = d.colorAttachments[1]!
+            guard let h = d.colorAttachments[1] else { return }
             h.isBlendingEnabled = true
             h.rgbBlendOperation = .max; h.alphaBlendOperation = .add
             h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
             h.sourceAlphaBlendFactor = .zero; h.destinationAlphaBlendFactor = .one
         }
         plasmaPipeline = makeRender("plasmaVertex", "plasmaFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
-            let c = d.colorAttachments[0]!
+            guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
             c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-            let h = d.colorAttachments[1]!
+            guard let h = d.colorAttachments[1] else { return }
             h.isBlendingEnabled = true
             h.rgbBlendOperation = .add; h.alphaBlendOperation = .add
             h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
             h.sourceAlphaBlendFactor = .zero; h.destinationAlphaBlendFactor = .one
         }
         trailPipeline = makeRender("trailVertex", "trailFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
-            let c = d.colorAttachments[0]!
+            guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
             c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-            let h = d.colorAttachments[1]!
+            guard let h = d.colorAttachments[1] else { return }
             h.isBlendingEnabled = true
             h.rgbBlendOperation = .add; h.alphaBlendOperation = .add
             h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
@@ -478,19 +573,19 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         // full-res supersonic core + Mach diamonds: pure emission, additive onto the HDR image
         plumeCorePipeline = makeRender("plumeVertex", "plumeCoreFragment", colors: [Renderer.hdrFormat], depth: .invalid) { d in
-            let c = d.colorAttachments[0]!
+            guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
             c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
         }
         particlePipeline = makeRender("particleVertex", "particleFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat], depth: .invalid) { d in
-            let c = d.colorAttachments[0]!
+            guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
             c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-            let h = d.colorAttachments[1]!
+            guard let h = d.colorAttachments[1] else { return }
             h.isBlendingEnabled = true
             h.rgbBlendOperation = .add; h.alphaBlendOperation = .add
             h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
@@ -535,6 +630,29 @@ final class Renderer: NSObject, MTKViewDelegate {
         dn.depthCompareFunction = .always
         dn.isDepthWriteEnabled = false
         depthNone = device.makeDepthStencilState(descriptor: dn)
+
+        // optional features: a missing pipeline skips that feature's draw (every use is `if let`); say so once
+        let optional: [(String, Bool)] = [
+            ("shadows", shadowPipeline != nil),
+            ("ssao", ssaoPipeline != nil && aoApplyPipeline != nil),
+            ("plume", plumePipeline != nil),
+            ("plume jets", plumeJetPipeline != nil),
+            ("plume core", plumeCorePipeline != nil),
+            ("plasma", plasmaPipeline != nil),
+            ("plasma trails", trailPipeline != nil),
+            ("particles", particlePipeline != nil && particleSpawnPipeline != nil && particleUpdatePipeline != nil),
+            ("translucent composite", transCompositePipeline != nil),
+            ("clouds", cloudPipeline != nil && temporalPipeline != nil),
+            ("nature ground", natureGroundPipeline != nil && natureGroundBuffer != nil),
+            ("volumetric noise", noiseBasePipeline != nil && noiseDetailPipeline != nil),
+            ("material detail", materialDetailPipeline != nil),
+            ("fxaa", fxaaPipeline != nil && compositePipeline != nil),
+            ("environment map", envGenPipeline != nil && envPrefilterPipeline != nil),
+            ("auto exposure", lumPipeline != nil),
+            ("bloom", bloomDownPipeline != nil && bloomUpPipeline != nil),
+            ("depth states", depthShadow != nil && depthSky != nil && depthLine != nil && depthNone != nil),
+        ]
+        for (name, ok) in optional where !ok { disable(name, "pipeline / resource unavailable") }
     }
 
     private func buildScene() {
@@ -595,19 +713,36 @@ final class Renderer: NSObject, MTKViewDelegate {
         return device.makeTexture(descriptor: d)
     }
 
+    /// MSAA sample count for a quality level: 1 on the simulator, and 1 when the main pipeline cannot be built at
+    /// the level's count (the core pipeline at 1 sample is guaranteed by init).
+    private func effectiveMSAA(_ q: QualityLevel) -> Int {
+        if isSimulator || q.msaa <= 1 { return 1 }
+        if pbrPipeline(samples: q.msaa) == nil {
+            disable("msaa \(q.msaa)x", "PBR pipeline at \(q.msaa) samples failed; rendering without MSAA")
+            return 1
+        }
+        return q.msaa
+    }
+
     private func rebuildTargets(drawableSize: CGSize) {
         let q = QualityLevel.levels[quality]
         let scale = min(q.renderScale / max(drawableScale, 1), 1)
         let w = Int(Float(drawableSize.width) * scale)
         let h = Int(Float(drawableSize.height) * scale)
-        let msaa = isSimulator ? 1 : q.msaa
+        let msaa = effectiveMSAA(q)
         if msaa > 1 {
             hdrMSAA = makeTex(Renderer.hdrFormat, w, h, usage: .renderTarget, samples: msaa, memoryless: true)
             depthMSAA = makeTex(Renderer.depthFormat, w, h, usage: .renderTarget, samples: msaa, memoryless: true)
+            if hdrMSAA == nil || depthMSAA == nil {
+                disable("msaa \(msaa)x", "MSAA target allocation failed; rendering without MSAA")
+                hdrMSAA = nil
+                depthMSAA = nil
+            }
         } else {
             hdrMSAA = nil
             depthMSAA = nil
         }
+        builtMSAA = hdrMSAA != nil ? msaa : 1
         hdr = makeTex(Renderer.hdrFormat, w, h, usage: [.renderTarget, .shaderRead])
         depth = makeTex(Renderer.depthFormat, w, h, usage: [.renderTarget, .shaderRead])
         let hw = max(w / 2, 1), hh = max(h / 2, 1)
@@ -864,7 +999,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         sp.depthAttachment.loadAction = .clear
         sp.depthAttachment.storeAction = .store
         sp.depthAttachment.clearDepth = 1
-        if shadowNeeded, let enc = cb.makeRenderCommandEncoder(descriptor: sp), let pso = shadowPipeline {
+        if shadowNeeded, let pso = shadowPipeline, let enc = cb.makeRenderCommandEncoder(descriptor: sp) {
             enc.setRenderPipelineState(pso)
             enc.setDepthStencilState(depthShadow)
             enc.setFrontFacing(.counterClockwise)
@@ -897,7 +1032,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
 
         // ---------- main HDR pass ----------
-        let msaa = isSimulator ? 1 : q.msaa
+        let msaa = builtMSAA                           // the sample count the current targets were built with
         let mp = MTLRenderPassDescriptor()
         if msaa > 1, let cm = hdrMSAA, let dm = depthMSAA {
             mp.colorAttachments[0].texture = cm
@@ -918,7 +1053,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         mp.depthAttachment.loadAction = .clear
         mp.depthAttachment.clearDepth = 0              // reversed-Z: 0 = infinitely far
         var oceanFrame: OceanParams? = nil             // set by the ocean pass; drives the under-water fog
-        if let enc = cb.makeRenderCommandEncoder(descriptor: mp), let pso = pbrPipeline(samples: msaa) {
+        if let pso = pbrPipeline(samples: msaa), let enc = cb.makeRenderCommandEncoder(descriptor: mp) {
             enc.setRenderPipelineState(pso)
             enc.setDepthStencilState(depthWrite)
             enc.setFrontFacing(.counterClockwise)
@@ -1045,7 +1180,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let n = min(fs.orbitLine.count, 1024)
                 let len = MemoryLayout<Vec4>.stride * 1024
                 if orbitLineBuffers.isEmpty {
-                    for _ in 0..<3 { if let b = device.makeBuffer(length: len, options: .storageModeShared) { orbitLineBuffers.append(b) } }
+                    orbitLineBuffers = makeFrameBuffers("orbit line", length: len, tried: &orbitLineBuffersTried)
                 }
                 if !orbitLineBuffers.isEmpty {
                     let ob = orbitLineBuffers[frameIndex % orbitLineBuffers.count]
@@ -1094,7 +1229,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let n = min(fs.steeringRings.count, maxPts) & ~1
                 let len = MemoryLayout<Vec4>.stride * maxPts
                 if ringBuffers.isEmpty {
-                    for _ in 0..<3 { if let b = device.makeBuffer(length: len, options: .storageModeShared) { ringBuffers.append(b) } }
+                    ringBuffers = makeFrameBuffers("steering rings", length: len, tried: &ringBuffersTried)
                 }
                 if !ringBuffers.isEmpty && n >= 2 {
                     let rb = ringBuffers[frameIndex % ringBuffers.count]
@@ -1391,13 +1526,14 @@ final class Renderer: NSObject, MTKViewDelegate {
                 cpar.r = Vec4(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, 1.6, aspect)
             }
         }
-        let useFXAA = q.fxaa || isSimulator
+        // FXAA needs both the LDR composite and the FXAA pass; without either, composite straight to the drawable
+        let useFXAA = (q.fxaa || isSimulator) && compositePipeline != nil && fxaaPipeline != nil
         if useFXAA {
             let cp = MTLRenderPassDescriptor()
             cp.colorAttachments[0].texture = ldr
             cp.colorAttachments[0].loadAction = .dontCare
             cp.colorAttachments[0].storeAction = .store
-            if let enc = cb.makeRenderCommandEncoder(descriptor: cp), let pso = compositePipeline {
+            if let pso = compositePipeline, let enc = cb.makeRenderCommandEncoder(descriptor: cp) {
                 enc.setRenderPipelineState(pso)
                 enc.setFragmentTexture(hdr, index: 0)
                 enc.setFragmentTexture(bloomTex, index: 1)
@@ -1858,7 +1994,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let stride: Int = MemoryLayout<TrailPoint>.stride
         let len: Int = stride * Renderer.trailMaxPoints * Renderer.trailMaxTrails
         if trailBuffers.isEmpty {
-            for _ in 0..<3 { if let b = device.makeBuffer(length: len, options: .storageModeShared) { trailBuffers.append(b) } }
+            trailBuffers = makeFrameBuffers("plasma trails", length: len, tried: &trailBuffersTried)
         }
         guard !trailBuffers.isEmpty else { return }
         let buf = trailBuffers[frameIndex % trailBuffers.count]

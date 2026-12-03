@@ -155,9 +155,15 @@ struct MetalView: UIViewRepresentable {
         v.engine = engine
         v.installGestures()
         v.installLifecycleObservers()
-        if let r = Renderer(view: v, engine: engine) {
+        do {
+            let r = try Renderer(view: v, engine: engine)
             context.coordinator.renderer = r
             v.delegate = r
+        } catch {
+            // required GPU core unavailable: no crash, no draw loop; the UI shows RenderErrorCard
+            v.isPaused = true
+            v.enableSetNeedsDisplay = true
+            engine.reportRendererFailure(String(describing: error))
         }
         return v
     }

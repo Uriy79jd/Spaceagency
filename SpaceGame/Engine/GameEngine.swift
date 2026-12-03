@@ -1518,6 +1518,15 @@ final class GameEngine {
         return buildFrameState()
     }
 
+    // MARK: renderer failure
+
+    /// The renderer's required core failed to start (Renderer.init threw). Shown by the UI instead of crashing.
+    func reportRendererFailure(_ message: String) {
+        print("[GameEngine] renderer unavailable: \(message)")
+        let ui = self.ui
+        if Thread.isMainThread { ui.renderError = message } else { DispatchQueue.main.async { ui.renderError = message } }
+    }
+
     // MARK: frame clock (interruptions + health)
 
     /// The view was paused (resign active / background) or is about to resume: forget the backlog and the last
