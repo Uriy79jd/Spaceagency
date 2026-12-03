@@ -1,0 +1,75 @@
+// F9Telemetry.swift — value types the flight sim publishes to the engine / UI: F9Event (event log line),
+// F9Telemetry (per-frame flight readout), F9PartInfo (+ its player Actions) and F9EngineState.
+// Depends on: EnginePhase (RaptorSim), DVec3.
+// Naming: "F9*" is the historical name of the TSR / flight sim; F9Flight now flies every craft (see docs/ARCHITECTURE.md).
+// Moved verbatim from F9Flight.swift (organize pass); no behaviour change. Foundation + simd only.
+
+import Foundation
+import simd
+
+struct F9Event: Equatable {
+    var time: Double
+    var tPlus: Double?
+    var kind: String
+    var text: String
+}
+
+/// What the UI / renderer reads each frame.
+struct F9Telemetry: Equatable {
+    var phase = "idle"
+    var tPlus: Double? = nil                   // nil before liftoff
+    var stage = 1
+    var altitude: Double = 0                   // m, active vehicle CoM above R⊕
+    var speedInertial: Double = 0
+    var speedRelative: Double = 0
+    var verticalSpeed: Double = 0
+    var downrange: Double = 0                  // m along the surface from the pad
+    var apoapsis: Double? = nil
+    var periapsis: Double? = nil
+    var inclinationDeg: Double = 0
+    var mach: Double = 0
+    var dynamicPressure: Double = 0
+    var maxQ: Double = 0
+    var angleOfAttackDeg: Double = 0
+    var accelG: Double = 0
+    var ambientTemperature: Double = 288
+    var ambientPressure: Double = 101_325
+    var ambientDensity: Double = 1.225
+    var relativeHumidity: Double = 0.75
+    var freestreamBody = DVec3.zero            // air velocity relative to the vehicle, body frame (m/s, toward the body)
+    var freestreamPad = DVec3.zero             // same in the pad frame
+    var boosterPropellant: Double = 0          // kg
+    var upperPropellant: Double = 0
+    var boosterN2: Double = 0
+    var upperN2: Double = 0
+    var targetAltitude: Double = 275_000
+    var shortfall: Double = 0
+    var fairing = "attached"
+    var payloadPeakHeatFlux: Double = 0
+    var payloadSkinK: Double = 290
+    var payloadFlags: [String] = []
+    var orbitAchieved = false
+}
+
+/// A part the player can act on (engines, engine skirt, RCS thrusters, tanks, interstage, fairing, payload).
+struct F9PartInfo: Equatable {
+    enum Action: String { case enable, disable, lowerThrottle, vent, closeValve, separate, deploy, lockGimbal, unlockGimbal }
+    var id: String
+    var kind: String                           // "engine", "skirt", "rcs", "tank", "interstage", "fairing", "payload"
+    var name: String
+    var state: String                          // "running", "off", "disabled", "attached", "separated", …
+    var enabled: Bool
+    var actions: [Action]
+}
+
+/// Renderer view of one engine.
+struct F9EngineState {
+    var id: String
+    var segment: String
+    var on: Bool
+    var phase: EnginePhase
+    var throttle: Double
+    var thrust: Double
+    var gimbalPitch: Double
+    var gimbalYaw: Double
+}

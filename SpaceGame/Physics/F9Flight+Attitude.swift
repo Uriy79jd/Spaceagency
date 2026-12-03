@@ -1,0 +1,272 @@
+// F9Flight+Attitude.swift — attitude control and allocation: hold / point (attitudeControl), gimbal allocation →
+// differential throttle → RCS (allocateGimbal, solve3, rcsAngularAuthority, allocateRCS / allocateRCSDirect) and
+// the booster flip / boost-back attitude on cold gas (boosterAttitude).
+// Depends on: F9Engine / F9Thruster (F9Body.swift), F9Tuning (rcs* / booster* constants).
+// Naming: "F9*" is the historical name of the TSR / flight sim; F9Flight now flies every craft (see docs/ARCHITECTURE.md).
+// Moved verbatim from F9Flight.swift (organize pass); no behaviour change. Foundation + simd only.
+
+import Foundation
+import simd
+
+extension F9Flight {
+
+    // MARK: attitude control and allocation (gimbal → differential throttle → RCS)
+
+    func holdAttitude(_ b: F9Body, ullage: Bool = false) {
+        if cmdDir == nil { cmdDir = simd_act(b.orientation, DVec3(0, 1, 0)) }
+        attitudeControl(b, cmdDir ?? DVec3(0, 1, 0), F9Flight.dt, ullage: ullage)
+    }
+
+    func attitudeControl(_ b: F9Body, _ d: DVec3, _ dt: Double, ullage: Bool = false) {
+        cmdDir = d
+        let I = b.inertia
+        let yw = simd_act(b.orientation, DVec3(0, 1, 0)), zw = simd_act(b.orientation, DVec3(0, 0, 1))
+        let e = simd_cross(yw, d)
+        let s = simd_length(e), c = simd_dot(yw, d)
+        let ang = atan2(s, c)
+        let ew = s > 1e-9 ? e * (ang / s) : DVec3.zero
+        let eb = simd_act(b.orientation.inverse, ew)
+        let zref = -nHat
+        var zt = zref - yw * simd_dot(zref, yw)
+        var roll = 0.0
+        if simd_length(zt) > 1e-6 {
+            zt = simd_normalize(zt)
+            roll = atan2(simd_dot(simd_cross(zw, zt), yw), simd_dot(zw, zt))
+        }
+        let E = DVec3(clampd(eb.x, -0.2, 0.2), clampd(roll, -0.3, 0.3), clampd(eb.z, -0.2, 0.2))
+        let wn = F9Tuning.wnAttitude, z = 0.9, wr = F9Tuning.wnRoll
+        let alpha = DVec3(wn * wn * E.x - 2 * z * wn * b.omega.x,
+                          wr * wr * E.y - 2 * z * wr * b.omega.y,
+                          wn * wn * E.z - 2 * z * wn * b.omega.z)
+        let tau = I * alpha - b.aeroTorque
+        let rem = allocateGimbal(b, tau)
+        allocateRCS(b, rem, ullage: ullage)
+    }
+
+    /// Small-angle solve for a common pitch / yaw on every running engine plus a roll twist (ring engines deflect
+    /// tangentially), including the thrust-centroid offset of an engine-out. Returns the torque left for the RCS.
+    func allocateGimbal(_ b: F9Body, _ tau: DVec3) -> DVec3 {
+        let com = b.com
+        let eng = engines.filter { b.contains($0.segment) }
+        let run = eng.filter { $0.sim.thrust > 0.05 * $0.sim.def.thrustSeaLevelN && $0.running }
+        for e in eng where !run.contains(where: { $0 === e }) { e.sim.gimbal.cmdPitch = 0; e.sim.gimbal.cmdYaw = 0 }
+        if run.isEmpty { return tau }
+        var Sy = 0.0, t0x = 0.0, t0z = 0.0, Sr2 = 0.0, Srx = 0.0, Srz = 0.0, Syx = 0.0, Syz = 0.0
+        var rel: [DVec3] = []
+        for e in run {
+            let p = e.segment.toBody(e.slot.pivot) - com
+            let T = e.sim.thrust
+            rel.append(p)
+            Sy += T * p.y; t0x += -p.z * T; t0z += p.x * T; Sr2 += T * (p.x * p.x + p.z * p.z)
+            Srx += T * p.x; Srz += T * p.z; Syx += T * p.y * p.x; Syz += T * p.y * p.z
+        }
+        let sol = F9Flight.solve3([[Sy, 0.0, -Syx], [-Srx, -Srz, Sr2], [0.0, Sy, -Syz]],
+                                  [tau.x - t0x, tau.y, tau.z - t0z], roll: Sr2 > 1)
+        let pc = sol.0, yc = sol.1, k = sol.2
+        var ach = DVec3.zero
+        var maxsat = 0.0
+        for (i, e) in run.enumerated() {
+            let p = rel[i]
+            let maxA = e.sim.gimbal.maxAngle
+            let pi = clampd(pc - k * p.x, -maxA, maxA)
+            let yi = clampd(yc - k * p.z, -maxA, maxA)
+            e.sim.gimbal.cmdPitch = pi
+            e.sim.gimbal.cmdYaw = yi
+            let T = e.sim.thrust
+            ach.x += p.y * T * pi - p.z * T
+            ach.y += T * (-p.z * yi - p.x * pi)
+            ach.z += p.x * T + p.y * T * yi
+            maxsat = max(maxsat, abs(pc) / maxA, abs(yc) / maxA)
+        }
+        let rem = tau - ach
+        if run.count > 1 {
+            var den = 0.0
+            for p in rel { den += p.x * p.x + p.z * p.z }
+            let nom = run[0].sim.def.thrustSeaLevelN
+            var dts: [Double] = []
+            for p in rel { dts.append((maxsat > 0.7 && den > 1e-6) ? (-p.z * rem.x + p.x * rem.z) / den : 0.0) }
+            let top = dts.max() ?? 0
+            for (i, e) in run.enumerated() {
+                let want = clampd((dts[i] - top) / nom, -0.10, 0.0)
+                e.diff += (want - e.diff) * min(1.0, F9Flight.dt / 1.0)
+            }
+        }
+        return rem
+    }
+
+    /// 3×3 solve (Cramer). Without roll authority (one engine on the axis) the roll unknown is dropped.
+    static func solve3(_ M: [[Double]], _ v: [Double], roll: Bool) -> (Double, Double, Double) {
+        if !roll {
+            let sy = M[0][0]
+            if abs(sy) < 1 { return (0, 0, 0) }
+            return (v[0] / sy, v[2] / M[2][1], 0)
+        }
+        func det(_ a: [[Double]]) -> Double {
+            let p1: Double = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+            let p2: Double = a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+            let p3: Double = a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
+            return p1 - p2 + p3
+        }
+        let d = det(M)
+        if abs(d) < 1e-9 { return (0, 0, 0) }
+        var out: [Double] = []
+        for c in 0..<3 {
+            var a = M
+            for r in 0..<3 { a[r][c] = v[r] }
+            out.append(det(a) / d)
+        }
+        return (out[0], out[1], out[2])
+    }
+
+    /// Angular acceleration (body x, y, z) the RCS of body b gives in either direction: 0.35 × the one-sided torque
+    /// capacity, so a request on the pitch/yaw diagonal fits without saturating every port.
+    func rcsAngularAuthority(_ b: F9Body) -> DVec3 {
+        let com = b.com
+        var pos = DVec3.zero, neg = DVec3.zero
+        for t in thrusters where t.enabled && t.segment.n2 > 0.1 && b.contains(t.segment) {
+            let f: DVec3 = t.segment.vecToBody(-t.spec.exhaust)
+            let arm: DVec3 = t.segment.toBody(t.spec.position) - com
+            let tq: DVec3 = simd_cross(arm, f) * t.spec.force
+            pos += simd_max(tq, DVec3.zero)
+            neg += simd_max(-tq, DVec3.zero)
+        }
+        let cap: DVec3 = simd_min(pos, neg) * 0.35
+        let inertia: DVec3 = simd_max(b.inertia, DVec3(repeating: 1))
+        return cap / inertia
+    }
+
+    /// Spent booster after staging: cold-gas RCS attitude control (it has no aero surfaces). Coasts free for
+    /// boosterFlipDelay s (clear of the upper stage), then flips engines-first into the airflow (body +Y against the
+    /// air-relative velocity) and holds that for entry, the turn rate capped by boosterWMax and by what the RCS can
+    /// stop in the remaining angle. Stands down above boosterRCSQMax (engine-first is aerodynamically stable) or when
+    /// its N₂ is gone. Mirror: tools/tsr_harness/tsr_model.py booster_attitude.
+    func boosterAttitude() {
+        guard let b = bodyB, let tSep = sep, !b.landed, !b.held else { return }
+        if segB.n2 <= 0.1 || b.dynamicPressure > F9Tuning.boosterRCSQMax { return }
+        if time - tSep < F9Tuning.boosterFlipDelay { return }
+        let vair = airVelocity(b)
+        let yw: DVec3 = simd_act(b.orientation, DVec3(0, 1, 0))
+        if boosterCmd == nil { boosterCmd = yw }
+        var d: DVec3 = boosterCmd ?? yw
+        if simd_length(vair) >= 50 {
+            d = -simd_normalize(vair)
+            if boosterMode == "none" {
+                boosterMode = "flip"
+                event("boosterFlip", "Booster flip (RCS): engines first into the airflow")
+            }
+        }
+        let e: DVec3 = simd_cross(yw, d)
+        let sn = simd_length(e)
+        let c = simd_dot(yw, d)
+        let ang = atan2(sn, c)
+        var ew = DVec3.zero
+        if sn >= 1e-6 {
+            ew = e * (ang / sn)
+        } else if c < 0 {
+            ew = simd_act(b.orientation, DVec3(1, 0, 0)) * Double.pi
+        }
+        let eb: DVec3 = simd_act(b.orientation.inverse, ew)
+        if boosterMode == "flip" && ang < 10 * Double.pi / 180 {
+            boosterMode = "entry"
+            event("boosterEntryAttitude", "Booster engines-first, holding for entry")
+        }
+        let aA = rcsAngularAuthority(b)
+        func rateCmd(_ ei: Double, _ ai: Double) -> Double {
+            let brake: Double = (2 * 0.6 * ai * abs(ei)).squareRoot()
+            let mag: Double = min(F9Tuning.boosterWMax, min(brake, 0.8 * abs(ei)))
+            return ei < 0 ? -mag : mag
+        }
+        var wx = rateCmd(eb.x, aA.x)
+        var wz = rateCmd(eb.z, aA.z)
+        let wl = (wx * wx + wz * wz).squareRoot()
+        if wl > F9Tuning.boosterWMax {
+            let k: Double = F9Tuning.boosterWMax / wl
+            wx *= k; wz *= k
+        }
+        // ask only for what the thrusters can give (a saturated request fires every port and wastes the N₂)
+        let ax: Double = clampd((wx - b.omega.x) / 0.8, -aA.x, aA.x)
+        let ay: Double = clampd(-b.omega.y / 1.5, -aA.y, aA.y)
+        let az: Double = clampd((wz - b.omega.z) / 0.8, -aA.z, aA.z)
+        let tau: DVec3 = b.inertia * DVec3(ax, ay, az) - b.aeroTorque
+        allocateRCSDirect(b, tau)
+    }
+
+    /// Fuel-lean RCS allocation (spent booster): fire the ports whose torque points along the wanted torque (≥
+    /// boosterRCSSelect of the best one), all at the one duty that gives |tau|; the small net side force and the
+    /// cross-axis leakage are corrected next step. Mirror: tsr_model.py allocate_rcs_direct.
+    private func allocateRCSDirect(_ b: F9Body, _ tau: DVec3) {
+        let ths = thrusters.filter { b.contains($0.segment) }
+        for t in ths { t.duty = 0 }
+        let act = ths.filter { $0.enabled && $0.segment.n2 > 0.1 }
+        let tn = simd_length(tau)
+        if act.isEmpty || tn < 1 { return }
+        let that: DVec3 = tau / tn
+        let com = b.com
+        var proj: [Double] = []
+        for t in act {
+            let f: DVec3 = t.segment.vecToBody(-t.spec.exhaust)
+            let arm: DVec3 = t.segment.toBody(t.spec.position) - com
+            proj.append(simd_dot(simd_cross(arm, f), that) * t.spec.force)
+        }
+        let best = proj.max() ?? 0
+        if best <= 0 { return }
+        var sum = 0.0
+        for p in proj where p >= F9Tuning.boosterRCSSelect * best { sum += p }
+        let u: Double = min(1, tn / sum)
+        if u < F9Tuning.boosterRCSMinDuty { return }
+        for (j, t) in act.enumerated() where proj[j] >= F9Tuning.boosterRCSSelect * best {
+            t.duty = u
+            t.warm = 0
+        }
+    }
+
+    /// Cold-gas RCS: projected-gradient NNLS over the enabled thrusters of this body for the wanted torque, with a
+    /// net-force penalty so rotation does not push the vehicle. A disabled thruster simply drops out (re-allocation).
+    private func allocateRCS(_ b: F9Body, _ tau: DVec3, ullage: Bool) {
+        let ths = thrusters.filter { b.contains($0.segment) }
+        let act = ths.filter { $0.enabled && $0.segment.n2 > 0.1 }
+        for t in ths where !act.contains(where: { $0 === t }) { t.duty = 0 }
+        if act.isEmpty { return }
+        let com = b.com
+        var tq: [DVec3] = [], fv: [DVec3] = [], fm: [Double] = []
+        var auth = 0.0
+        for t in act {
+            let f = t.segment.vecToBody(-t.spec.exhaust)
+            let p = t.segment.toBody(t.spec.position)
+            let tj = simd_cross(p - com, f)
+            tq.append(tj); fv.append(f); fm.append(t.spec.force)
+            auth += simd_length(tj) * t.spec.force
+        }
+        let n = act.count
+        var u = [Double](repeating: 0, count: n)
+        let tn = simd_length(tau)
+        var solved = false
+        if tn > F9Tuning.rcsDeadband * auth / Double(n) {
+            solved = true
+            let w2 = F9Tuning.rcsForceWeight * F9Tuning.rcsForceWeight
+            var Lc = 0.0
+            for j in 0..<n { Lc += fm[j] * fm[j] * (simd_dot(tq[j], tq[j]) + w2 * simd_dot(fv[j], fv[j])) }
+            let stepSize = 1.0 / max(Lc, 1e-9)
+            for j in 0..<n { u[j] = act[j].warm }
+            for _ in 0..<F9Tuning.rcsIters {
+                var res = -tau
+                var resf = DVec3.zero
+                for j in 0..<n {
+                    res += tq[j] * (u[j] * fm[j])
+                    resf += fv[j] * (u[j] * fm[j])
+                }
+                for j in 0..<n {
+                    let g = fm[j] * (simd_dot(tq[j], res) + w2 * simd_dot(fv[j], resf))
+                    u[j] = clampd(u[j] - stepSize * g * 1.8, 0, 1)
+                }
+            }
+        }
+        for j in 0..<n {
+            var v = solved ? u[j] : 0
+            act[j].warm = v
+            if v < 0.02 { v = 0 }
+            if ullage && fv[j].y > 0.9 { v = 1 }
+            act[j].duty = v
+        }
+    }
+}
