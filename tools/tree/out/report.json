@@ -1,0 +1,194 @@
+{
+ "extensions": [
+  "KHR_texture_transform"
+ ],
+ "nodes": 1,
+ "primitives": [
+  {
+   "node": "tree_small_02_LOD0",
+   "mesh": "BezierCurve.002",
+   "material": "tree_small_02_branches",
+   "image": "textures/tree_small_02_branch_diff_1k.jpg",
+   "alpha_mode": "OPAQUE",
+   "alpha_source": null,
+   "texture": [
+    1024,
+    1024
+   ],
+   "cutout_fraction": 0.0,
+   "triangles": 94814,
+   "vertices": 62772,
+   "bbox": [
+    [
+     -1.095399022102356,
+     1.6240153312683105,
+     -1.2641923427581787
+    ],
+    [
+     1.418749451637268,
+     4.392509460449219,
+     2.7931995391845703
+    ]
+   ],
+   "uv_range": [
+    [
+     0.0,
+     1.0
+    ],
+    [
+     0.0,
+     1.0
+    ]
+   ],
+   "pieces": 751,
+   "tris_per_piece": [
+    78.0,
+    78.0,
+    78.0,
+    230.0,
+    396.0
+   ],
+   "piece_size_m": [
+    0.1023,
+    0.1878,
+    0.2498,
+    0.3274,
+    0.8699
+   ],
+   "largest_pieces": [
+    396,
+    396,
+    396,
+    396,
+    396,
+    396,
+    396,
+    396,
+    396,
+    396
+   ],
+   "preview_texture": "tex0.png"
+  },
+  {
+   "node": "tree_small_02_LOD0",
+   "mesh": "BezierCurve.002",
+   "material": "tree_small_02_leaves",
+   "image": "textures/tree_small_02_leaves_diff_1k.jpg",
+   "alpha_mode": "BLEND",
+   "alpha_source": "leaves_alpha.png",
+   "texture": [
+    1024,
+    1024
+   ],
+   "cutout_fraction": 0.369,
+   "triangles": 1939380,
+   "vertices": 1698569,
+   "bbox": [
+    [
+     -1.3089934587478638,
+     1.4583466053009033,
+     -1.3826267719268799
+    ],
+    [
+     1.6077065467834473,
+     4.532637119293213,
+     2.9098503589630127
+    ]
+   ],
+   "uv_range": [
+    [
+     0.07059318572282791,
+     0.02871227264404297
+    ],
+    [
+     0.9772163033485413,
+     0.9827111959457397
+    ]
+   ],
+   "pieces": 29783,
+   "tris_per_piece": [
+    15.0,
+    15.0,
+    19.0,
+    135.0,
+    170.0
+   ],
+   "piece_size_m": [
+    0.0154,
+    0.0282,
+    0.0458,
+    0.1011,
+    0.1988
+   ],
+   "largest_pieces": [
+    170,
+    170,
+    170,
+    170,
+    170,
+    170,
+    170,
+    170,
+    170,
+    170
+   ],
+   "preview_texture": "tex1.png"
+  },
+  {
+   "node": "tree_small_02_LOD0",
+   "mesh": "BezierCurve.002",
+   "material": "tree_small_02_trunk",
+   "image": "textures/tree_small_02_diff_1k.jpg",
+   "alpha_mode": "OPAQUE",
+   "alpha_source": null,
+   "texture": [
+    1024,
+    1024
+   ],
+   "cutout_fraction": 0.0,
+   "triangles": 28293,
+   "vertices": 15937,
+   "bbox": [
+    [
+     -0.7654515504837036,
+     -0.02410384640097618,
+     -0.39323970675468445
+    ],
+    [
+     0.9303282499313354,
+     3.6645729541778564,
+     1.9231672286987305
+    ]
+   ],
+   "uv_range": [
+    [
+     0.0038917413912713528,
+     0.00445866584777832
+    ],
+    [
+     0.996068000793457,
+     0.9960360527038574
+    ]
+   ],
+   "pieces": 1,
+   "tris_per_piece": [
+    28293.0,
+    28293.0,
+    28293.0,
+    28293.0,
+    28293.0
+   ],
+   "piece_size_m": [
+    4.6742,
+    4.6742,
+    4.6742,
+    4.6742,
+    4.6742
+   ],
+   "largest_pieces": [
+    28293
+   ],
+   "preview_texture": "tex2.png"
+  }
+ ]
+}
