@@ -14,7 +14,9 @@ PUBLISHED = {
     "raptor3": ("sl", 280 * 9806.65, 350.0),       # SpaceX Aug 2024: 280 tf SL, 350 s
     "raptor3vac": ("vac", 306 * 9806.65, 380.0),   # SpaceX Apr 2024: 306 tf vac, ~380 s
 }
-SEPARATION_RATIO = 0.4                              # Summerfield
+def separation_ratio(pc_over_pa):
+    """Kalt-Badal p_sep / pa (EngineSpec.separationRatio)."""
+    return 0.667 * max(pc_over_pa, 1.0) ** -0.2
 
 
 def area_ratio(m, g):
@@ -31,6 +33,23 @@ def vandenkerckhove(g): return math.sqrt(g) * (2 / (g + 1)) ** ((g + 1) / (2 * (
 def cfm_of(r, g): return vandenkerckhove(g) * math.sqrt(2 * g / (g - 1) * (1 - r ** ((g - 1) / g)))
 
 
+def thrust_coefficient(pc, pa, g, eps, pe_over_pc, cfm, combustion):
+    """EngineSpec.thrustCoefficient -> (cf, separation)."""
+    if pc <= 0: return 0.0, 0.0
+    c = max(combustion, 0.35)
+    pe = pc * pe_over_pc
+    ps = separation_ratio(pc / pa) * pa if pa > 0 else 0.0
+    if pe < ps:
+        r = max(pc / ps, 2.0)
+        ms = mach_from_pressure_ratio(r, g)
+        eps_s = min(area_ratio(ms, g), eps)
+        cfs = cfm_of(1 / r, g)
+        p_term = (1 / r - pa / pc) * eps_s
+        return cfs * c + p_term, 1 - eps_s / eps
+    p_term = (pe_over_pc - pa / pc) * eps
+    return cfm * c + p_term, 0.0
+
+
 def calibrate(eng, d):
     """EngineSpec.init: throat + c* from the published figures (else the def's SL rating and c*)."""
     pc = eng.pc100
@@ -39,7 +58,8 @@ def calibrate(eng, d):
     f = PUBLISHED.get(d.get("id"))
     if f is not None:
         ref, thrust, isp_vac = f
-        cf = cf_sl if ref == "sl" else cf_vac
+        cf_ref = thrust_coefficient(pc, P0, eng.g, eng.eps, eng.peOverPc, eng.cfm, 1.0)[0]
+        cf = cf_ref if ref == "sl" else cf_vac
         eng.throatArea = thrust / (cf * pc)
         eng.cStar = isp_vac * 9.80665 / cf_vac
     else:
@@ -55,20 +75,10 @@ def point(eng, pcFrac, combustion, pa):
     flowing = pcFrac > 0.005
     mdot = pc * eng.throatArea / eng.cStar if flowing else 0.0
     ve = eng.cfm * eng.cStar * max(combustion, 0.35) if flowing else 0.0
-    mom = mdot * ve
-    f = mom + (pe - pa) * eng.exitArea
-    ps = SEPARATION_RATIO * pa
-    sep = 0.0
-    if flowing and pe < ps:
-        r = max(pc / ps, 2.0)
-        ms = mach_from_pressure_ratio(r, eng.g)
-        eps_s = min(area_ratio(ms, eng.g), eng.eps)
-        cfs = cfm_of(1 / r, eng.g)
-        mom_s = pc * eng.throatArea * cfs * max(combustion, 0.35)
-        p_s = pc / r
-        f = mom_s + (p_s - pa) * eng.throatArea * eps_s
-        sep = 1 - eps_s / eng.eps
-    thrust = max(0.0, f) if flowing else 0.0
+    thrust = 0.0; sep = 0.0
+    if flowing:
+        cf, sep = thrust_coefficient(pc, pa, eng.g, eng.eps, eng.peOverPc, eng.cfm, combustion)
+        thrust = max(0.0, cf * pc * eng.throatArea)
     return thrust, mdot, pe, sep
 
 

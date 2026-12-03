@@ -313,7 +313,7 @@ final class RaptorSim {
             approach(&rpmFrac, sqrt(pcFrac), 0.12)
             if isSolid && grainFraction >= 1 { enter(.shutdown); break }  // burnout: tail-off
             gasTime = feedGas > 0.5 ? gasTime + dt : 0
-            if (!externalFeed && ch4Level <= 0.0005) || externalFuelStarve >= 0.999 || externalOxStarve >= 0.999
+            if (!externalFeed && !isSolid && ch4Level <= 0.0005) || externalFuelStarve >= 0.999 || externalOxStarve >= 0.999
                 || (richTime > 4.0 && engineRich > 0.85) { enter(.failure) }
             else if externalFeed && gasTime > 0.3 { gasIngestionFailures += 1; enter(.failure) }   // pump overspeed
             else if externalFeed && feedDepleted { depletionCutoffs += 1; enter(.shutdown) }       // depletion cutoff
@@ -348,7 +348,7 @@ final class RaptorSim {
     }
 
     /// Fuel-side starvation from the stand run tank or the vehicle feed system.
-    var fuelStarve: Double { max(externalFeed ? 0 : smoothstepd(0.10, 0.0, ch4Level), externalFuelStarve) }
+    var fuelStarve: Double { max(externalFeed || isSolid ? 0 : smoothstepd(0.10, 0.0, ch4Level), externalFuelStarve) }
 
     private func computePropellant(dt: Double) {
         let starve = fuelStarve
@@ -363,7 +363,7 @@ final class RaptorSim {
         if isSolid { grainBurned += massFlow * dt }
         let fuelMdot = massFlow / (1 + mixtureRatio)
         let oxMdot = massFlow - fuelMdot
-        if !externalFeed {
+        if !externalFeed && !isSolid {
             ch4Level = max(0, ch4Level - fuelMdot * dt / ch4Capacity)
             loxLevel = max(0, loxLevel - oxMdot * dt / loxCapacity)
         }

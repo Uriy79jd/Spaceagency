@@ -5,10 +5,11 @@
 //     F(pa) = F_vac(pc) − pa · A_exit          (attached flow, ideal quasi-1D nozzle)
 //     ṁ     = pc · A_t / c*  =  F / (Isp · g0)
 // so at full throttle Isp(pa) = Isp_vac − (Isp_vac − Isp_SL) · pa / p0 — the sea-level ↔ vacuum interpolation in
-// ambient pressure, exact for this nozzle. Over-expanded bells separate (Summerfield: the wall pressure falls to
-// 0.4·pa): the flow leaves the wall where the isentropic pressure is 0.4·pa, so the nozzle acts as one cut at that
-// area ratio (thrust of the truncated nozzle; the separated skirt sits at ~ambient and adds nothing). A vacuum bell
-// at sea level loses its pressure deficit instead of being sucked backwards, and `separation` tells the plume.
+// ambient pressure, exact for this nozzle. Over-expanded bells separate where the wall pressure has fallen to
+// p_sep = 0.667·pa·(pc/pa)^−0.2 (Kalt & Badal; Summerfield's 0.4·pa is the conservative bound and would wrongly
+// separate an RS-25 at sea level): the nozzle then acts as one cut at that area ratio (thrust of the truncated
+// nozzle; the separated skirt sits at ~ambient and adds nothing). A vacuum bell throttled at sea level loses its
+// pressure deficit instead of being sucked backwards, and `separation` tells the plume.
 // Calibrated to published figures per engine type (EngineSpec.published): thrust at its reference + vacuum Isp.
 // RaptorSim (stand, TV-1, every flight engine) evaluates this; EngineModel (builder stats) reads the same numbers.
 // Depends on: PartDefinition, NozzleFlow, Atmosphere (p0). Foundation + simd only.
@@ -97,7 +98,29 @@ struct EngineSpec {
     let cStar: Double                    // m/s, characteristic velocity (efficiency folded in)
     let figures: PublishedFigures?
     let grain: SolidGrain?               // solid motors
-    let separationRatio = 0.4            // Summerfield: separation where wall pressure < 0.4 · ambient
+    /// Kalt–Badal separation pressure ratio p_sep / pa at a chamber / ambient pressure ratio.
+    static func separationRatio(pcOverPa r: Double) -> Double { 0.667 * pow(max(r, 1), -0.2) }
+
+    /// Thrust coefficient F / (pc·At) of the nozzle at chamber pressure pc and ambient pa, and the separated share of
+    /// the bell. Attached: Cf = Cf_m + (pe − pa)/pc · ε. Separated (pe < p_sep): the nozzle cut at the area ratio
+    /// where the isentropic pressure is p_sep. `combustion` < 1 scales the momentum part during the light-up.
+    static func thrustCoefficient(pc: Double, pa: Double, gamma: Double, eps: Double, peOverPc: Double, cfm: Double,
+                                  combustion: Double) -> (cf: Double, separation: Double) {
+        guard pc > 0 else { return (0, 0) }
+        let c: Double = max(combustion, 0.35)
+        let pe: Double = pc * peOverPc
+        let ps: Double = pa > 0 ? EngineSpec.separationRatio(pcOverPa: pc / pa) * pa : 0
+        if pe < ps {
+            let r: Double = max(pc / ps, 2.0)                                  // keep the jet supersonic
+            let ms: Double = NozzleFlow.machFromPressureRatio(p0OverP: r, gamma: gamma)
+            let epsS: Double = min(NozzleFlow.areaRatio(mach: ms, gamma: gamma), eps)
+            let cfs: Double = NozzleFlow.momentumThrustCoefficient(peOverPc: 1 / r, gamma: gamma)
+            let pTerm: Double = (1 / r - pa / pc) * epsS
+            return (cfs * c + pTerm, 1 - epsS / eps)
+        }
+        let pTerm: Double = (peOverPc - pa / pc) * eps
+        return (cfm * c + pTerm, 0)
+    }
     let g0 = 9.80665
 
     init(def: PartDefinition, cycle: EngineCycle = .fullFlowStaged, profile: EngineStartProfile = .fullFlow,
@@ -117,10 +140,12 @@ struct EngineSpec {
         let cfSL: Double = cfm0 + (peOverPc - Atmosphere.p0 / pc100) * def.expansionRatio
         let cfVac: Double = cfm0 + peOverPc * def.expansionRatio
         if let f = figures {
-            // published figures: the throat from the published thrust at its reference pressure, c* from the
-            // published vacuum Isp (Isp_vac·g0 = c*·Cf_vac); everything else (sea-level Isp, the other thrust, the
-            // curve between) follows from the nozzle.
-            let cf: Double = f.reference == .seaLevel ? cfSL : cfVac
+            // published figures: the throat from the published thrust at its reference pressure (through the same
+            // nozzle model, separation included), c* from the published vacuum Isp (Isp_vac·g0 = c*·Cf_vac);
+            // everything else (sea-level Isp, the other thrust, the curve between) follows from the nozzle.
+            let cfRef = EngineSpec.thrustCoefficient(pc: pc100, pa: Atmosphere.p0, gamma: gamma, eps: eps, peOverPc: peOverPc,
+                                                     cfm: cfm0, combustion: 1).cf
+            let cf: Double = f.reference == .seaLevel ? cfRef : cfVac
             throatArea = f.thrust / (cf * pc100)
             cStar = f.ispVac * 9.80665 / cfVac
         } else {
@@ -147,22 +172,15 @@ struct EngineSpec {
         let flowing = pcFrac > 0.005
         o.massFlow = flowing ? pc * throatArea / cStar : 0
         o.exitVelocity = flowing ? cfm * cStar * max(combustion, 0.35) : 0
-        let momentum = o.massFlow * o.exitVelocity
-        var f = momentum + (o.exitPressure - pa) * exitArea
-        let ps: Double = separationRatio * pa
-        if flowing && o.exitPressure < ps {
-            // Summerfield: the flow separates where the wall pressure has fallen to 0.4·pa. Downstream of that the
-            // separated skirt sits near ambient, so the nozzle works as one cut at the separation area ratio.
-            let r: Double = max(pc / ps, 2.0)                                  // keep the jet supersonic
-            let ms: Double = NozzleFlow.machFromPressureRatio(p0OverP: r, gamma: gamma)
-            let epsS: Double = min(NozzleFlow.areaRatio(mach: ms, gamma: gamma), eps)
-            let cfs: Double = NozzleFlow.momentumThrustCoefficient(peOverPc: 1 / r, gamma: gamma)
-            let momS: Double = pc * throatArea * cfs * max(combustion, 0.35)
-            let pS: Double = pc / r
-            f = momS + (pS - pa) * throatArea * epsS
-            o.separation = 1 - epsS / eps
+        if flowing {
+            // The flow separates where the wall pressure has fallen to p_sep; downstream of that the separated skirt
+            // sits near ambient, so the nozzle works as one cut at the separation area ratio (thrustCoefficient).
+            let k = EngineSpec.thrustCoefficient(pc: pc, pa: pa, gamma: gamma, eps: eps, peOverPc: peOverPc, cfm: cfm,
+                                                 combustion: combustion)
+            let f: Double = k.cf * pc * throatArea
+            o.thrust = max(0, f)
+            o.separation = k.separation
         }
-        o.thrust = flowing ? max(0, f) : 0
         o.isp = o.massFlow > 1 ? o.thrust / (o.massFlow * g0) : 0
         return o
     }
@@ -243,7 +261,7 @@ extension EngineSpec {
 
     // MARK: solid motor
 
-    /// Generic APCP strap-on booster (not a specific real motor): 1.25 MN sea level, Isp ≈ 248 / 272 s,
+    /// Generic APCP strap-on booster (not a specific real motor): 1.25 MN sea level, Isp ≈ 251 / 276 s,
     /// Pc 65 bar, ε 10, 55 t of propellant over ~105 s with a max-Q thrust bucket; cannot throttle or shut down.
     static let solidBoosterDef = PartDefinition(
         id: "srb", name: "Solid booster", category: "engine", mesh: "srb", massKg: 6_500, heightM: 2.4,

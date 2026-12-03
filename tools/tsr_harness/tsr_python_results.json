@@ -1,72 +1,651 @@
 [
  {
-  "case": "two_out_T90",
+  "case": "nominal",
   "meco": {
-   "tplus": 219.56,
-   "alt_km": 87.07,
-   "v_inertial": 4000.4,
-   "v_rel": 3586.1,
-   "gamma_deg": 11.14,
-   "apo_km": 128.99,
-   "peri_km": -5450.97,
-   "mass_t": 425.3
+   "tplus": 194.74,
+   "alt_km": 86.43,
+   "v_inertial": 4076.8,
+   "v_rel": 3664.8,
+   "gamma_deg": 12.57,
+   "apo_km": 142.26,
+   "peri_km": -5422.25,
+   "mass_t": 425.27
   },
-  "stageSepTplus": 221.56,
-  "sesTplus": 227.58,
+  "stageSepTplus": 196.74,
+  "sesTplus": 202.76,
   "ses": {
-   "tplus": 227.58,
-   "alt_km": 93.06,
-   "v_inertial": 3991.5,
-   "v_rel": 3575.6,
-   "gamma_deg": 10.36,
-   "apo_km": 129.25,
-   "peri_km": -5448.23,
-   "mass_t": 332.79
+   "tplus": 202.76,
+   "alt_km": 93.33,
+   "v_inertial": 4066.0,
+   "v_rel": 3652.4,
+   "gamma_deg": 11.81,
+   "apo_km": 142.49,
+   "peri_km": -5419.36,
+   "mass_t": 332.8
   },
-  "clearanceAtSES_m": 10.04,
+  "clearanceAtSES_m": 10.05,
   "seco": {
-   "tplus": 509.46,
+   "tplus": 480.86,
    "alt_km": 275.0,
-   "v_inertial": 7741.1,
-   "v_rel": 7305.6,
+   "v_inertial": 7741.4,
+   "v_rel": 7306.0,
    "gamma_deg": 0.01,
-   "apo_km": 275.04,
-   "peri_km": 263.74,
-   "mass_t": 99.67
+   "apo_km": 275.05,
+   "peri_km": 264.56,
+   "mass_t": 105.08
   },
   "maxQ_kPa": 23.87,
   "maxQ_tplus": 49.5,
-  "maxQ_alt_km": 6.07,
+  "maxQ_alt_km": 6.06,
   "final_upper": {
-   "apo_km": 275.1,
-   "peri_km": 274.19,
-   "incl_deg": 25.939,
+   "apo_km": 275.06,
+   "peri_km": 274.45,
+   "incl_deg": 25.998,
    "period_min": 89.86
   },
   "final_payload": {
-   "apo_km": 275.52,
-   "peri_km": 274.73,
-   "ecc": 6e-05,
+   "apo_km": 275.59,
+   "peri_km": 274.88,
+   "ecc": 5e-05,
+   "v": 7744.6
+  },
+  "target_km": 275.0,
+  "shortfall_km": 0.0,
+  "orbit": "ACHIEVED",
+  "s2_prop_left_t": 76.51,
+  "booster_prop_left_t": 7.7,
+  "n2_used_kg": 460.7,
+  "n2_left_kg": {
+   "booster": 20.0,
+   "upper": 119.3
+  },
+  "fairing": {
+   "by": "autopilot",
+   "tplus": 230.28,
+   "q_Pa": 0.3
+  },
+  "payload_heating": {
+   "peakFlux_Wm2": 1014.0,
+   "load_kJm2": 9.64,
+   "peakSkin_K": 290.5,
+   "flags": []
+  },
+  "events": [
+   {
+    "t": 0.02,
+    "tplus": null,
+    "kind": "ignition",
+    "text": "Ignition sequence start: 9 engines"
+   },
+   {
+    "t": 4.44,
+    "tplus": 0.0,
+    "kind": "liftoff",
+    "text": "Liftoff, T/W 1.39"
+   },
+   {
+    "t": 14.06,
+    "tplus": 9.62,
+    "kind": "pitchKick",
+    "text": "Pitch kick"
+   },
+   {
+    "t": 27.48,
+    "tplus": 23.04,
+    "kind": "gravityTurn",
+    "text": "Gravity turn (zero angle of attack)"
+   },
+   {
+    "t": 47.38,
+    "tplus": 42.94,
+    "kind": "throttleBucket",
+    "text": "Max-Q throttle bucket"
+   },
+   {
+    "t": 77.16,
+    "tplus": 49.48,
+    "kind": "maxQ",
+    "text": "Max-Q 23.9 kPa at 6.1 km"
+   },
+   {
+    "t": 87.26,
+    "tplus": 82.82,
+    "kind": "throttleUp",
+    "text": "Throttle up after max-Q"
+   },
+   {
+    "t": 120.06,
+    "tplus": 115.62,
+    "kind": "guidedAscent",
+    "text": "Closed-loop ascent: flight-path angle to MECO target"
+   },
+   {
+    "t": 199.18,
+    "tplus": 194.74,
+    "kind": "MECO",
+    "text": "MECO: all engines shut down together"
+   },
+   {
+    "t": 201.18,
+    "tplus": 196.74,
+    "kind": "stageSep",
+    "text": "Stage separation (pneumatic pushers)"
+   },
+   {
+    "t": 204.18,
+    "tplus": 199.74,
+    "kind": "boosterFlip",
+    "text": "Booster flip (RCS): engines first into the airflow"
+   },
+   {
+    "t": 207.2,
+    "tplus": 202.76,
+    "kind": "SES",
+    "text": "Second-stage engine start"
+   },
+   {
+    "t": 234.72,
+    "tplus": 230.28,
+    "kind": "fairingSep",
+    "text": "Fairing separation (autopilot) at 115.9 km, q = 0 Pa"
+   },
+   {
+    "t": 235.78,
+    "tplus": 231.34,
+    "kind": "fairingFree",
+    "text": "Fairing halves free (opened 26 deg)"
+   },
+   {
+    "t": 326.52,
+    "tplus": 322.08,
+    "kind": "boosterEntryAttitude",
+    "text": "Booster engines-first, holding for entry"
+   },
+   {
+    "t": 485.3,
+    "tplus": 480.86,
+    "kind": "SECO",
+    "text": "SECO"
+   },
+   {
+    "t": 497.32,
+    "tplus": 492.88,
+    "kind": "payloadSep",
+    "text": "Payload separation (banana deployed)"
+   }
+  ],
+  "trims": []
+ },
+ {
+  "case": "outer_out_T30",
+  "meco": {
+   "tplus": 207.98,
+   "alt_km": 89.46,
+   "v_inertial": 3999.9,
+   "v_rel": 3589.7,
+   "gamma_deg": 13.56,
+   "apo_km": 151.0,
+   "peri_km": -5470.07,
+   "mass_t": 425.34
+  },
+  "stageSepTplus": 209.98,
+  "sesTplus": 216.0,
+  "ses": {
+   "tplus": 216.0,
+   "alt_km": 96.77,
+   "v_inertial": 3987.9,
+   "v_rel": 3575.8,
+   "gamma_deg": 12.78,
+   "apo_km": 151.29,
+   "peri_km": -5467.35,
+   "mass_t": 332.8
+  },
+  "clearanceAtSES_m": 9.99,
+  "seco": {
+   "tplus": 494.62,
+   "alt_km": 275.0,
+   "v_inertial": 7741.0,
+   "v_rel": 7305.6,
+   "gamma_deg": 0.01,
+   "apo_km": 275.05,
+   "peri_km": 263.27,
+   "mass_t": 104.66
+  },
+  "maxQ_kPa": 21.73,
+  "maxQ_tplus": 54.1,
+  "maxQ_alt_km": 6.9,
+  "final_upper": {
+   "apo_km": 275.0,
+   "peri_km": 273.4,
+   "incl_deg": 25.998,
+   "period_min": 89.85
+  },
+  "final_payload": {
+   "apo_km": 275.01,
+   "peri_km": 274.37,
+   "ecc": 5e-05,
+   "v": 7744.2
+  },
+  "target_km": 275.0,
+  "shortfall_km": 0.0,
+  "orbit": "ACHIEVED",
+  "s2_prop_left_t": 76.1,
+  "booster_prop_left_t": 7.78,
+  "n2_used_kg": 481.4,
+  "n2_left_kg": {
+   "booster": 3.3,
+   "upper": 115.3
+  },
+  "fairing": {
+   "by": "autopilot",
+   "tplus": 237.32,
+   "q_Pa": 0.3
+  },
+  "payload_heating": {
+   "peakFlux_Wm2": 1009.0,
+   "load_kJm2": 9.31,
+   "peakSkin_K": 290.5,
+   "flags": []
+  },
+  "events": [
+   {
+    "t": 0.02,
+    "tplus": null,
+    "kind": "ignition",
+    "text": "Ignition sequence start: 9 engines"
+   },
+   {
+    "t": 4.44,
+    "tplus": 0.0,
+    "kind": "liftoff",
+    "text": "Liftoff, T/W 1.39"
+   },
+   {
+    "t": 14.06,
+    "tplus": 9.62,
+    "kind": "pitchKick",
+    "text": "Pitch kick"
+   },
+   {
+    "t": 27.48,
+    "tplus": 23.04,
+    "kind": "gravityTurn",
+    "text": "Gravity turn (zero angle of attack)"
+   },
+   {
+    "t": 34.46,
+    "tplus": 30.02,
+    "kind": "partOff",
+    "text": "booster.engine.3 disabled"
+   },
+   {
+    "t": 34.46,
+    "tplus": 30.02,
+    "kind": "engineOut",
+    "text": "booster.engine.3 out: 8 engines left; thrust centroid offset 0.25 m -> 0.38 deg trim"
+   },
+   {
+    "t": 34.46,
+    "tplus": 30.02,
+    "kind": "replan",
+    "text": "Re-plan: throttle up remaining engines, longer burn (MECO re-predicted), MECO flight-path target +2.2 deg"
+   },
+   {
+    "t": 51.32,
+    "tplus": 46.88,
+    "kind": "throttleBucket",
+    "text": "Max-Q throttle bucket"
+   },
+   {
+    "t": 81.46,
+    "tplus": 54.08,
+    "kind": "maxQ",
+    "text": "Max-Q 21.7 kPa at 6.9 km"
+   },
+   {
+    "t": 90.88,
+    "tplus": 86.44,
+    "kind": "throttleUp",
+    "text": "Throttle up after max-Q"
+   },
+   {
+    "t": 122.12,
+    "tplus": 117.68,
+    "kind": "guidedAscent",
+    "text": "Closed-loop ascent: flight-path angle to MECO target"
+   },
+   {
+    "t": 212.42,
+    "tplus": 207.98,
+    "kind": "MECO",
+    "text": "MECO: all engines shut down together"
+   },
+   {
+    "t": 214.42,
+    "tplus": 209.98,
+    "kind": "stageSep",
+    "text": "Stage separation (pneumatic pushers)"
+   },
+   {
+    "t": 217.42,
+    "tplus": 212.98,
+    "kind": "boosterFlip",
+    "text": "Booster flip (RCS): engines first into the airflow"
+   },
+   {
+    "t": 220.44,
+    "tplus": 216.0,
+    "kind": "SES",
+    "text": "Second-stage engine start"
+   },
+   {
+    "t": 241.76,
+    "tplus": 237.32,
+    "kind": "fairingSep",
+    "text": "Fairing separation (autopilot) at 115.2 km, q = 0 Pa"
+   },
+   {
+    "t": 242.82,
+    "tplus": 238.38,
+    "kind": "fairingFree",
+    "text": "Fairing halves free (opened 26 deg)"
+   },
+   {
+    "t": 338.8,
+    "tplus": 334.36,
+    "kind": "boosterEntryAttitude",
+    "text": "Booster engines-first, holding for entry"
+   },
+   {
+    "t": 499.06,
+    "tplus": 494.62,
+    "kind": "SECO",
+    "text": "SECO"
+   },
+   {
+    "t": 511.08,
+    "tplus": 506.64,
+    "kind": "payloadSep",
+    "text": "Payload separation (banana deployed)"
+   }
+  ],
+  "trims": [
+   [
+    "booster.engine.3",
+    0.25,
+    0.38
+   ]
+  ]
+ },
+ {
+  "case": "centre_out_T60",
+  "meco": {
+   "tplus": 206.34,
+   "alt_km": 90.55,
+   "v_inertial": 4020.5,
+   "v_rel": 3610.4,
+   "gamma_deg": 13.66,
+   "apo_km": 153.79,
+   "peri_km": -5460.0,
+   "mass_t": 425.35
+  },
+  "stageSepTplus": 208.34,
+  "sesTplus": 214.36,
+  "ses": {
+   "tplus": 214.36,
+   "alt_km": 97.95,
+   "v_inertial": 4008.4,
+   "v_rel": 3596.3,
+   "gamma_deg": 12.88,
+   "apo_km": 154.08,
+   "peri_km": -5457.26,
+   "mass_t": 332.79
+  },
+  "clearanceAtSES_m": 9.98,
+  "seco": {
+   "tplus": 491.76,
+   "alt_km": 275.0,
+   "v_inertial": 7741.3,
+   "v_rel": 7305.9,
+   "gamma_deg": 0.01,
+   "apo_km": 275.04,
+   "peri_km": 264.18,
+   "mass_t": 105.64
+  },
+  "maxQ_kPa": 23.87,
+  "maxQ_tplus": 49.5,
+  "maxQ_alt_km": 6.06,
+  "final_upper": {
+   "apo_km": 275.01,
+   "peri_km": 274.2,
+   "incl_deg": 25.998,
+   "period_min": 89.86
+  },
+  "final_payload": {
+   "apo_km": 275.3,
+   "peri_km": 274.89,
+   "ecc": 3e-05,
    "v": 7744.5
   },
   "target_km": 275.0,
   "shortfall_km": 0.0,
   "orbit": "ACHIEVED",
-  "s2_prop_left_t": 71.11,
-  "booster_prop_left_t": 7.76,
-  "n2_used_kg": 252.1,
+  "s2_prop_left_t": 77.08,
+  "booster_prop_left_t": 7.79,
+  "n2_used_kg": 484.1,
   "n2_left_kg": {
-   "booster": 238.1,
-   "upper": 109.9
+   "booster": 2.4,
+   "upper": 113.5
   },
   "fairing": {
    "by": "autopilot",
-   "tplus": 258.44,
+   "tplus": 234.18,
    "q_Pa": 0.3
   },
   "payload_heating": {
-   "peakFlux_Wm2": 1024.7,
-   "load_kJm2": 10.66,
+   "peakFlux_Wm2": 1009.1,
+   "load_kJm2": 9.22,
+   "peakSkin_K": 290.5,
+   "flags": []
+  },
+  "events": [
+   {
+    "t": 0.02,
+    "tplus": null,
+    "kind": "ignition",
+    "text": "Ignition sequence start: 9 engines"
+   },
+   {
+    "t": 4.44,
+    "tplus": 0.0,
+    "kind": "liftoff",
+    "text": "Liftoff, T/W 1.39"
+   },
+   {
+    "t": 14.06,
+    "tplus": 9.62,
+    "kind": "pitchKick",
+    "text": "Pitch kick"
+   },
+   {
+    "t": 27.48,
+    "tplus": 23.04,
+    "kind": "gravityTurn",
+    "text": "Gravity turn (zero angle of attack)"
+   },
+   {
+    "t": 47.38,
+    "tplus": 42.94,
+    "kind": "throttleBucket",
+    "text": "Max-Q throttle bucket"
+   },
+   {
+    "t": 64.44,
+    "tplus": 60.0,
+    "kind": "partOff",
+    "text": "booster.engine.0 disabled"
+   },
+   {
+    "t": 64.44,
+    "tplus": 60.0,
+    "kind": "engineOut",
+    "text": "booster.engine.0 out: 8 engines left; thrust centroid offset 0.00 m -> 0.00 deg trim"
+   },
+   {
+    "t": 64.44,
+    "tplus": 60.0,
+    "kind": "replan",
+    "text": "Re-plan: throttle up remaining engines, longer burn (MECO re-predicted), MECO flight-path target +2.2 deg"
+   },
+   {
+    "t": 77.22,
+    "tplus": 49.48,
+    "kind": "maxQ",
+    "text": "Max-Q 23.9 kPa at 6.1 km"
+   },
+   {
+    "t": 87.62,
+    "tplus": 83.18,
+    "kind": "throttleUp",
+    "text": "Throttle up after max-Q"
+   },
+   {
+    "t": 119.78,
+    "tplus": 115.34,
+    "kind": "guidedAscent",
+    "text": "Closed-loop ascent: flight-path angle to MECO target"
+   },
+   {
+    "t": 210.78,
+    "tplus": 206.34,
+    "kind": "MECO",
+    "text": "MECO: all engines shut down together"
+   },
+   {
+    "t": 212.78,
+    "tplus": 208.34,
+    "kind": "stageSep",
+    "text": "Stage separation (pneumatic pushers)"
+   },
+   {
+    "t": 215.78,
+    "tplus": 211.34,
+    "kind": "boosterFlip",
+    "text": "Booster flip (RCS): engines first into the airflow"
+   },
+   {
+    "t": 218.8,
+    "tplus": 214.36,
+    "kind": "SES",
+    "text": "Second-stage engine start"
+   },
+   {
+    "t": 238.62,
+    "tplus": 234.18,
+    "kind": "fairingSep",
+    "text": "Fairing separation (autopilot) at 115.3 km, q = 0 Pa"
+   },
+   {
+    "t": 239.66,
+    "tplus": 235.22,
+    "kind": "fairingFree",
+    "text": "Fairing halves free (opened 25 deg)"
+   },
+   {
+    "t": 336.92,
+    "tplus": 332.48,
+    "kind": "boosterEntryAttitude",
+    "text": "Booster engines-first, holding for entry"
+   },
+   {
+    "t": 496.2,
+    "tplus": 491.76,
+    "kind": "SECO",
+    "text": "SECO"
+   },
+   {
+    "t": 508.22,
+    "tplus": 503.78,
+    "kind": "payloadSep",
+    "text": "Payload separation (banana deployed)"
+   }
+  ],
+  "trims": [
+   [
+    "booster.engine.0",
+    0.0,
+    0.0
+   ]
+  ]
+ },
+ {
+  "case": "two_out_T90",
+  "meco": {
+   "tplus": 220.04,
+   "alt_km": 87.23,
+   "v_inertial": 4011.2,
+   "v_rel": 3596.8,
+   "gamma_deg": 11.1,
+   "apo_km": 129.12,
+   "peri_km": -5444.91,
+   "mass_t": 425.29
+  },
+  "stageSepTplus": 222.04,
+  "sesTplus": 228.06,
+  "ses": {
+   "tplus": 228.06,
+   "alt_km": 93.21,
+   "v_inertial": 4002.3,
+   "v_rel": 3586.4,
+   "gamma_deg": 10.32,
+   "apo_km": 129.37,
+   "peri_km": -5442.16,
+   "mass_t": 332.79
+  },
+  "clearanceAtSES_m": 10.03,
+  "seco": {
+   "tplus": 512.5,
+   "alt_km": 275.0,
+   "v_inertial": 7740.9,
+   "v_rel": 7305.3,
+   "gamma_deg": 0.01,
+   "apo_km": 275.05,
+   "peri_km": 262.76,
+   "mass_t": 99.96
+  },
+  "maxQ_kPa": 23.87,
+  "maxQ_tplus": 49.5,
+  "maxQ_alt_km": 6.06,
+  "final_upper": {
+   "apo_km": 275.01,
+   "peri_km": 273.18,
+   "incl_deg": 25.938,
+   "period_min": 89.85
+  },
+  "final_payload": {
+   "apo_km": 275.06,
+   "peri_km": 274.08,
+   "ecc": 7e-05,
+   "v": 7744.2
+  },
+  "target_km": 275.0,
+  "shortfall_km": 0.0,
+  "orbit": "ACHIEVED",
+  "s2_prop_left_t": 71.41,
+  "booster_prop_left_t": 7.75,
+  "n2_used_kg": 435.5,
+  "n2_left_kg": {
+   "booster": 61.9,
+   "upper": 102.6
+  },
+  "fairing": {
+   "by": "autopilot",
+   "tplus": 258.86,
+   "q_Pa": 0.3
+  },
+  "payload_heating": {
+   "peakFlux_Wm2": 1026.5,
+   "load_kJm2": 10.72,
    "peakSkin_K": 290.6,
    "flags": []
   },
@@ -84,32 +663,32 @@
     "text": "Liftoff, T/W 1.39"
    },
    {
-    "t": 14.08,
-    "tplus": 9.64,
+    "t": 14.06,
+    "tplus": 9.62,
     "kind": "pitchKick",
     "text": "Pitch kick"
    },
    {
-    "t": 27.5,
-    "tplus": 23.06,
+    "t": 27.48,
+    "tplus": 23.04,
     "kind": "gravityTurn",
     "text": "Gravity turn (zero angle of attack)"
    },
    {
-    "t": 47.4,
-    "tplus": 42.96,
+    "t": 47.38,
+    "tplus": 42.94,
     "kind": "throttleBucket",
     "text": "Max-Q throttle bucket"
    },
    {
-    "t": 77.2,
-    "tplus": 49.5,
+    "t": 77.16,
+    "tplus": 49.48,
     "kind": "maxQ",
     "text": "Max-Q 23.9 kPa at 6.1 km"
    },
    {
-    "t": 87.24,
-    "tplus": 82.8,
+    "t": 87.26,
+    "tplus": 82.82,
     "kind": "throttleUp",
     "text": "Throttle up after max-Q"
    },
@@ -150,50 +729,62 @@
     "text": "Re-plan: throttle up remaining engines, longer burn (MECO re-predicted), MECO flight-path target +4.4 deg"
    },
    {
-    "t": 120.08,
-    "tplus": 115.64,
+    "t": 120.1,
+    "tplus": 115.66,
     "kind": "guidedAscent",
     "text": "Closed-loop ascent: flight-path angle to MECO target"
    },
    {
-    "t": 224.0,
-    "tplus": 219.56,
+    "t": 224.48,
+    "tplus": 220.04,
     "kind": "MECO",
     "text": "MECO: all engines shut down together"
    },
    {
-    "t": 226.0,
-    "tplus": 221.56,
+    "t": 226.48,
+    "tplus": 222.04,
     "kind": "stageSep",
     "text": "Stage separation (pneumatic pushers)"
    },
    {
-    "t": 232.02,
-    "tplus": 227.58,
+    "t": 229.48,
+    "tplus": 225.04,
+    "kind": "boosterFlip",
+    "text": "Booster flip (RCS): engines first into the airflow"
+   },
+   {
+    "t": 232.5,
+    "tplus": 228.06,
     "kind": "SES",
     "text": "Second-stage engine start"
    },
    {
-    "t": 262.88,
-    "tplus": 258.44,
+    "t": 263.3,
+    "tplus": 258.86,
     "kind": "fairingSep",
     "text": "Fairing separation (autopilot) at 115.3 km, q = 0 Pa"
    },
    {
-    "t": 263.94,
-    "tplus": 259.5,
+    "t": 264.36,
+    "tplus": 259.92,
     "kind": "fairingFree",
     "text": "Fairing halves free (opened 25 deg)"
    },
    {
-    "t": 513.9,
-    "tplus": 509.46,
+    "t": 344.0,
+    "tplus": 339.56,
+    "kind": "boosterEntryAttitude",
+    "text": "Booster engines-first, holding for entry"
+   },
+   {
+    "t": 516.94,
+    "tplus": 512.5,
     "kind": "SECO",
     "text": "SECO"
    },
    {
-    "t": 525.92,
-    "tplus": 521.48,
+    "t": 528.96,
+    "tplus": 524.52,
     "kind": "payloadSep",
     "text": "Payload separation (banana deployed)"
    }
@@ -202,13 +793,408 @@
    [
     "booster.engine.1",
     0.528,
-    0.783
+    0.784
    ],
    [
     "booster.engine.2",
     0.528,
-    0.783
+    0.784
    ]
   ]
+ },
+ {
+  "case": "rcs_out",
+  "meco": {
+   "tplus": 194.74,
+   "alt_km": 86.43,
+   "v_inertial": 4076.8,
+   "v_rel": 3664.8,
+   "gamma_deg": 12.57,
+   "apo_km": 142.26,
+   "peri_km": -5422.25,
+   "mass_t": 425.27
+  },
+  "stageSepTplus": 196.74,
+  "sesTplus": 202.76,
+  "ses": {
+   "tplus": 202.76,
+   "alt_km": 93.33,
+   "v_inertial": 4066.0,
+   "v_rel": 3652.4,
+   "gamma_deg": 11.81,
+   "apo_km": 142.49,
+   "peri_km": -5419.36,
+   "mass_t": 332.82
+  },
+  "clearanceAtSES_m": 10.05,
+  "seco": {
+   "tplus": 480.84,
+   "alt_km": 275.0,
+   "v_inertial": 7741.1,
+   "v_rel": 7305.8,
+   "gamma_deg": 0.01,
+   "apo_km": 275.05,
+   "peri_km": 263.71,
+   "mass_t": 105.08
+  },
+  "maxQ_kPa": 23.87,
+  "maxQ_tplus": 49.5,
+  "maxQ_alt_km": 6.06,
+  "final_upper": {
+   "apo_km": 275.0,
+   "peri_km": 273.68,
+   "incl_deg": 25.998,
+   "period_min": 89.85
+  },
+  "final_payload": {
+   "apo_km": 275.07,
+   "peri_km": 274.56,
+   "ecc": 4e-05,
+   "v": 7744.3
+  },
+  "target_km": 275.0,
+  "shortfall_km": 0.0,
+  "orbit": "ACHIEVED",
+  "s2_prop_left_t": 76.53,
+  "booster_prop_left_t": 7.7,
+  "n2_used_kg": 482.0,
+  "n2_left_kg": {
+   "booster": 12.4,
+   "upper": 105.6
+  },
+  "fairing": {
+   "by": "autopilot",
+   "tplus": 230.28,
+   "q_Pa": 0.3
+  },
+  "payload_heating": {
+   "peakFlux_Wm2": 1014.1,
+   "load_kJm2": 9.64,
+   "peakSkin_K": 290.5,
+   "flags": []
+  },
+  "events": [
+   {
+    "t": 0.02,
+    "tplus": null,
+    "kind": "ignition",
+    "text": "Ignition sequence start: 9 engines"
+   },
+   {
+    "t": 4.44,
+    "tplus": 0.0,
+    "kind": "liftoff",
+    "text": "Liftoff, T/W 1.39"
+   },
+   {
+    "t": 14.06,
+    "tplus": 9.62,
+    "kind": "pitchKick",
+    "text": "Pitch kick"
+   },
+   {
+    "t": 14.46,
+    "tplus": 10.02,
+    "kind": "partOff",
+    "text": "upper.rcs.0 disabled"
+   },
+   {
+    "t": 14.46,
+    "tplus": 10.02,
+    "kind": "partOff",
+    "text": "booster.rcs.5 disabled"
+   },
+   {
+    "t": 27.48,
+    "tplus": 23.04,
+    "kind": "gravityTurn",
+    "text": "Gravity turn (zero angle of attack)"
+   },
+   {
+    "t": 47.38,
+    "tplus": 42.94,
+    "kind": "throttleBucket",
+    "text": "Max-Q throttle bucket"
+   },
+   {
+    "t": 77.16,
+    "tplus": 49.48,
+    "kind": "maxQ",
+    "text": "Max-Q 23.9 kPa at 6.1 km"
+   },
+   {
+    "t": 87.26,
+    "tplus": 82.82,
+    "kind": "throttleUp",
+    "text": "Throttle up after max-Q"
+   },
+   {
+    "t": 120.06,
+    "tplus": 115.62,
+    "kind": "guidedAscent",
+    "text": "Closed-loop ascent: flight-path angle to MECO target"
+   },
+   {
+    "t": 199.18,
+    "tplus": 194.74,
+    "kind": "MECO",
+    "text": "MECO: all engines shut down together"
+   },
+   {
+    "t": 201.18,
+    "tplus": 196.74,
+    "kind": "stageSep",
+    "text": "Stage separation (pneumatic pushers)"
+   },
+   {
+    "t": 204.18,
+    "tplus": 199.74,
+    "kind": "boosterFlip",
+    "text": "Booster flip (RCS): engines first into the airflow"
+   },
+   {
+    "t": 207.2,
+    "tplus": 202.76,
+    "kind": "SES",
+    "text": "Second-stage engine start"
+   },
+   {
+    "t": 234.72,
+    "tplus": 230.28,
+    "kind": "fairingSep",
+    "text": "Fairing separation (autopilot) at 115.9 km, q = 0 Pa"
+   },
+   {
+    "t": 235.78,
+    "tplus": 231.34,
+    "kind": "fairingFree",
+    "text": "Fairing halves free (opened 26 deg)"
+   },
+   {
+    "t": 320.76,
+    "tplus": 316.32,
+    "kind": "boosterEntryAttitude",
+    "text": "Booster engines-first, holding for entry"
+   },
+   {
+    "t": 485.28,
+    "tplus": 480.84,
+    "kind": "SECO",
+    "text": "SECO"
+   },
+   {
+    "t": 497.3,
+    "tplus": 492.86,
+    "kind": "payloadSep",
+    "text": "Payload separation (banana deployed)"
+   }
+  ],
+  "trims": []
+ },
+ {
+  "case": "early_fairing_T75",
+  "meco": {
+   "tplus": 195.0,
+   "alt_km": 86.5,
+   "v_inertial": 4085.8,
+   "v_rel": 3673.8,
+   "gamma_deg": 12.57,
+   "apo_km": 142.65,
+   "peri_km": -5417.41,
+   "mass_t": 420.91
+  },
+  "stageSepTplus": 197.0,
+  "sesTplus": 203.02,
+  "ses": {
+   "tplus": 203.02,
+   "alt_km": 93.41,
+   "v_inertial": 4075.0,
+   "v_rel": 3661.4,
+   "gamma_deg": 11.81,
+   "apo_km": 142.88,
+   "peri_km": -5414.51,
+   "mass_t": 328.44
+  },
+  "clearanceAtSES_m": 10.07,
+  "seco": {
+   "tplus": 480.58,
+   "alt_km": 275.0,
+   "v_inertial": 7741.5,
+   "v_rel": 7306.1,
+   "gamma_deg": 0.01,
+   "apo_km": 275.04,
+   "peri_km": 264.9,
+   "mass_t": 105.52
+  },
+  "maxQ_kPa": 23.87,
+  "maxQ_tplus": 49.5,
+  "maxQ_alt_km": 6.06,
+  "final_upper": {
+   "apo_km": 275.18,
+   "peri_km": 274.62,
+   "incl_deg": 25.998,
+   "period_min": 89.86
+  },
+  "final_payload": {
+   "apo_km": 275.9,
+   "peri_km": 274.86,
+   "ecc": 8e-05,
+   "v": 7744.7
+  },
+  "target_km": 275.0,
+  "shortfall_km": 0.0,
+  "orbit": "ACHIEVED",
+  "s2_prop_left_t": 76.95,
+  "booster_prop_left_t": 7.71,
+  "n2_used_kg": 462.3,
+  "n2_left_kg": {
+   "booster": 19.5,
+   "upper": 118.2
+  },
+  "fairing": {
+   "by": "player",
+   "tplus": 75.0,
+   "q_Pa": 18316.3
+  },
+  "payload_heating": {
+   "peakFlux_Wm2": 277583.4,
+   "load_kJm2": 22628.31,
+   "peakSkin_K": 1456.1,
+   "flags": [
+    "EARLY_FAIRING_SEP_HIGH_Q",
+    "FMH_LIMIT_EXCEEDED",
+    "PEEL_SCORCHED",
+    "PAYLOAD_CHARRED"
+   ]
+  },
+  "events": [
+   {
+    "t": 0.02,
+    "tplus": null,
+    "kind": "ignition",
+    "text": "Ignition sequence start: 9 engines"
+   },
+   {
+    "t": 4.44,
+    "tplus": 0.0,
+    "kind": "liftoff",
+    "text": "Liftoff, T/W 1.39"
+   },
+   {
+    "t": 14.06,
+    "tplus": 9.62,
+    "kind": "pitchKick",
+    "text": "Pitch kick"
+   },
+   {
+    "t": 27.48,
+    "tplus": 23.04,
+    "kind": "gravityTurn",
+    "text": "Gravity turn (zero angle of attack)"
+   },
+   {
+    "t": 47.38,
+    "tplus": 42.94,
+    "kind": "throttleBucket",
+    "text": "Max-Q throttle bucket"
+   },
+   {
+    "t": 77.16,
+    "tplus": 49.48,
+    "kind": "maxQ",
+    "text": "Max-Q 23.9 kPa at 6.1 km"
+   },
+   {
+    "t": 79.44,
+    "tplus": 75.0,
+    "kind": "fairingSep",
+    "text": "Fairing separation (player) at 13.4 km, q = 18316 Pa"
+   },
+   {
+    "t": 79.8,
+    "tplus": 75.36,
+    "kind": "fairingFree",
+    "text": "Fairing halves free (opened 26 deg)"
+   },
+   {
+    "t": 87.48,
+    "tplus": 83.04,
+    "kind": "throttleUp",
+    "text": "Throttle up after max-Q"
+   },
+   {
+    "t": 96.46,
+    "tplus": 92.02,
+    "kind": "payloadHeat",
+    "text": "Payload skin > 100 C"
+   },
+   {
+    "t": 117.9,
+    "tplus": 113.46,
+    "kind": "payloadHeat",
+    "text": "Payload skin > 600 K"
+   },
+   {
+    "t": 120.06,
+    "tplus": 115.62,
+    "kind": "guidedAscent",
+    "text": "Closed-loop ascent: flight-path angle to MECO target"
+   },
+   {
+    "t": 199.44,
+    "tplus": 195.0,
+    "kind": "MECO",
+    "text": "MECO: all engines shut down together"
+   },
+   {
+    "t": 201.44,
+    "tplus": 197.0,
+    "kind": "stageSep",
+    "text": "Stage separation (pneumatic pushers)"
+   },
+   {
+    "t": 204.44,
+    "tplus": 200.0,
+    "kind": "boosterFlip",
+    "text": "Booster flip (RCS): engines first into the airflow"
+   },
+   {
+    "t": 207.46,
+    "tplus": 203.02,
+    "kind": "SES",
+    "text": "Second-stage engine start"
+   },
+   {
+    "t": 326.78,
+    "tplus": 322.34,
+    "kind": "boosterEntryAttitude",
+    "text": "Booster engines-first, holding for entry"
+   },
+   {
+    "t": 460.7,
+    "tplus": 456.26,
+    "kind": "splashdown",
+    "text": "fairing.plusX hit the water at 26.7 m/s"
+   },
+   {
+    "t": 461.96,
+    "tplus": 457.52,
+    "kind": "splashdown",
+    "text": "fairing.minusX hit the water at 26.7 m/s"
+   },
+   {
+    "t": 485.02,
+    "tplus": 480.58,
+    "kind": "SECO",
+    "text": "SECO"
+   },
+   {
+    "t": 497.04,
+    "tplus": 492.6,
+    "kind": "payloadSep",
+    "text": "Payload separation (banana deployed)"
+   }
+  ],
+  "trims": []
  }
 ]
