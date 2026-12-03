@@ -1,0 +1,163 @@
+// FrameState.swift — the per-frame snapshot GameEngine hands the Renderer (FrameState) and the render-facing
+// instance types inside it: PlasmaInstance, TrailInstance, PlasmaTrailHistory, PlumeInstance, TSRPartVolume.
+// Plain value types; the Renderer reads them, never the sim objects. Depends on: MathUtil (DVec3 …), EngineLook /
+// EngineModel (Parts/), CraftDraw (Builder.swift).
+// Moved verbatim from GameEngine.swift (organize pass); no behaviour change.
+
+import Foundation
+import simd
+import CoreGraphics
+import QuartzCore
+
+/// Reentry heating of one vehicle body: surface glow on its own meshes (ReentryHeat.metal, every draw of the body)
+/// + the thin windward bow shock (Plasma.metal). Camera-relative positions.
+struct PlasmaInstance {
+    var base = Vec3.zero                        // hull axis at the engine end
+    var top = Vec3.zero                         // hull axis at the nose
+    var radius: Float = 2.9
+    var strength: Float = 0                     // F9Body.plasma (0..1, smoothed in the sim)
+    var flow = Vec3(0, 1, 0)                    // unit direction the air streams past the body (−air velocity)
+    var speedKms: Float = 0
+    var skinTemp: Float = 290                   // peak skin temperature (K): leading-end temperature / radiative equilibrium
+    var qNorm: Float = 0                        // dynamic pressure 0..1 (log, 500 Pa → 40 kPa)
+    var fluxNorm: Float = 0                     // stagnation heat flux 0..1 (log, 20 kW/m² → 3 MW/m²)
+    var seed: Float = 0                         // per-body noise seed (stable)
+}
+
+/// One plasma trail (ionised wake ribbon): the body's position history, camera-relative, head (the body's trailing
+/// end) first. Built from a double-precision pad-frame history every frame (floating-origin safe).
+struct TrailInstance {
+    var points: [TrailPoint] = []               // info.x = arc length from the trail start (m), so noise sticks to the gas
+    var speedKms: Float = 0
+    var ion: Float = 0                          // ionisation colour (speed): orange-pink → pink-violet
+    var headGlow: Float = 0
+    var headArc: Float = 0                      // arc length at the head (m)
+    var seed: Float = 0
+}
+
+/// Pad-frame history of one glowing body (GameEngine.updatePlasmaTrails).
+struct PlasmaTrailHistory {
+    struct Sample {
+        var pos: DVec3                          // pad frame (Earth-fixed: the ionised gas stays in the air)
+        var time: Double                        // sim time at birth
+        var heat: Float                         // F9Body.plasma at birth
+        var radius: Float                       // cross-flow half width at birth (m)
+        var smoke: Float                        // smoke density factor at birth (thicker air → more smoke)
+        var arc: Double                         // arc length from the trail start (m)
+    }
+    var samples: [Sample] = []                  // oldest first
+    var arc: Double = 0
+    var seed: Float = 0
+    // live head (the body's trailing end this frame; nil once the body is gone / cold)
+    var head: DVec3? = nil
+    var headHeat: Float = 0
+    var headRadius: Float = 1
+    var headSmoke: Float = 0
+    var speedKms: Float = 0
+}
+
+/// One drawn exhaust plume (TSR: one per burning engine). Camera-relative positions.
+struct PlumeInstance {
+    var plume = PlumeState()
+    var exit = Vec3.zero
+    var axis = Vec3(0, -1, 0)
+    var axisFar = Vec3(0, -1, 0)
+    var impingement = Vec3.zero
+    var exitRadiusPhysical: Float = 0.665       // sim nozzle exit radius (shock spacing / jet radius are in these units)
+    var exitRadiusVisual: Float = RaptorMesh.exitRadius   // drawn bell exit radius
+    var bellLength: Float = 1.54                // exit plane → throat, drawn (m)
+    var throatRadius: Float = 0.125
+    var rich: Float = 0                         // fuel-rich start (orange)
+    var copper: Float = 0                       // engine-rich copper attack (green)
+    var prop = SIMD4<Float>.zero                // propellant look (EngineLook.propellant): 0 = methalox
+
+    /// Bell / propellant numbers of an engine model (EngineLook): the only per-engine inputs of the shared plume path.
+    mutating func setEngine(_ m: EngineModel, expansion: Double) {
+        let b = EngineLook.bell(m)
+        exitRadiusVisual = b.exitRadius
+        bellLength = b.bellLength
+        throatRadius = b.throatRadius
+        prop = EngineLook.propellant(m.propellant, expansion: expansion)
+    }
+}
+
+/// Everything the renderer needs for one frame (camera-relative where noted).
+struct FrameState {
+    var cameraWorld = DVec3.zero
+    var view = matrix_identity_float4x4
+    var engineFixedModel: float4x4? = nil         // camera-relative
+    var engineGimbalModel: float4x4? = nil
+    var engineHighlight: Float = 0
+    var engineGhost = false
+    var engineDef: PartDefinition? = nil
+    var actuator0: (Vec3, Vec3)? = nil            // camera-relative endpoints (stand end, engine end)
+    var actuator1: (Vec3, Vec3)? = nil
+    var particleSim = ParticleSimUniforms()        // GPU particle flow field / collision parameters
+    var lastInteraction: CFTimeInterval = 0
+    var plume = PlumeState()
+    var plumeExit = Vec3.zero                     // camera-relative
+    var plumeAxis = Vec3(0, -1, 0)
+    var plumeAxisFar = Vec3(0, -1, 0)
+    /// Every plume to draw (TSR: each burning booster engine + the RVac). Empty = the single plume above
+    /// (test stand / TV-1); the fields above stay the representative engine (ground interaction, lights, reprojection).
+    var plumes: [PlumeInstance] = []
+    /// Per F9 component index: (nozzle wall temperature K, combustion brightness) for the bell-liner glow.
+    var f9Glow: [Int: SIMD2<Float>] = [:]
+    /// Reentry heating per hot body (F9Body.plasma > 0.01 or a hot skin), camera-relative.
+    var plasmas: [PlasmaInstance] = []
+    /// Per f9Draws / craftDraws entry: index into `plasmas` of the body it belongs to (−1 = not heated). Same order.
+    var f9DrawHeat: [Int] = []
+    var craftDrawHeat: [Int] = []
+    /// Plasma trails (ionised wakes) streaming behind the bodies, camera-relative.
+    var trails: [TrailInstance] = []
+    var impingement = Vec3.zero                   // camera-relative point on pad
+    var exitRadius: Float = 0.665
+    var wallTemp: Float = 293
+    var padTemp: Float = 293
+    var padCenterWorld = SIMD2<Float>(0, 0)
+    var scorch: Float = 0
+    var shockRingAge: Float = 99
+    var altitude: Double = 0
+    var vacuum = false
+    var outdoor = true
+    var time: Double = 0
+    var oceanTime: Double = 0                     // wave clock (TSR: the flight sim's, so drawn swell = simulated)
+    var thrustFraction: Float = 0
+    var vent: Float = 0
+    // TV-1
+    var vehicleModel: float4x4? = nil             // camera-relative
+    var vehicleFrost: Float = 1
+    var vehicleDent: Float = 0
+    var shadowCenter: Vec3? = nil                 // world, when the shadow map should follow a vehicle
+    var vehicleKey = SIMD4<Float>(0, 0, 0, 0)     // changes whenever the vehicle moved (shadow cache key)
+    var copper: Float = 0
+    var wind = Vec3(1.2, 0, 0.4)                  // surface wind (world, m/s) for grass / steam
+    // TSR launch vehicle: (F9Model component index, camera-relative model matrix) for every visible component
+    var f9Draws: [(Int, float4x4)] = []
+    var shadowExtent: Float? = nil
+    // round Earth (TSR scene): world centre of the R⊕ sphere, camera altitude above it, flat-site fade, orbit line
+    var shadowCenterWorld: DVec3? = nil           // double-precision shadow centre (used far from the origin)
+    var earthCentre: DVec3? = nil
+    var cameraAltitude: Double = 0
+    var siteFade: Float = 1
+    var orbitLine: [Vec4] = []                    // camera-relative points, w = colour index + 0.999 × fraction along
+    var orbitLineRanges: [Range<Int>] = []        // one line strip per vehicle (empty = one strip over all points)
+    var ringCentre = Vec4.zero                    // steering-ring centre (camera-relative) + radius
+    var steeringRings: [Vec4] = []                // manual flight rings: segment endpoint pairs, camera-relative, w = colour + 0.999 × alpha
+    // tapped TSR part: capped cylinder a→b (camera-relative), selA.w radius, selB.w pulse 0…1 (0 = nothing selected)
+    var selA = Vec4.zero
+    var selB = Vec4.zero
+    // BUILDER / builder craft in flight
+    var craftDraws: [CraftDraw] = []
+    var bay: BayState? = nil                      // Mega Bay (drawn on the McGregor site whenever it is)
+    var welds: [WeldFX] = []                      // world positions; renderer draws the glowing seam rings
+}
+
+/// Pickable / highlightable volume of one TSR part: a capped cylinder a→b in its segment's frame, radius r.
+struct TSRPartVolume {
+    var id: String
+    var segment: F9Segment
+    var a: DVec3
+    var b: DVec3
+    var r: Double
+}
