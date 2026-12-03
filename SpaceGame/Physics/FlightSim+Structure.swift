@@ -8,8 +8,8 @@
 // flexReset); ≥ 1 for failHold s, or ≥ failInstant at once → joint failure. A joint at a segment interface breaks
 // there. A joint inside a segment (tank, skirt …) cannot split the segment (one rigid piece, one mesh): the tank is
 // breached (its engines shut down, both tank vents open) and the body breaks at the nearest separation plane.
-// A failure on the ascending vehicle ends the mission: every engine shuts down and the autopilot stands down
-// (phase "breakup"); the pieces keep flying ballistic.
+// A failure on the ascending vehicle ends the mission: every engine shuts down, the autopilot and manual control
+// stand down (phase "breakup"); the pieces keep flying ballistic.
 
 import Foundation
 import simd
@@ -137,8 +137,13 @@ extension FlightSim {
                                    util * 100, b.dynamicPressure / 1000, b.alpha * 180 / Double.pi,
                                    simd_length(b.nonGravAccelBody) / Atmosphere.g0))
         if ascending {
+            // loss of vehicle: flight termination, every engine out, the autopilot / manual control stand down
             for e in engines where e.enabled && body(of: e.segment) != nil { e.sim.requestShutdown() }
-            if manual == nil { enterPhase("breakup") }
+            vehicleBrokeUp = true
+            manual = nil
+            manualPending = false
+            for bd in bodies { bd.wheelActive = false; bd.wheelTorque = .zero }
+            enterPhase("breakup")
         }
         guard let p = plane else {
             b.structurallyFailed = true

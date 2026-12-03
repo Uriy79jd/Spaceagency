@@ -122,6 +122,8 @@ final class FlightSim {
     var pendingBreakups: [(FlightBody, Int, Double)] = []
     /// Structural failure on / off (tests and tuning: off still computes loads, warns, and records the peaks).
     var structuralFailures = true
+    /// The ascending vehicle broke apart (mission lost; the HUD shows the failure banner from then on).
+    var vehicleBrokeUp = false
     /// Peak utilisation per joint name over the flight (all bodies), and the worst one with its T+.
     var structurePeaks: [String: Double] = [:]
     var peakLoad: Double = 0
@@ -509,8 +511,7 @@ final class FlightSim {
         t.normalForce = b.aero.normalForce
         t.structuralLoad = b.maxUtilisation
         t.structuralJoint = b.criticalJoint
-        let failed: Bool = events.contains { $0.kind == "structFail" }
-        t.structuralWarning = failed ? 2 : (b.maxUtilisation >= StructureTuning.flexThreshold ? 1 : 0)
+        t.structuralWarning = vehicleBrokeUp ? 2 : (b.flexWarned && b.maxUtilisation > 0 ? 1 : 0)   // flex: ≥ 80 % until < 65 %
         if let jl = b.jointLoads.first(where: { $0.name == b.criticalJoint }) {
             t.axialLoad = jl.compression
             t.bendingMoment = jl.bending

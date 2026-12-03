@@ -46,6 +46,10 @@ struct FlightHUD: View {
                 rightControls.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 if t.ringsShown { attitudeReadout.padding(.top, 50 * s).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top) }
             }
+            if t.structWarn > 0 {
+                StructureBanner(level: t.structWarn, joint: t.structJoint, load: t.structLoad)
+                    .padding(.top, 44 * s).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
             if let m = toast {
                 Toast(text: m).padding(.top, 72 * s).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .allowsHitTesting(false)
@@ -58,6 +62,7 @@ struct FlightHUD: View {
         .animation(Theme.spring, value: showEvents)
         .animation(Theme.spring, value: toast)
         .animation(Theme.spring, value: controls)
+        .animation(Theme.spring, value: t.structWarn)
         .onChange(of: t.autopilot) { _, on in
             guard t.flying || t.manualPending else { return }
             flash(on ? "Autopilot engaged" : (t.manualPending ? "Manual control from liftoff" : "Manual control"))
@@ -219,6 +224,11 @@ struct FlightHUD: View {
                     cell("Mach", String(format: "%.1f", t.mach), "", Theme.ink)
                     stripDivider
                     cell("Accel", String(format: "%.2f", t.accelG), "g", t.accelG > 4 ? Theme.warn : Theme.ink)
+                    stripDivider
+                    cell("AoA", String(format: "%.1f", t.aoaDeg), "°", t.aoaDeg > 5 && t.qKPa > 5 ? Theme.warn : Theme.ink)
+                    stripDivider
+                    cell("Load", String(format: "%.0f", t.structLoad * 100), "%",
+                         t.structWarn >= 2 || t.structLoad >= 1 ? Theme.danger : (t.structLoad >= 0.8 ? Theme.warn : Theme.ink))
                     ForEach(t.payloadFlags, id: \.self) { f in
                         stripDivider
                         Text(f.replacingOccurrences(of: "_", with: " ")).font(Theme.label(7 * s)).foregroundColor(Theme.warn).padding(.horizontal, 6 * s)

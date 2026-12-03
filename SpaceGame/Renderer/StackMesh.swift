@@ -193,6 +193,30 @@ enum StackMesh {
                    transform: float4x4(translation: Vec3(0, (h - 0.4) / 2, r + c.racewayDepth / 2)))
         // four flush cold-gas RCS panels recessed into the skin (Ren 03:04: no protruding pods), four ports each
         for k in 0..<4 { rcsPanel(&panels, &ports, &rims, pod: k, y: c.boosterRCSHeight, radius: r) }
+        // four stowed titanium grid fins above the RCS panels (sim: StackAssembly.gridFins, same azimuth and height):
+        // a frame with a lattice of bars, folded flat against the skin until the booster deploys them after staging
+        var fins = MeshData()
+        let finY: Float = h - Float(StackAssembly.gridFinDrop)
+        for k in 0..<4 {
+            let a = Float(k) * .pi / 2 + Float(StackAssembly.gridFinPhase)
+            let out = Vec3(sinf(a), 0, cosf(a))
+            let rot = float4x4(rotationAxis: Vec3(0, 1, 0), angle: a)
+            let ctr = out * (r + 0.09) + Vec3(0, finY, 0)
+            for sx in [Float(-0.6), 0.6] {
+                fins.append(MeshBuilder.box(size: Vec3(0.06, 1.4, 0.14)), transform: float4x4(translation: ctr) * rot * float4x4(translation: Vec3(sx, 0, 0)))
+            }
+            for sy in [Float(-0.7), 0.7] {
+                fins.append(MeshBuilder.box(size: Vec3(1.26, 0.06, 0.14)), transform: float4x4(translation: ctr) * rot * float4x4(translation: Vec3(0, sy, 0)))
+            }
+            for g in 0..<6 {
+                let t = -0.5 + Float(g) * 0.2
+                fins.append(MeshBuilder.box(size: Vec3(0.025, 1.36, 0.12)), transform: float4x4(translation: ctr) * rot * float4x4(translation: Vec3(t, 0, 0)))
+                fins.append(MeshBuilder.box(size: Vec3(1.16, 0.025, 0.12)),
+                            transform: float4x4(translation: ctr) * rot * float4x4(translation: Vec3(0, t * 1.15, 0)))
+            }
+            // hinge block at the top edge, on the skin
+            fins.append(MeshBuilder.box(size: Vec3(0.34, 0.12, 0.16)), transform: float4x4(translation: ctr + Vec3(0, 0.66, 0) - out * 0.02) * rot)
+        }
         return [
             MeshPart(name: "interstageSkin", data: skin, material: stainless),
             MeshPart(name: "interstageWelds", data: welds, material: weld),
@@ -200,6 +224,7 @@ enum StackMesh {
             MeshPart(name: "boosterRCSPanels", data: panels, material: rcsPanelSteel),
             MeshPart(name: "boosterRCSPorts", data: ports, material: portBlack),
             MeshPart(name: "boosterRCSRims", data: rims, material: .darkSteel),
+            MeshPart(name: "gridFins", data: fins, material: Material(baseColor: Vec3(0.42, 0.41, 0.40), metallic: 1.0, roughness: 0.45, kind: .brushed)),
         ]
     }
 

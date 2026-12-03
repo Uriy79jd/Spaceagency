@@ -98,7 +98,8 @@ extension FlightSim {
         let comNew = comW + b.velocity * dt
         // rotation: Euler's equations with the full inertia tensor (gyroscopic coupling), RK4 (RigidBody.swift)
         let w0 = b.omega
-        b.omega = RigidBody.stepOmega(w0, torque: Tb, inertia: b.inertiaTensor, inverse: b.inertiaInverse, dt: dt)
+        let (qNew, wNew) = RigidBody.step(b.orientation, w0, torque: Tb, inertia: b.inertiaTensor, inverse: b.inertiaInverse, dt: dt)
+        b.omega = wNew
         b.angularAccel = (b.omega - w0) / dt
         updateStructure(b, thrust: thrustLoads, dt: dt)
         if b.landed {
@@ -107,7 +108,7 @@ extension FlightSim {
             let wr = b.omega - wE, wl = simd_length(wr)
             if wl > FlightGround.maxSpin { b.omega = wE + wr * (FlightGround.maxSpin / wl) }
         }
-        b.orientation = RigidBody.stepOrientation(b.orientation, omega: b.omega, dt: dt)
+        b.orientation = qNew
         b.position = comNew - simd_act(b.orientation, com)
         // sleep once still on the ground (relative to the rotating Earth): then carried round on an Earth-fixed pose
         let (vRel, wRel) = FlightGround.relativeMotion(b)

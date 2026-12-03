@@ -108,13 +108,16 @@ enum StackAssembly {
         return s
     }
 
-    /// Four grid fins (Falcon-style titanium lattices, 1.2 × 1.4 m) at 45° + k·90° near the top of the booster
+    /// Four grid fins (Falcon-style titanium lattices, 1.2 × 1.4 m) at `phase` + k·90° near the top of the booster
     /// interstage: stowed flat on ascent, deployed after staging; each rolls about its radial hinge. Same places as
-    /// the stowed fins CraftMesh / StackMesh draw (out = (sin a, 0, cos a)).
-    static func gridFins(y: Double, radius r: Double, prefix: String) -> [AeroSurface] {
+    /// the stowed fins StackMesh (TSR: above the RCS panels, clear of the +Z raceway) and CraftMesh (builder) draw
+    /// (out = (sin a, 0, cos a)).
+    static let gridFinPhase = Double.pi / 4
+    static let gridFinDrop = 0.8                 // fin centre below the booster top (StackMesh draws it there too)
+    static func gridFins(y: Double, radius r: Double, prefix: String, phase: Double = gridFinPhase) -> [AeroSurface] {
         var out: [AeroSurface] = []
         for k in 0..<4 {
-            let a: Double = Double(k) * Double.pi / 2 + Double.pi / 4
+            let a: Double = Double(k) * Double.pi / 2 + phase
             let radial = DVec3(sin(a), 0, cos(a))
             let tangent = DVec3(cos(a), 0, -sin(a))
             let pos: DVec3 = radial * (r + 0.75) + DVec3(0, y, 0)
@@ -236,7 +239,7 @@ enum StackAssembly {
         s.ch4 = Tank(capacity: boosterPropellant / (1 + mixtureRatio), baseY: boosterSkirt + boosterLOXHeight, density: ch4Density)
         s.n2Capacity = boosterN2
         s.n2Y = boosterTankTop + 3.0
-        s.aeroSurfaces = gridFins(y: boosterTop - 1.1, radius: radius, prefix: "booster")
+        s.aeroSurfaces = gridFins(y: boosterTop - gridFinDrop, radius: radius, prefix: "booster")
         let J = Structure.self
         s.joints = [J.joint("thrust structure", y: 0.3, radius: radius, kind: .thrustStructure),
                     J.joint("aft skirt", y: boosterSkirt, radius: radius, kind: .thrustStructure),

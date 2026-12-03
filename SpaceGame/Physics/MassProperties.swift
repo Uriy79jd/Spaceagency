@@ -31,6 +31,7 @@ struct MassProperties {
     var com: DVec3
     var inertia: InertiaTensor
     static let unit = MassProperties(mass: 1, com: .zero, inertia: InertiaTensor.diagonal(DVec3(1, 1, 1)))
+    var asItem: MassItem { MassItem(mass, com, inertia) }
 
     /// Σ items → (mass, CoM, I about CoM) with the parallel-axis theorem for every item.
     static func combine(_ items: [MassItem]) -> MassProperties {
