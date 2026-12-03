@@ -15,6 +15,7 @@ Renderer/   Metal: Renderer, meshes → GPUMesh, terrain / ocean. Reads FrameSta
 Shaders/    .metal + ShaderCommon.h (Metal-shared structs live in Renderer/ShaderTypes.swift; keep both in sync)
 Engine/     GameEngine (mode routing, fixed-step loop, FrameState, UI push), Builder, cameras, clock, settings
 Physics/    SIM CORE: Foundation + simd only. RaptorSim, TV1Flight, FlightSim (+ CraftFlight), Craft, saves
+  Orbit/      orbital mechanics: CelestialBody (Earth, Moon ephemeris, gravity + J2), OrbitalElements + Kepler, SOI, ManeuverPlanner
 Parts/      part definitions, assemblies, EngineLook, procedural mesh builders (Foundation + simd)
 Audio/      SynthAudio (AVAudioEngine) fed through the lock-free SynthControlBridge; UI sounds
 ```
@@ -26,8 +27,8 @@ Dependency direction: `UI → Engine → Physics / Parts`, and `Renderer → Eng
 | Type | Main file (state + core) | Extensions / companion files |
 |---|---|---|
 | `Renderer` | `Renderer/Renderer.swift`: stored GPU state, init, `draw(in:)` | `+Pipelines`, `+Resources`, `+SceneDraw`, `+Plumes`, `+Quality` |
-| `GameEngine` | `Engine/GameEngine.swift`: state, init, menu / scene routing, `frame(now:)`, `fixedStep` | `+TSR`, `+Reentry`, `+TSRVehicles`, `+Stand`, `+Input`, `+Particles`, `+FrameState`, `+Camera`, `+UIPush`, `+Builder`, `+Manual`; value types in `FrameState.swift` |
-| `FlightSim` | `Physics/FlightSim.swift`: state, init, player API, main loop, bookkeeping, renderer API | `+Dynamics`, `+Staging`, `+Autopilot`, `+PEG`, `+Attitude`, `+Manual`, `FlightGround`, `FlightWater`; types in `OrbitFrames.swift`, `FlightBody.swift`, `FlightTelemetry.swift` |
+| `GameEngine` | `Engine/GameEngine.swift`: state, init, menu / scene routing, `frame(now:)`, `fixedStep` | `+TSR`, `+Reentry`, `+TSRVehicles`, `+Stand`, `+Input`, `+Particles`, `+FrameState`, `+Camera`, `+UIPush`, `+Builder`, `+Manual`, `+Orbit` (orbit HUD readout, maneuver actions, map lines / markers); value types in `FrameState.swift` |
+| `FlightSim` | `Physics/FlightSim.swift`: state, init, player API, main loop, bookkeeping, renderer API | `+Dynamics`, `+Staging`, `+Autopilot`, `+PEG`, `+Attitude`, `+Manual`, `+Orbit` (patched-conic gravity, per-step elements / SOI, launch target, on-rails warp), `+Maneuvers` (nodes: plan / execute), `FlightGround`, `FlightWater`; types in `OrbitFrames.swift`, `FlightBody.swift`, `FlightTelemetry.swift`, `Physics/Orbit/` |
 | `Builder` | `Engine/Builder.swift`: craft / selection / undo / files / tick / picking | `+Placement`, `+Inspector`, `+UIState`; value types in `BuilderState.swift` |
 | `BuilderUI` | `UI/Builder/BuilderUI.swift`: state, body, rails | `+Tray`, `+Inspector`, `+Stages`, `+Library`, `+Preflight`; `BuilderHandlesLayer.swift` |
 
@@ -74,3 +75,12 @@ Tweak an engine's look in `EngineLook` or the shared shaders, never per vehicle.
 - **TV-1 / TV1\*** is the hop test vehicle at the test site (`TV1Flight`, `TV1Vehicle`, `TV1Assembly`).
 - **Stand** is the hangar / outdoor engine test stand (`RaptorSim` on the mount, `GameEngine+Stand.swift`).
 - **Bay / Builder** is the Mega Bay craft editor (`Builder*`, `BuilderUI*`, `MegaBayMesh`).
+
+## Orbital mechanics (`Physics/Orbit`, `FlightSim+Orbit`, `FlightSim+Maneuvers`)
+
+- Integration stays in the Earth-centred inertial frame (double). Each body has an `OrbitTrack` (`FlightBody.orbit`): its patched-conic reference body (Earth / Moon, SOI = a·(m/M)^0.4 with 0.1 % hysteresis) and its osculating `OrbitalElements`, refreshed every step. Gravity is the reference body's (+ Earth J2, `GravityModel.j2Enabled`); in the Moon's SOI the Moon's own ECI acceleration is added so the Moon-relative motion is exactly the Kepler orbit about the Moon. Elements, altitude, Ap / Pe and map lines are taken relative to the reference body.
+- Undefined element values are `nil`, never NaN / ∞ (apoapsis of an escape trajectory, period of a hyperbola, times on a circle).
+- `ManeuverPlanner` is pure and stage-agnostic (`BurnVehicle` from whatever engines the controlled body has). The autopilot flies a node in `nodeCoast` / `nodeBurn` with closed-loop velocity-to-be-gained steering.
+- On-rails warp (`advanceOnRails`) propagates every coasting body by Kepler (SOI checked each sub-step) when nothing burns and nothing is in the air.
+- Mirrors: `tools/tsr_harness/orbit_model.py` (+ `tsr_model.py` hooks); checks in `tools/tsr_harness/orbit_tests.swift`.
+
