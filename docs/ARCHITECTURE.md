@@ -27,7 +27,7 @@ Dependency direction: `UI → Engine → Physics / Parts`, and `Renderer → Eng
 |---|---|---|
 | `Renderer` | `Renderer/Renderer.swift`: stored GPU state, init, `draw(in:)` | `+Pipelines`, `+Resources`, `+SceneDraw`, `+Plumes`, `+Quality` |
 | `GameEngine` | `Engine/GameEngine.swift`: state, init, menu / scene routing, `frame(now:)`, `fixedStep` | `+TSR`, `+Reentry`, `+TSRVehicles`, `+Stand`, `+Input`, `+Particles`, `+FrameState`, `+Camera`, `+UIPush`, `+Builder`, `+Manual`; value types in `FrameState.swift` |
-| `FlightSim` | `Physics/FlightSim.swift`: state, init, player API, main loop, bookkeeping, renderer API | `+Dynamics`, `+Staging`, `+Autopilot`, `+PEG`, `+Attitude`, `+Manual`, `FlightGround`, `FlightWater`; types in `OrbitFrames.swift`, `FlightBody.swift`, `FlightTelemetry.swift` |
+| `FlightSim` | `Physics/FlightSim.swift`: state, init, player API, main loop, bookkeeping, renderer API | `+Dynamics`, `+Staging`, `+Autopilot`, `+PEG`, `+Attitude`, `+Manual`, `+Heating`, `+Water`, `+Failure`, `FlightGround`, `FlightWater`; types in `OrbitFrames.swift`, `FlightBody.swift`, `FlightTelemetry.swift`, `FlightEnvironment.swift`; pure physics in `Heating.swift`, `Hydro.swift` |
 | `Builder` | `Engine/Builder.swift`: craft / selection / undo / files / tick / picking | `+Placement`, `+Inspector`, `+UIState`; value types in `BuilderState.swift` |
 | `BuilderUI` | `UI/Builder/BuilderUI.swift`: state, body, rails | `+Tray`, `+Inspector`, `+Stages`, `+Library`, `+Preflight`; `BuilderHandlesLayer.swift` |
 
@@ -48,6 +48,24 @@ Every split file starts with a header comment that says what lives in it and wha
 5. `buildFrameState()` assembles one `FrameState` value: camera, meshes, plumes, plasma, particles, overlays. The renderer draws only that, and never reaches into sim objects.
 
 The renderer caps the frame rate at 60 fps (30 when idle; `flightActive` and `noteInteraction` keep it at 60). It adapts quality from GPU time and the thermal state (`Renderer+Quality`).
+
+## Entry heating and water: one hull description per part
+
+`Parts/HullSections.swift` describes every flight segment's outer hull section by section (`HullSection`: axial extent,
+radii, `HullMaterial` thermal + slamming limits, sealed share, builder part id). The TSR sets it in `StackAssembly`,
+builder crafts in `CraftFlightPlan.hullSection`. Two systems read it, per section, every 50 Hz step:
+- **Heating** (`Physics/Heating.swift` physics, `FlightSim+Heating.swift` per body): Sutton–Graves stagnation at each
+  part's own nose radius (hot-wall corrected), Tauber–Sutton radiative above 9 km/s, windward side lines, wake /
+  shock-layer / geometric shielding of parts behind others, a lumped windward-skin node per section (re-radiation,
+  cryogenic backside, light conduction, cooling, ablation). Overheat → `partFailed`; a wreck burns up.
+- **Water** (`Physics/Hydro.swift` physics, `FlightWater.swift` forces, `FlightSim+Water.swift`): buoyancy of the
+  air-filled volume against the SAME swell the renderer draws, drag against the moving water (swell particle velocity,
+  Stokes drift), implicit added mass (in `integrate`), slamming pressure on entry → breach / break-up, flooding over
+  time, no thrust from a submerged nozzle.
+State lives per segment NAME in `FlightSim.segEnv` (`SegmentEnv`, `FlightEnvironment.swift`), so it follows a piece
+through separation. `partFailed(_:section:cause:)` (`FlightSim+Failure.swift`) is the one failure path (engine loss,
+wreck state, existing separation code). The renderer gets 8 per-part skin temperatures along each hot body's axis
+(`FlightSim.thermalProfile` → `PlasmaInstance` → `HeatUniforms.tempLo/tempHi/profile` → `ReentryHeat.metal`).
 
 ## One engine path: `EngineLook`
 
