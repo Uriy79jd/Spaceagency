@@ -1,9 +1,11 @@
 // FlightSim+Dynamics.swift — rigid-body integration of one FlightBody per fixed step (gravity, engines, RCS, aero,
-// ground / water contact), the aero model (axial drag with transonic rise, normal force at the CoP, damping) and
-// reentry heating (Sutton–Graves flux, leading-edge temperature, plasma glow).
-// Depends on: FlightBody / FlightEngine / FlightThruster (FlightBody.swift), OrbitFrames + GuidanceTuning, Atmosphere, PlanetSurface.
-// FlightSim flies every craft: the TSR preset and builder crafts (naming history: docs/ARCHITECTURE.md).
-// Moved verbatim from FlightSim.swift (organize pass); no behaviour change. Foundation + simd only.
+// ground / water contact; translation semi-implicit Euler, rotation Euler's equations with the full inertia tensor
+// via RigidBody), the per-step aero call (component buildup in Aero.swift, shape in FlightSim+Aero.swift), the
+// structural-load hook (FlightSim+Structure.swift) and reentry heating (Sutton–Graves flux, leading-edge
+// temperature, plasma glow).
+// Depends on: FlightBody / FlightEngine / FlightThruster (FlightBody.swift), MassProperties, RigidBody, Aero,
+// Structure, OrbitFrames + GuidanceTuning, Atmosphere, PlanetSurface.
+// FlightSim flies every craft: the TSR preset and builder crafts (naming history: docs/ARCHITECTURE.md). Foundation + simd only.
 
 import Foundation
 import simd
@@ -14,15 +16,16 @@ extension FlightSim {
 
     func integrate(_ b: FlightBody, _ dt: Double) {
         b.updateMass()
-        let m = b.mass, com = b.com, I = b.inertia
+        let m = b.mass, com = b.com
         let comW = b.comWorld
         let r = comW, rr = simd_length(r)
         b.altitude = rr - OrbitFrames.earthRadius
         if b.held {
             placeOnPad(b, time)
             b.altitude = simd_length(b.comWorld) - OrbitFrames.earthRadius
-            _ = aero(b, comW: comW, com: com)
+            _ = aero(b, comW: comW, com: com, dt: dt)
             updateHeating(b, dt)
+            b.maxUtilisation = 0
             return
         }
         let thrusting = engines.contains { b.contains($0.segment) && $0.sim.thrust > 0 }
@@ -33,6 +36,7 @@ extension FlightSim {
         var F = r * (-OrbitFrames.mu * m / (rr * rr * rr))
         var Tb = DVec3.zero
         var fng = DVec3.zero
+        var thrustLoads: [(DVec3, DVec3, Int)] = []
         for e in engines where b.contains(e.segment) {
             let s = e.sim
             if s.thrust <= 0 { continue }
@@ -40,6 +44,7 @@ extension FlightSim {
             let pb = e.segment.toBody(e.slot.pivot)
             fng += fb
             Tb += simd_cross(pb - com, fb)
+            thrustLoads.append((pb, fb, b.segments.firstIndex { $0 === e.segment } ?? 0))
         }
         for t in thrusters where t.duty > 0 && b.contains(t.segment) {
             let fb = t.segment.vecToBody(t.spec.exhaust * (-t.spec.force * t.duty))
@@ -51,7 +56,7 @@ extension FlightSim {
             n2Used += used
         }
         if b.wheelActive { Tb += b.wheelTorque }
-        let (fa, ta) = aero(b, comW: comW, com: com)
+        let (fa, ta) = aero(b, comW: comW, com: com, dt: dt)
         updateHeating(b, dt)
         fng += fa
         Tb += ta
@@ -91,17 +96,19 @@ extension FlightSim {
         F += simd_act(b.orientation, fng)
         b.velocity += F * (dt / m)
         let comNew = comW + b.velocity * dt
-        let Iw = I * b.omega
-        let gyro = simd_cross(b.omega, Iw)
-        b.omega += (Tb - gyro) / I * dt
+        // rotation: Euler's equations with the full inertia tensor (gyroscopic coupling), RK4 (RigidBody.swift)
+        let w0 = b.omega
+        let (qNew, wNew) = RigidBody.step(b.orientation, w0, torque: Tb, inertia: b.inertiaTensor, inverse: b.inertiaInverse, dt: dt)
+        b.omega = wNew
+        b.angularAccel = (b.omega - w0) / dt
+        updateStructure(b, thrust: thrustLoads, dt: dt)
         if b.landed {
             // tumbling debris guard: cap the spin relative to the Earth (explicit gyro term on slender bodies)
             let wE = simd_act(b.orientation.inverse, FlightGround.earthW)
             let wr = b.omega - wE, wl = simd_length(wr)
             if wl > FlightGround.maxSpin { b.omega = wE + wr * (FlightGround.maxSpin / wl) }
         }
-        let wq = simd_quatd(ix: b.omega.x, iy: b.omega.y, iz: b.omega.z, r: 0)
-        b.orientation = simd_normalize(b.orientation + (b.orientation * wq) * (0.5 * dt))
+        b.orientation = qNew
         b.position = comNew - simd_act(b.orientation, com)
         // sleep once still on the ground (relative to the rotating Earth): then carried round on an Earth-fixed pose
         let (vRel, wRel) = FlightGround.relativeMotion(b)
@@ -114,64 +121,27 @@ extension FlightSim {
         }
     }
 
-    private struct AeroConfig { var aref: Double; var cd: Double; var cna: Double; var cp: Double; var L: Double }
-
-    private func aeroConfig(_ b: FlightBody) -> AeroConfig {
-        let names = b.segments.map { $0.name }
-        let L = b.length
-        let fl = fairingPlusSpec.length
-        let rr: Double = stackRadius
-        if names.count <= 2, let n0 = names.first, n0.hasPrefix("fairing") {
-            return AeroConfig(aref: fairingPlusSpec.radius * fl, cd: 1.3, cna: 0, cp: fl * 0.45, L: fl)
-        }
-        if names.first == "payload" {
-            let pl: Double = max(payloadSpec.length, 0.05)
-            let pa: Double = payloadSpec.radius < 0.05 ? pl * 0.04 : Double.pi * payloadSpec.radius * payloadSpec.radius
-            return AeroConfig(aref: pa, cd: 1.0, cna: 0, cp: pl / 2, L: pl)
-        }
-        let fairingOn = fairing == "attached" || fairing == "opening"
-        let aref = Double.pi * rr * rr
-        if names.first == "booster" && names.contains("upper") {
-            return AeroConfig(aref: aref, cd: fairingOn ? 0.30 : 0.80, cna: 2.6, cp: 0.62 * L, L: L)
-        }
-        if names.first == "booster" { return AeroConfig(aref: aref, cd: 1.00, cna: 2.2, cp: 0.50 * L, L: L) }
-        return AeroConfig(aref: aref, cd: fairingOn ? 0.30 : 0.80, cna: 2.4, cp: 0.65 * L, L: L)
-    }
-
-    private func aero(_ b: FlightBody, comW: DVec3, com: DVec3) -> (DVec3, DVec3) {
+    /// Aero forces / moments on a body this step (Aero.swift; shape + surfaces from FlightSim+Aero.swift). Sets the
+    /// body's q, Mach, angle of attack, CoP / static margin and point loads (structural model).
+    func aero(_ b: FlightBody, comW: DVec3, com: DVec3, dt: Double) -> (DVec3, DVec3) {
         let atm = Atmosphere.sample(altitude: b.altitude)
         b.ambient = atm
-        let rho = atm.density
-        let vrel = b.velocity - simd_cross(DVec3(0, 0, OrbitFrames.earthRate), comW)
-        let vb = simd_act(b.orientation.inverse, vrel)
+        let vrel: DVec3 = airVelocity(b)
+        let vb: DVec3 = simd_act(b.orientation.inverse, vrel)
         b.vRelBody = vb
-        let speed = simd_length(vb)
-        b.dynamicPressure = 0.5 * rho * speed * speed
-        b.mach = atm.speedOfSound > 1 ? speed / atm.speedOfSound : 0
-        b.alpha = speed > 1 ? acos(clampd(vb.y / speed, -1, 1)) : 0
-        if rho <= 0 || speed < 1e-3 {
-            b.aeroTorque = .zero
-            return (.zero, .zero)
-        }
-        let cfg = aeroConfig(b)
-        let mf = GuidanceTuning.machFactor(b.mach)
-        let L = cfg.L
-        if cfg.cna == 0 {
-            let f = vb * (-0.5 * rho * speed * cfg.cd * cfg.aref)
-            let damp: Double = 0.5 * rho * max(speed, 1) * 1.2 * L * L * L * L / 48 * 0.2
-            let t = b.omega * (-damp)
-            b.aeroTorque = t
-            return (f, t)
-        }
-        let fax: Double = -0.5 * rho * abs(vb.y) * vb.y * cfg.cd * mf * cfg.aref
-        let vn = DVec3(vb.x, 0, vb.z)
-        let fn = vn * (-0.5 * rho * speed * cfg.cna * cfg.aref)
-        let f = DVec3(0, fax, 0) + fn
-        var t = simd_cross(DVec3(0, cfg.cp, 0) - com, fn)
-        let damp: Double = 0.5 * rho * max(speed, 1) * 1.2 * 2 * stackRadius * L * L * L / 48
-        t += DVec3(-damp * b.omega.x, -damp * 0.02 * b.omega.y, -damp * b.omega.z)
-        b.aeroTorque = t
-        return (f, t)
+        let shape: AeroShape = aeroShape(b)
+        b.surfaces.step(dt, shape: shape)
+        let earthBody: DVec3 = simd_act(b.orientation.inverse, DVec3(0, 0, OrbitFrames.earthRate))
+        let wAir: DVec3 = b.omega - earthBody
+        let plume: Bool = engines.contains { $0.sim.thrust > 0 && b.contains($0.segment) }
+        let r: AeroResult = Aero.evaluate(shape, vAir: vb, omega: wAir, com: com, atm: atm, plume: plume, surf: b.surfaces,
+                                          loads: &b.aeroLoads)
+        b.aero = r
+        b.dynamicPressure = r.q
+        b.mach = r.mach
+        b.alpha = r.alpha
+        b.aeroTorque = r.torque
+        return (r.force, r.torque)
     }
 
     /// Reentry heating of a body from the atmosphere model (Foundation + simd only): stagnation heat flux

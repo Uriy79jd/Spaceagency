@@ -360,8 +360,25 @@ def interstage(c):
     rcs = [(box((c.racewayWidth, h - 0.4, c.racewayDepth)), T((0, (h - 0.4) / 2, r + c.racewayDepth / 2)))]
     noz = []
     for i in range(4): rcs_pod(rcs, noz, i * math.pi / 2 + math.pi / 4, c.boosterRCSHeight, r, (0.7, 1.0, 0.36))
+    # stowed grid fins (StackMesh.interstage / StackAssembly.gridFins: phase 45 deg, centre 0.8 m below the top)
+    fins = []
+    fy = h - 0.8
+    for k in range(4):
+        a = k * math.pi / 2 + math.pi / 4
+        out = np.array([math.sin(a), 0.0, math.cos(a)])
+        R = Rot((0, 1, 0), a)
+        ctr = out * (r + 0.09) + np.array([0, fy, 0])
+        def put(size, off):
+            fins.append((box(size), T(tuple(ctr)) @ R @ T(off)))
+        for sx in (-0.6, 0.6): put((0.06, 1.4, 0.14), (sx, 0, 0))
+        for sy in (-0.7, 0.7): put((1.26, 0.06, 0.14), (0, sy, 0))
+        for g in range(6):
+            t = -0.5 + g * 0.2
+            put((0.025, 1.36, 0.12), (t, 0, 0)); put((1.16, 0.025, 0.12), (0, t * 1.15, 0))
+        fins.append((box((0.34, 0.12, 0.16)), T(tuple(ctr + np.array([0, 0.66, 0]) - out * 0.02)) @ R))
     return [("interstageSkin", merge(skin), stainless), ("interstageWelds", merge(welds), weldM),
-            ("boosterRCS", merge(rcs), stainlessDark), ("boosterRCSNozzles", merge(noz), darkSteel)]
+            ("boosterRCS", merge(rcs), stainlessDark), ("boosterRCSNozzles", merge(noz), darkSteel),
+            ("gridFins", merge(fins), darkSteel)]
 
 def second_stage(c):
     r, h = c.radius, c.s2Height

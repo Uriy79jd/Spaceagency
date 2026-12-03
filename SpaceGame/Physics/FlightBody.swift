@@ -1,9 +1,11 @@
-// FlightBody.swift — the flight sim's physical pieces: FlightSegment (a separable piece + its propellant), FlightBody (a
-// 6-DOF rigid body made of segments: state, mass properties, aero / heating readouts, ground contact), FlightEngine
-// (a RaptorSim through its gimbal slot) and FlightThruster (a cold-gas RCS port).
-// Depends on: StackAssembly specs (Parts/), RaptorSim, Atmosphere, PartDefinition.
+// FlightBody.swift — the flight sim's physical pieces: FlightSegment (a separable piece + its propellant: mass items,
+// propellant samples, structural mass distribution), FlightBody (a 6-DOF rigid body made of segments: state, live
+// mass properties with the full inertia tensor, aero shape / surfaces / readouts, structural stations and loads,
+// heating readouts, ground contact), FlightEngine (a RaptorSim through its gimbal slot) and FlightThruster (a cold-gas
+// RCS port).
+// Depends on: StackAssembly specs (Parts/), MassProperties, Aero, Structure, RaptorSim, Atmosphere, PartDefinition.
 // FlightSim flies every craft: the TSR preset and builder crafts (naming history: docs/ARCHITECTURE.md).
-// Moved verbatim from FlightSim.swift (organize pass); no behaviour change. Foundation + simd only.
+// Foundation + simd only.
 
 import Foundation
 import simd
@@ -30,20 +32,75 @@ final class FlightSegment {
     func toBody(_ p: DVec3) -> DVec3 { offset + simd_act(rotation, p) }
     func vecToBody(_ v: DVec3) -> DVec3 { simd_act(rotation, v) }
 
-    /// Mass items (mass, CoM in the body frame, diagonal inertia about own CoM).
-    func items() -> [(Double, DVec3, DVec3)] {
-        var out: [(Double, DVec3, DVec3)] = [(spec.mass, toBody(spec.com), spec.inertia)]
-        if let tl = spec.lox, let tc = spec.ch4 {
-            for (mass, t) in [(lox, tl), (ch4, tc)] where mass > 1 {
-                let rl: Double = t.radius
-                let area: Double = Double.pi * rl * rl
-                let h = mass / t.density / area
-                let ii = DVec3(mass * (rl * rl / 4 + h * h / 12), mass * rl * rl / 2, mass * (rl * rl / 4 + h * h / 12))
-                out.append((mass, toBody(DVec3(0, t.baseY + h / 2, 0)), ii))
-            }
-            if n2 > 0.1 { out.append((n2, toBody(DVec3(0, spec.n2Y, 0)), .zero)) }
+    /// Propulsion model hook (MassProperties.swift): nil = the settled fill-level samples below.
+    weak var propellantSource: PropellantMassSource? = nil
+
+    /// What the tanks hold now, segment frame: the propulsion model's samples, or settled liquid at the tank bottoms.
+    func propellantSamples() -> [PropellantMassSample] {
+        if let src = propellantSource { return src.propellantSamples(for: self) }
+        return fillLevelSamples()
+    }
+
+    /// Default propellant samples from the LOX / CH₄ fill: a liquid slug at each tank bottom, no slosh.
+    func fillLevelSamples() -> [PropellantMassSample] {
+        guard let tl = spec.lox, let tc = spec.ch4 else { return [] }
+        var out: [PropellantMassSample] = []
+        for (mass, t, id) in [(lox, tl, ".lox"), (ch4, tc, ".ch4")] where mass > 1 {
+            let slug = MassShapes.liquidSlug(mass: mass, radius: t.radius, density: t.density, baseY: t.baseY)
+            out.append(PropellantMassSample(tankID: spec.name + id, mass: mass, com: slug.item.center, sloshOffset: .zero,
+                                            inertia: slug.item.inertia, bottomY: t.baseY, topY: t.baseY + slug.height))
         }
         return out
+    }
+
+    /// Segment rotation is the identity (every stacked segment; only fairing halves turn).
+    var unrotated: Bool { abs(rotation.real) > 1 - 1e-12 }
+
+    /// Mass items in the body frame: dry segment (full tensor), propellant (incl. slosh offset), N₂.
+    func appendItems(_ out: inout [MassItem]) {
+        let flat = unrotated
+        out.append(MassItem(spec.mass, toBody(spec.com), flat ? spec.dryInertia : spec.dryInertia.rotated(rotation)))
+        for p in propellantSamples() where p.mass > 0 {
+            out.append(MassItem(p.mass, toBody(p.com + p.sloshOffset), flat ? p.inertia : p.inertia.rotated(rotation)))
+        }
+        if n2 > 0.1 { out.append(MassItem(n2, toBody(DVec3(0, spec.n2Y, 0)))) }
+    }
+
+    /// Mass distribution for the structural model, body frame (dry stations as points, propellant as columns).
+    /// Dry mass stations merged into 1.5 m axial bins (segment frame; built once): the load sums stay exact for any
+    /// station outside a bin and cost a few dozen items per body instead of every bracket and valve.
+    lazy var dryBins: [MassItem] = {
+        guard let st = spec.massStations, !st.isEmpty else { return [MassItem(spec.mass, spec.com)] }
+        var bins: [Int: (Double, DVec3)] = [:]
+        for it in st {
+            let k = Int((it.center.y / 1.5).rounded(.down))
+            let cur = bins[k] ?? (0, .zero)
+            bins[k] = (cur.0 + it.mass, cur.1 + it.center * it.mass)
+        }
+        return bins.keys.sorted().compactMap { k in
+            guard let v = bins[k], v.0 > 0 else { return nil }
+            return MassItem(v.0, v.1 / v.0)
+        }
+    }()
+
+    func appendStructuralMasses(_ out: inout [StructuralMass], segmentIndex: Int, tags: inout [Int]) {
+        if spec.massStations != nil {
+            for it in dryBins {
+                let c: DVec3 = toBody(it.center)
+                out.append(StructuralMass(mass: it.mass, center: c, bottomY: c.y, topY: c.y)); tags.append(segmentIndex)
+            }
+        } else {
+            let c: DVec3 = toBody(spec.com)
+            out.append(StructuralMass(mass: spec.mass, center: c, bottomY: c.y, topY: c.y)); tags.append(segmentIndex)
+        }
+        for p in propellantSamples() where p.mass > 0 {
+            let c: DVec3 = toBody(p.com + p.sloshOffset)
+            out.append(StructuralMass(mass: p.mass, center: c, bottomY: offset.y + p.bottomY, topY: offset.y + p.topY)); tags.append(segmentIndex)
+        }
+        if n2 > 0.1 {
+            let c: DVec3 = toBody(DVec3(0, spec.n2Y, 0))
+            out.append(StructuralMass(mass: n2, center: c, bottomY: c.y, topY: c.y)); tags.append(segmentIndex)
+        }
     }
 }
 
@@ -57,7 +114,28 @@ final class FlightBody {
     var omega = DVec3.zero                     // body rates
     var mass: Double = 0
     var com = DVec3.zero
-    var inertia = DVec3(1, 1, 1)
+    var inertia = DVec3(1, 1, 1)                // principal diagonal of inertiaTensor (controllers, contact)
+    var inertiaTensor = InertiaTensor.diagonal(DVec3(1, 1, 1))   // full tensor about the CoM, body frame
+    var inertiaInverse = InertiaTensor.diagonal(DVec3(1, 1, 1))
+    var angularAccel = DVec3.zero              // body frame, last step (structural loads)
+    // aerodynamics (Aero.swift): shape cached per segment list, surface (grid fin / flap) state, last result
+    var aeroShape: AeroShape? = nil
+    var aeroShapeKey: [ObjectIdentifier] = []
+    var aeroShapeFairing = ""
+    var surfaces = AeroSurfaceState()
+    var aero = AeroResult()
+    var aeroLoads: [AeroPointLoad] = []
+    // structure (Structure.swift, FlightSim+Structure.swift)
+    var stations: [BodyStation] = []
+    var jointLoads: [JointLoad] = []
+    var structuralMasses: [StructuralMass] = []
+    var structuralTags: [Int] = []
+    var structuralAccel: [DVec3] = []
+    var maxUtilisation: Double = 0             // worst joint this step
+    var criticalJoint = ""
+    var overstressTime = 0.0
+    var flexWarned = false
+    var structurallyFailed = false
     var held = false
     var landed = false                         // has come down (ground or water); sticky
     var touching = false                       // a hull point is on the ground this step
@@ -91,20 +169,17 @@ final class FlightBody {
         updateMass()
     }
 
+    /// Aggregate the live mass properties (dry parts + propellant samples + N₂ of every segment): mass, CoM and the
+    /// full inertia tensor about the CoM. Runs every step, so the CoM moves as tanks drain and segments separate.
     func updateMass() {
-        var items: [(Double, DVec3, DVec3)] = []
-        for s in segments { items += s.items() }
-        var m = 0.0, mc = DVec3.zero
-        for (pm, c, _) in items { m += pm; mc += c * pm }
-        let c0 = mc / m
-        var ixx = 0.0, iyy = 0.0, izz = 0.0
-        for (pm, c, ic) in items {
-            let d = c - c0
-            ixx += ic.x + pm * (d.y * d.y + d.z * d.z)
-            iyy += ic.y + pm * (d.x * d.x + d.z * d.z)
-            izz += ic.z + pm * (d.x * d.x + d.y * d.y)
-        }
-        mass = m; com = c0; inertia = DVec3(ixx, iyy, izz)
+        var items: [MassItem] = []
+        items.reserveCapacity(segments.count * 4)
+        for s in segments { s.appendItems(&items) }
+        let mp = MassProperties.combine(items)
+        mass = mp.mass; com = mp.com
+        inertiaTensor = mp.inertia
+        inertiaInverse = mp.inertia.inverse
+        inertia = mp.inertia.diagonal
     }
     var comWorld: DVec3 { position + simd_act(orientation, com) }
     func toWorld(_ p: DVec3) -> DVec3 { position + simd_act(orientation, p) }

@@ -325,10 +325,17 @@ extension FlightSim {
         var rollErr: Double = (m.targetRollDeg - rollDeg(b)) * Double.pi / 180
         if rollErr > Double.pi { rollErr -= 2 * Double.pi }
         if rollErr < -Double.pi { rollErr += 2 * Double.pi }
-        let auth = manualAuthority(b, rcs: m.rcs)
+        // in thick air the turn is gentler (structural load relief, FlightSim+Structure): rate and angular
+        // acceleration caps blend to the in-air values with q — a hard pitch still raises the angle of attack and
+        // can overstress the stack, but through the aero loads, not a gimbal slam
+        let airK: Double = smoothstepd(2_000, 15_000, b.dynamicPressure)
+        let maxRate: Double = ManualTuning.maxRate + (ManualTuning.maxRateAir - ManualTuning.maxRate) * airK
+        let authFull = manualAuthority(b, rcs: m.rcs)
+        let authAir: DVec3 = simd_min(authFull, DVec3(repeating: ManualTuning.maxAccelAir))
+        let auth: DVec3 = authFull + (authAir - authFull) * airK
         func rateCmd(_ ei: Double, _ ai: Double) -> Double {
             let brake: Double = (2 * ManualTuning.brakeShare * ai * abs(ei)).squareRoot()
-            let mag: Double = min(ManualTuning.maxRate, min(brake, 1.5 * abs(ei)))
+            let mag: Double = min(maxRate, min(brake, 1.5 * abs(ei)))
             return ei < 0 ? -mag : mag
         }
         let wc = DVec3(rateCmd(eb.x, auth.x), rateCmd(rollErr, auth.y), rateCmd(eb.z, auth.z))
@@ -336,7 +343,7 @@ extension FlightSim {
         let ax: Double = clampd((wc.x - b.omega.x) * g, -auth.x, auth.x)
         let ay: Double = clampd((wc.y - b.omega.y) * g, -auth.y, auth.y)
         let az: Double = clampd((wc.z - b.omega.z) * g, -auth.z, auth.z)
-        let tau: DVec3 = b.inertia * DVec3(ax, ay, az) - b.aeroTorque
+        let tau: DVec3 = b.inertiaTensor.apply(DVec3(ax, ay, az)) + simd_cross(b.omega, b.inertiaTensor.apply(b.omega)) - b.aeroTorque
         // engines firing: gimbal steers, the RCS takes a share of the pitch / yaw turn torque while turning
         let firing = engines.contains { b.contains($0.segment) && $0.running && $0.sim.thrust > 0 }
         var tauRCS = DVec3.zero

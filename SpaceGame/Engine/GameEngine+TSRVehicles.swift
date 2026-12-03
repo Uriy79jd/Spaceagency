@@ -201,6 +201,10 @@ extension GameEngine {
         u.maxQKPa = t.maxQ / 1000
         u.mach = t.mach
         u.accelG = t.accelG
+        u.aoaDeg = t.speedRelative > 20 ? t.angleOfAttackDeg : 0
+        u.structLoad = t.structuralLoad
+        u.structJoint = t.structuralJoint
+        u.structWarn = t.structuralWarning
         u.downrangeKm = t.downrange / 1000
         u.boosterPropT = t.boosterPropellant / 1000
         u.upperPropT = t.upperPropellant / 1000

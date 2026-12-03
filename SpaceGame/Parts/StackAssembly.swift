@@ -76,14 +76,72 @@ enum StackAssembly {
         var side: Double = 0          // fairing halves: +1 / −1
         var radius: Double = StackAssembly.radius           // hull radius (aero reference, ground contact, fairing hinge)
         var mixtureRatio: Double = StackAssembly.mixtureRatio
+        // rigid body / aero / structure (phys-rigid-aero; all optional, defaults derive from the fields above)
+        var inertiaTensor: InertiaTensor? = nil             // full dry tensor about `com` (nil = diagonal `inertia`)
+        var massStations: [MassItem]? = nil                 // dry mass distribution (structure); nil = one item at `com`
+        var aeroProfile: [SIMD2<Double>]? = nil             // outer mold line (y, r), increasing y; nil = cylinder 0…length
+        var aeroSurfaces: [AeroSurface] = []                // fins / grid fins / flaps, segment frame
+        var joints: [StructuralJoint] = []                  // structural stations, segment frame
+        var dryInertia: InertiaTensor { inertiaTensor ?? InertiaTensor.diagonal(inertia) }
+        var profile: [SIMD2<Double>] { aeroProfile ?? [SIMD2(0, radius), SIMD2(max(length, 0.05), radius)] }
     }
 
     private static func hull(_ h: Double) -> HullProfile { HullProfile(points: [SIMD2(0, radius), SIMD2(h, radius)]) }
 
     private static func finish(_ a: VehicleAssembly, name: String, length: Double) -> SegmentSpec {
         let mp = a.massProperties()
-        return SegmentSpec(name: name, assembly: a, mass: mp.mass, com: mp.com,
-                           inertia: DVec3(mp.inertia.xx, mp.inertia.yy, mp.inertia.zz), length: length)
+        var s = SegmentSpec(name: name, assembly: a, mass: mp.mass, com: mp.com,
+                            inertia: DVec3(mp.inertia.xx, mp.inertia.yy, mp.inertia.zz), length: length)
+        s.inertiaTensor = mp.inertia
+        var stations: [MassItem] = []
+        for inst in a.instances where inst.template.massKg > 0 {
+            stations.append(MassItem(inst.template.massKg, inst.transform.point(inst.template.com),
+                                     inst.template.inertia.rotated(inst.transform.rotation)))
+        }
+        // lines (feed lines, raceways) are spread over the hull: fold their mass into the parts proportionally
+        let partMass: Double = stations.reduce(0) { $0 + $1.mass }
+        if partMass > 0 && mp.mass > partMass {
+            let k: Double = mp.mass / partMass
+            for i in stations.indices { stations[i].mass *= k }
+        }
+        s.massStations = stations
+        return s
+    }
+
+    /// Four grid fins (Falcon-style titanium lattices, 1.2 × 1.4 m) at `phase` + k·90° near the top of the booster
+    /// interstage: stowed flat on ascent, deployed after staging; each rolls about its radial hinge. Same places as
+    /// the stowed fins StackMesh (TSR: above the RCS panels, clear of the +Z raceway) and CraftMesh (builder) draw
+    /// (out = (sin a, 0, cos a)).
+    static let gridFinPhase = Double.pi / 4
+    static let gridFinDrop = 0.8                 // fin centre below the booster top (StackMesh draws it there too)
+    static func gridFins(y: Double, radius r: Double, prefix: String, phase: Double = gridFinPhase) -> [AeroSurface] {
+        var out: [AeroSurface] = []
+        for k in 0..<4 {
+            let a: Double = Double(k) * Double.pi / 2 + phase
+            let radial = DVec3(sin(a), 0, cos(a))
+            let tangent = DVec3(cos(a), 0, -sin(a))
+            let pos: DVec3 = radial * (r + 0.75) + DVec3(0, y, 0)
+            out.append(AeroSurface(id: "\(prefix).gridfin.\(k)", kind: .gridFin, position: pos, normal: tangent, hinge: radial,
+                                   area: 1.2 * 1.4, aspect: 1, maxDeflection: 20 * Double.pi / 180, deployable: true))
+        }
+        return out
+    }
+
+    /// Fairing outer mold line: cylinder, then a tangent ogive to a blunt tip (segment frame, base at y = 0).
+    static func fairingProfile(radius r: Double, cylinder lc: Double, nose ln: Double, tip: Double = 0.35) -> [SIMD2<Double>] {
+        var pts: [SIMD2<Double>] = [SIMD2(0, r), SIMD2(lc, r)]
+        let rho: Double = (r * r + ln * ln) / (2 * r)
+        let n = 12
+        var last = SIMD2<Double>(lc, r)
+        for i in 1...n {
+            let x: Double = ln * Double(i) / Double(n)
+            let rx: Double = (rho * rho - x * x).squareRoot() + r - rho
+            if rx <= tip { break }
+            last = SIMD2(lc + x, rx)
+            pts.append(last)
+        }
+        pts.append(SIMD2(last.x + 0.15, 0))                 // blunt cap
+        return pts
     }
 
     /// Flush RCS ports as drawn (StackMesh.rcsPanel) and where the cold-gas puffs leave the skin: per pod a recessed
@@ -181,6 +239,14 @@ enum StackAssembly {
         s.ch4 = Tank(capacity: boosterPropellant / (1 + mixtureRatio), baseY: boosterSkirt + boosterLOXHeight, density: ch4Density)
         s.n2Capacity = boosterN2
         s.n2Y = boosterTankTop + 3.0
+        s.aeroSurfaces = gridFins(y: boosterTop - gridFinDrop, radius: radius, prefix: "booster")
+        let J = Structure.self
+        s.joints = [J.joint("thrust structure", y: 0.3, radius: radius, kind: .thrustStructure),
+                    J.joint("aft skirt", y: boosterSkirt, radius: radius, kind: .thrustStructure),
+                    J.joint("LOX tank", y: boosterSkirt + boosterLOXHeight / 2, radius: radius, kind: .tank),
+                    J.joint("common dome", y: boosterSkirt + boosterLOXHeight, radius: radius, kind: .tank),
+                    J.joint("CH4 tank", y: boosterSkirt + boosterLOXHeight + boosterCH4Height / 2, radius: radius, kind: .tank),
+                    J.joint("interstage", y: boosterTankTop, radius: radius, kind: .interstage)]
         return s
     }
 
@@ -211,6 +277,13 @@ enum StackAssembly {
         s.ch4 = Tank(capacity: upperPropellant / (1 + mixtureRatio), baseY: upperSkirt + upperLOXHeight, density: ch4Density)
         s.n2Capacity = upperN2
         s.n2Y = upperTankTop + 0.6
+        s.aeroProfile = [SIMD2(0, radius), SIMD2(upperTop, radius), SIMD2(upperTop, 1.0), SIMD2(upperTop + adapterHeight, 1.0)]
+        let J = Structure.self
+        s.joints = [J.joint("stage separation", y: 0, radius: radius, kind: .separation),
+                    J.joint("upper aft skirt", y: upperSkirt, radius: radius, kind: .skirt),
+                    J.joint("upper LOX tank", y: upperSkirt + upperLOXHeight / 2, radius: radius, kind: .tank),
+                    J.joint("upper CH4 tank", y: upperSkirt + upperLOXHeight + upperCH4Height / 2, radius: radius, kind: .tank),
+                    J.joint("forward skirt", y: upperTankTop, radius: radius, kind: .skirt)]
         return s
     }
 
@@ -222,6 +295,8 @@ enum StackAssembly {
               PartTransform(rotation: rot, translation: .zero))
         var s = finish(a, name: side > 0 ? "fairing.plusX" : "fairing.minusX", length: fairingLength)
         s.side = side
+        s.aeroProfile = fairingProfile(radius: radius, cylinder: fairingCylinder, nose: fairingNose)
+        s.joints = [Structure.joint("fairing base", y: 0, radius: radius, kind: .fairingBase)]
         return s
     }
 
@@ -230,6 +305,7 @@ enum StackAssembly {
         a.add("banana", PartLibrary.bananaPayload(mass: payloadMass, length: bananaLength), PartTransform())
         var s = finish(a, name: "payload", length: bananaLength)
         s.radius = 0.02                                   // the banana: thin (aero / ground contact use its own size)
+        s.joints = [Structure.joint("payload adapter", y: 0, radius: 1.0, kind: .adapter)]
         return s
     }
 }

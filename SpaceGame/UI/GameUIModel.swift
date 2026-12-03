@@ -133,6 +133,10 @@ struct TSRUIState: Equatable {
     var maxQKPa: Double = 0
     var mach: Double = 0
     var accelG: Double = 0
+    var aoaDeg: Double = 0                  // angle of attack (phys-rigid-aero)
+    var structLoad: Double = 0              // worst joint utilisation (1 = at capacity)
+    var structJoint = ""
+    var structWarn = 0                      // 0 ok, 1 flex, 2 structural failure
     var downrangeKm: Double = 0
     var boosterPropT: Double = 1400
     var upperPropT: Double = 300
@@ -179,6 +183,7 @@ struct TSRUIState: Equatable {
         case "circBurn": return "CIRCULARIZATION"
         case "done": return "PAYLOAD DEPLOYED"
         case "manual": return "MANUAL"
+        case "breakup": return "VEHICLE BREAKUP"
         default: return p.uppercased()
         }
     }

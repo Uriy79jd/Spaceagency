@@ -49,6 +49,18 @@ struct FlightTelemetry: Equatable {
     var payloadSkinK: Double = 290
     var payloadFlags: [String] = []
     var orbitAchieved = false
+    // rigid body / aero / structure (phys-rigid-aero)
+    var centerOfMassY: Double = 0              // m, body frame (axial station from the body origin)
+    var centerOfPressureY: Double = 0          // m, linearised CoP, body frame
+    var staticMargin: Double = 0               // calibers, + = aerodynamically stable
+    var normalForce: Double = 0                // N, lateral aero force
+    var structuralLoad: Double = 0             // worst joint utilisation (1 = at capacity)
+    var structuralJoint = ""                   // its name
+    var structuralWarning = 0                  // 0 ok, 1 flex (≥ 80 %), 2 structural failure happened
+    var axialLoad: Double = 0                  // N, compression at the worst joint
+    var bendingMoment: Double = 0              // N·m at the worst joint
+    var bodyRateDeg: Double = 0                // °/s, rotation rate relative to the Earth
+    var gridFinDeploy: Double = 0              // 0 stowed … 1 deployed
 }
 
 /// A part the player can act on (engines, engine skirt, RCS thrusters, tanks, interstage, fairing, payload).

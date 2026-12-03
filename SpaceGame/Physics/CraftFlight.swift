@@ -169,38 +169,48 @@ struct CraftFlightPlan {
         VehicleAssembly(name: name, hull: HullProfile(points: [SIMD2(0, r), SIMD2(max(length, 0.1), r)]))
     }
 
-    /// Dry mass items of a part: (mass, centre in the segment frame, diagonal inertia about its own centre).
-    private static func massItem(_ p: CraftPart, _ pose: CraftPose, origin: Double) -> (Double, DVec3, DVec3) {
-        let m = p.dryMass
-        let midY: Double = (p.bottomY + p.topY) / 2
-        var c = pose.point(DVec3(0, midY, 0))
-        c.y -= origin
-        let r: Double = max(p.outerRadius, 0.2)
-        let h: Double = max(p.topY - p.bottomY, 0.2)
-        let shell: Double = p.kind == .engine || p.kind == .payload || p.kind == .rcs ? 0.5 : 1.0   // solid-ish vs thin shell
-        let ia: Double = m * r * r * shell
-        let it: Double = m * (r * r * shell / 2 + h * h / 12)
-        return (m, c, DVec3(it, ia, it))
-    }
-
-    private static func combine(_ items: [(Double, DVec3, DVec3)]) -> (Double, DVec3, DVec3) {
-        var m = 0.0, mc = DVec3.zero
-        for (pm, c, _) in items { m += pm; mc += c * pm }
-        guard m > 0 else { return (1, .zero, DVec3(1, 1, 1)) }
-        let c0: DVec3 = mc / m
-        var ixx = 0.0, iyy = 0.0, izz = 0.0
-        for (pm, c, ic) in items {
-            let d: DVec3 = c - c0
-            ixx += ic.x + pm * (d.y * d.y + d.z * d.z)
-            iyy += ic.y + pm * (d.x * d.x + d.z * d.z)
-            izz += ic.z + pm * (d.x * d.x + d.y * d.y)
+    /// Dry mass item of a part from its real geometry (MassShapes; phys-rigid-aero): tanks are thin shells (barrel +
+    /// skirts) with their domes / thrust structure lumped at the base, nose cones and fairings conical / ogive shells,
+    /// interstages and decouplers cylinder shells, engines solid cones hanging below their mount, payloads solid
+    /// cylinders, RCS pods points. Centre in the segment frame, inertia about the item's centre turned into it.
+    static func massItem(_ p: CraftPart, _ pose: CraftPose, origin: Double) -> MassItem {
+        let m: Double = max(p.dryMass, 1e-3)
+        let r: Double = max(p.radius, 0.05)
+        var local: MassItem
+        switch p.kind {
+        case .tank:
+            let h: Double = max(p.topY - p.bottomY, 0.2)
+            local = MassShapes.cylinderShell(mass: m, radius: r, height: h)
+        case .noseCone:
+            local = MassShapes.frustumShell(mass: m, r0: r, r1: 0, height: max(p.height, 0.2))
+        case .fairing:
+            let ln: Double = p.fairingNoseLength
+            let lc: Double = max(p.height - ln, 0)
+            let cyl = MassShapes.cylinderShell(mass: m * lc / max(lc + ln * 0.6, 0.1), radius: r, height: max(lc, 0.01))
+            let nose = MassShapes.frustumShell(mass: m - cyl.mass, r0: r, r1: 0.1 * r, height: max(ln, 0.1), baseY: lc)
+            local = MassProperties.combine([cyl, nose]).asItem
+        case .interstage, .decoupler:
+            local = MassShapes.cylinderShell(mass: m, radius: r, height: max(p.height, 0.1))
+        case .engine:
+            let h: Double = p.engine?.def.heightM ?? 3.1
+            let re: Double = max(p.outerRadius, 0.3)
+            local = MassShapes.solidCone(mass: m, radius: re, height: h, baseY: -h)   // dense head at the top
+            local.center.y = -0.3 * h
+        case .payload:
+            local = MassShapes.solidCylinder(mass: m, radius: r, height: max(p.height, 0.2))
+        case .rcs:
+            local = MassItem(m, .zero, InertiaTensor.diagonal(DVec3(repeating: m * 0.05)))
         }
-        return (m, c0, DVec3(ixx, iyy, izz))
+        var c: DVec3 = pose.point(local.center)
+        c.y -= origin
+        return MassItem(m, c, local.inertia.rotated(pose.rotation))
     }
-
     private static func segment(_ c: Craft, _ ids: [Int], _ poses: [Int: CraftPose], origin: Double, name: String, prefix: String,
                                 length: Double) -> Built {
-        var items: [(Double, DVec3, DVec3)] = []
+        var items: [MassItem] = []
+        var profile: [SIMD2<Double>] = []               // on-axis outer mold line pieces (segment frame)
+        var joints: [StructuralJoint] = []
+        var surfaces: [AeroSurface] = []
         var engines: [StackAssembly.EngineSlot] = []
         var engineParts: [Int] = []
         var rcs: [StackAssembly.Thruster] = []
@@ -215,6 +225,7 @@ struct CraftFlightPlan {
         for id in ids.sorted() {
             guard let p = c.part(id), let pose = poses[id] else { continue }
             items.append(massItem(p, pose, origin: origin))
+            addAero(p, pose, origin: origin, prefix: prefix, profile: &profile, joints: &joints, surfaces: &surfaces)
             switch p.kind {
             case .tank:
                 let s = p.split(p.propellantMass)
@@ -250,9 +261,14 @@ struct CraftFlightPlan {
                 radius = max(radius, p.radius)
             }
         }
-        let mp = combine(items)
-        var spec = StackAssembly.SegmentSpec(name: name, assembly: emptyAssembly(name, length, max(radius, 0.3)), mass: mp.0, com: mp.1,
-                                          inertia: mp.2, length: length)
+        let mp = MassProperties.combine(items)
+        var spec = StackAssembly.SegmentSpec(name: name, assembly: emptyAssembly(name, length, max(radius, 0.3)), mass: mp.mass, com: mp.com,
+                                          inertia: mp.inertia.diagonal, length: length)
+        spec.inertiaTensor = mp.inertia
+        spec.massStations = items
+        if profile.count >= 2 { spec.aeroProfile = profile }
+        spec.joints = joints
+        spec.aeroSurfaces = surfaces
         spec.engines = engines
         spec.rcs = rcs
         spec.radius = max(radius, name == "payload" ? 0.05 : 0.3)
@@ -284,7 +300,58 @@ struct CraftFlightPlan {
                                        mass: m, com: com, inertia: DVec3(it, ia, it), length: L)
         s.side = side
         s.radius = r
+        let ln: Double = f.fairingNoseLength
+        s.aeroProfile = StackAssembly.fairingProfile(radius: r, cylinder: max(L - ln, 0), nose: max(ln, 0.1), tip: min(0.35, 0.12 * r))
+        s.joints = [Structure.joint("fairing base", y: 0, radius: r, kind: .fairingBase)]
         return s
+    }
+
+    /// Outer mold line, joints and lifting surfaces a part adds to its segment (parts on the axis only; radial parts
+    /// such as RCS pods add mass, not profile). Joints sit at each stacked part's base; tanks add a mid-barrel
+    /// station (pressure-stabilised); a big interstage carries the four stowed grid fins CraftMesh draws.
+    private static func addAero(_ p: CraftPart, _ pose: CraftPose, origin: Double, prefix: String, profile: inout [SIMD2<Double>],
+                                joints: inout [StructuralJoint], surfaces: inout [AeroSurface]) {
+        let off: Double = simd_length(SIMD2<Double>(pose.position.x, pose.position.z))
+        let axial: Bool = off < 0.2 && abs(pose.vector(DVec3(0, 1, 0)).y) > 0.99
+        guard axial, p.kind != .rcs, p.kind != .engine else { return }
+        let y0: Double = pose.position.y - origin + p.bottomY
+        let y1: Double = pose.position.y - origin + p.topY
+        let r: Double = p.radius
+        var pts: [SIMD2<Double>] = []
+        switch p.kind {
+        case .noseCone:
+            let n = 8
+            for i in 0...n {
+                let t: Double = Double(i) / Double(n)
+                let rr: Double = r * (1 - t * t * 0.85 - t * 0.15)            // gently convex, blunt tip
+                pts.append(SIMD2(y0 + (y1 - y0) * t, max(rr, 0.04 * r)))
+            }
+        case .fairing:
+            return                                                             // the fairing halves carry it
+        default:
+            pts = [SIMD2(y0, r), SIMD2(y1, r)]
+        }
+        // profile pieces stay in y order; a gap or overlap with the previous piece just becomes a step
+        if let last = profile.last, let first = pts.first, first.x < last.x - 1e-6 {
+            pts = pts.filter { $0.x >= last.x - 1e-6 }
+        }
+        profile += pts
+        let kind: StructuralJoint.Kind
+        switch p.kind {
+        case .tank: kind = .skirt
+        case .interstage: kind = .interstage
+        case .decoupler: kind = .separation
+        case .payload: kind = .adapter
+        default: kind = .generic
+        }
+        let label: String = p.kind.rawValue
+        joints.append(Structure.joint(label + " base", y: max(y0, 0), radius: r, kind: y0 < 0.05 && kind == .skirt ? .thrustStructure : kind))
+        if p.kind == .tank {
+            joints.append(Structure.joint(label + " barrel", y: 0.5 * (y0 + y1), radius: r, kind: .tank))
+        }
+        if p.kind == .interstage && r > 1.5 && p.height > 2 {
+            surfaces += StackAssembly.gridFins(y: y1 - 1.1, radius: r, prefix: prefix)
+        }
     }
 
     /// 1 kg placeholder (no fairing / payload on the craft): keeps FlightSim's sequence, never drawn.

@@ -1,7 +1,8 @@
 // FlightSim.swift — the FlightSim class: stored sim state, init from a FlightDesign, player API (launch, parts, perform,
 // enable, fairing), the fixed-step main loop (advance → step), bookkeeping (postStep, snapshot) and the renderer API
-// (segmentPoses, engine / thruster states). Extensions: FlightSim+Dynamics, +Staging, +Autopilot, +PEG, +Attitude,
-// +Manual; types: OrbitFrames.swift, FlightBody.swift, FlightTelemetry.swift.
+// (segmentPoses, engine / thruster states). Extensions: FlightSim+Dynamics, +Aero, +Structure, +Staging, +Autopilot,
+// +PEG, +Attitude, +Manual; types: OrbitFrames.swift, FlightBody.swift, FlightTelemetry.swift, MassProperties.swift,
+// RigidBody.swift, Aero.swift, Structure.swift.
 // FlightSim flies every craft: the TSR preset and builder crafts (naming history: docs/ARCHITECTURE.md).
 
 import Foundation
@@ -10,12 +11,16 @@ import simd
 // TSR ("The Stainless Rocket") launch-to-orbit simulation. Foundation + simd only (portable; the renderer and UI read it).
 //
 // Earth-centred inertial frame (double precision): z = spin axis, x through the pad meridian at sim time 0. Spherical
-// Earth (μ = 398600.4418 km³/s², R = 6371 km) rotating at ω⊕, US-1976 atmosphere co-rotating. Every separable piece
-// is a 6-DOF rigid body (semi-implicit Euler at a fixed 50 Hz step): gravity, nine / one RaptorSim engines through
-// their gimbals, cold-gas RCS, axial drag with the transonic rise, linear normal force at a centre of pressure,
-// aerodynamic damping. Pad frame for rendering: x = east, y = up, z = south, origin on the pad deck.
+// Earth (μ = 398600.4418 km³/s², R = 6371 km) rotating at ω⊕, US-1976 atmosphere co-rotating (+ optional wind).
+// Every separable piece is a 6-DOF rigid body at a fixed 50 Hz step: translation semi-implicit Euler, rotation
+// Euler's equations with the full inertia tensor (RigidBody, RK4), mass properties aggregated every step from the
+// parts and propellant (MassProperties); gravity, nine / one RaptorSim engines through their gimbals, cold-gas RCS,
+// component-buildup aerodynamics with Mach-dependent drag, body / fin / grid-fin lift and real static stability
+// (Aero), structural joint loads with flex warning and breakup (Structure). Pad frame for rendering: x = east,
+// y = up, z = south, origin on the pad deck.
 //
-// tools/tsr_harness/tsr_model.py is a line-by-line Python mirror (same constants, same order of operations).
+// tools/tsr_harness/tsr_model.py is a line-by-line Python mirror of the flight (pre-rigid-aero model); the rigid body /
+// aero / structure modules are mirrored in tools/tsr_harness/tsr_rigid.py.
 
 final class FlightSim {
     static let dt = 0.02
@@ -112,6 +117,23 @@ final class FlightSim {
     var waveOrigin = DVec3.zero
     /// Wave clock: the sim time, so the drawn swell (GameEngine passes tsr.time to the ocean) is the simulated one.
     var waveClock: Double { time }
+    /// Wind, pad frame (x east, y up, z south), m/s: constant below 30 km, fading out by 40 km (FlightSim+Aero).
+    var windPad = DVec3.zero
+    /// Propulsion model hook (MassProperties.swift): per-tank propellant mass / CoM / slosh. nil = settled fill level.
+    var propellantSource: PropellantMassSource? = nil {
+        didSet { for s in [segB, segU, segFp, segFm, segP] { s.propellantSource = propellantSource } }
+    }
+    /// Joint failures found this step (FlightSim+Structure), applied after every body has moved.
+    var pendingBreakups: [(FlightBody, Int, Double)] = []
+    /// Structural failure on / off (tests and tuning: off still computes loads, warns, and records the peaks).
+    var structuralFailures = true
+    /// The ascending vehicle broke apart (mission lost; the HUD shows the failure banner from then on).
+    var vehicleBrokeUp = false
+    /// Peak utilisation per joint name over the flight (all bodies), and the worst one with its T+.
+    var structurePeaks: [String: Double] = [:]
+    var peakLoad: Double = 0
+    var peakLoadJoint = ""
+    var peakLoadT: Double = 0
     /// Water entries since the last takeSplashes() (GameEngine turns them into spray).
     var splashes: [FlightSplash] = []
     func takeSplashes() -> [FlightSplash] { defer { splashes = [] }; return splashes }
@@ -179,8 +201,9 @@ final class FlightSim {
         return (rhat, simd_normalize(simd_cross(nHat, rhat)))
     }
 
+    /// Velocity of the body's CoM relative to the air (co-rotating atmosphere + wind), ECI.
     func airVelocity(_ b: FlightBody) -> DVec3 {
-        b.velocity - simd_cross(DVec3(0, 0, OrbitFrames.earthRate), b.comWorld)
+        b.velocity - simd_cross(DVec3(0, 0, OrbitFrames.earthRate), b.comWorld) - windECI(b)
     }
 
     // MARK: player API
@@ -399,6 +422,7 @@ final class FlightSim {
             seg.ch4 = max(0, seg.ch4 - fu * dt)
         }
         for b in bodies { integrate(b, dt) }
+        applyBreakups()
         fairingStep(dt)
         postStep()
     }
@@ -485,6 +509,21 @@ final class FlightSim {
         t.payloadPeakHeatFlux = heatPeakFlux
         t.payloadSkinK = heatSkinT
         t.payloadFlags = heatFlags
+        // rigid body / aero / structure
+        t.centerOfMassY = b.com.y
+        t.centerOfPressureY = b.aero.copY
+        t.staticMargin = b.aero.staticMargin
+        t.normalForce = b.aero.normalForce
+        t.structuralLoad = b.maxUtilisation
+        t.structuralJoint = b.criticalJoint
+        t.structuralWarning = vehicleBrokeUp ? 2 : (b.flexWarned && b.maxUtilisation > 0 ? 1 : 0)   // flex: ≥ 80 % until < 65 %
+        if let jl = b.jointLoads.first(where: { $0.name == b.criticalJoint }) {
+            t.axialLoad = jl.compression
+            t.bendingMoment = jl.bending
+        }
+        let wW: DVec3 = simd_act(b.orientation, b.omega) - DVec3(0, 0, OrbitFrames.earthRate)
+        t.bodyRateDeg = simd_length(wW) * 180 / Double.pi
+        t.gridFinDeploy = b.surfaces.deploy
         if let p = ap.periapsis { t.orbitAchieved = p > 140_000 }
         return t
     }
