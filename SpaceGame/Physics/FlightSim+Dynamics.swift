@@ -93,6 +93,7 @@ extension FlightSim {
         let comNew = comW + b.velocity * dt
         let Iw = I * b.omega
         let gyro = simd_cross(b.omega, Iw)
+        Tb = sloshAdjustedTorque(b, Tb, inertia: I, com: com)   // PROPULSION HOOK: slosh masses ride on springs
         b.omega += (Tb - gyro) / I * dt
         if b.landed {
             // tumbling debris guard: cap the spin relative to the Earth (explicit gyro term on slender bodies)

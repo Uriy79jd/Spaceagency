@@ -76,6 +76,9 @@ enum StackAssembly {
         var side: Double = 0          // fairing halves: +1 / −1
         var radius: Double = StackAssembly.radius           // hull radius (aero reference, ground contact, fairing hinge)
         var mixtureRatio: Double = StackAssembly.mixtureRatio
+        /// PROPULSION HOOK: detailed tanks (builder crafts: one oxidiser + fuel pair per tank part). Empty = build the
+        /// tanks from `lox` / `ch4` (the TSR preset). `lox` / `ch4` stay the aggregate (visuals, guidance).
+        var tankLayout: [TankSpec] = []
     }
 
     private static func hull(_ h: Double) -> HullProfile { HullProfile(points: [SIMD2(0, radius), SIMD2(h, radius)]) }

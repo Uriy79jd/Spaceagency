@@ -107,6 +107,8 @@ final class FlightSim {
     /// Test hooks: (T+ seconds, action) run inside step() once T+ passes.
     var scheduled: [(Double, (FlightSim) -> Void)] = []
     private var accumulator = 0.0
+    /// Propellant system state: slosh / ullage / crossfeed / header feed switches (FlightSim+Propulsion). PROPULSION HOOK.
+    let propulsion = FlightPropulsionState()
     /// Renderer position of the pad-frame origin (GameEngine sets LaunchPadSite.center): the swell is phased in world
     /// coordinates, so the sim must use the same origin to float on the waves that are drawn.
     var waveOrigin = DVec3.zero
@@ -392,13 +394,9 @@ final class FlightSim {
             if let b = body(of: e.segment) { e.sim.ambient = Atmosphere.sample(altitude: b.altitude) }
             e.sim.step(dt: dt)
         }
-        for seg in [segB, segU] {
-            var ox = 0.0, fu = 0.0
-            for e in engines where e.segment === seg { ox += e.sim.oxFlow; fu += e.sim.fuelFlow }
-            seg.lox = max(0, seg.lox - ox * dt)
-            seg.ch4 = max(0, seg.ch4 - fu * dt)
-        }
+        propulsionDraw(dt)                              // PROPULSION HOOK: feed lines draw the tanks
         for b in bodies { integrate(b, dt) }
+        propulsionPostStep(dt)                          // PROPULSION HOOK: slosh / settling, feed inputs
         fairingStep(dt)
         postStep()
     }

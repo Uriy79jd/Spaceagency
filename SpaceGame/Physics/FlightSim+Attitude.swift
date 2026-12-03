@@ -61,7 +61,9 @@ extension FlightSim {
             Srx += T * p.x; Srz += T * p.z; Syx += T * p.y * p.x; Syz += T * p.y * p.z
         }
         let sol = FlightSim.solve3([[Sy, 0.0, -Syx], [-Srx, -Srz, Sr2], [0.0, Sy, -Syz]],
-                                  [tau.x - t0x, tau.y, tau.z - t0z], roll: Sr2 > 1)
+                                  [tau.x - t0x, tau.y, tau.z - t0z], roll: run.count > 1 && Sr2 > 1)
+        // (propulsion round: a single engine has no roll authority even when slosh moves the CoM a few cm off its axis —
+        // the 3×3 solve would turn that hair of lever into a huge, saturating roll twist)
         let pc = sol.0, yc = sol.1, k = sol.2
         var ach = DVec3.zero
         var maxsat = 0.0

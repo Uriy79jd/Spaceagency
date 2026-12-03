@@ -9,12 +9,13 @@ import Foundation
 import simd
 
 /// A separable piece in flight. Its frame (segment → body) is `offset` + `rotation`; it carries its propellant.
+/// PROPULSION HOOK (physics round): the propellant lives in `tanks` (FlightTank: separate oxidiser / fuel tanks,
+/// slosh, ullage); `lox` / `ch4` are the per-role totals over them (setting one drains / fills in tank order).
 final class FlightSegment {
     let spec: StackAssembly.SegmentSpec
     var offset: DVec3
     var rotation: simd_quatd
-    var lox: Double
-    var ch4: Double
+    let tanks: [FlightTank]
     var n2: Double
     var loxVent = false                        // player opened the tank vent / dump valve
     var ch4Vent = false
@@ -22,8 +23,7 @@ final class FlightSegment {
         self.spec = spec
         self.offset = offset
         self.rotation = rotation
-        lox = fresh ? (spec.lox?.capacity ?? 0) : 0
-        ch4 = fresh ? (spec.ch4?.capacity ?? 0) : 0
+        tanks = FlightSegment.makeTanks(spec).map { FlightTank(spec: $0, fresh: fresh) }
         n2 = fresh ? spec.n2Capacity : 0
     }
     var name: String { spec.name }
@@ -33,13 +33,11 @@ final class FlightSegment {
     /// Mass items (mass, CoM in the body frame, diagonal inertia about own CoM).
     func items() -> [(Double, DVec3, DVec3)] {
         var out: [(Double, DVec3, DVec3)] = [(spec.mass, toBody(spec.com), spec.inertia)]
-        if let tl = spec.lox, let tc = spec.ch4 {
-            for (mass, t) in [(lox, tl), (ch4, tc)] where mass > 1 {
-                let rl: Double = t.radius
-                let area: Double = Double.pi * rl * rl
-                let h = mass / t.density / area
-                let ii = DVec3(mass * (rl * rl / 4 + h * h / 12), mass * rl * rl / 2, mass * (rl * rl / 4 + h * h / 12))
-                out.append((mass, toBody(DVec3(0, t.baseY + h / 2, 0)), ii))
+        if !tanks.isEmpty {
+            // PROPULSION HOOK: one item per tank from its PropellantMassSample (CoM includes slosh / ullage offsets)
+            for t in tanks where t.mass > 1 {
+                let it = t.massItem()
+                out.append((it.0, toBody(it.1), it.2))
             }
             if n2 > 0.1 { out.append((n2, toBody(DVec3(0, spec.n2Y, 0)), .zero)) }
         }

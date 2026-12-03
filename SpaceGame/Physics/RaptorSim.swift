@@ -104,6 +104,22 @@ final class RaptorSim {
     var startOvershoot: Double = 0               // hard-start scenario: chamber-pressure spike during ramp
     var ignitionFailures: Int = 0                // slow/failed-ignition scenario: next N main ignitions do not light
     private(set) var noLightEvents: Int = 0
+    // vehicle feed system (FlightSim+Propulsion sets these each step; the stand / TV-1 leave the defaults)
+    /// Propellant settled over both feed outlets and available. A start request while false is held (start
+    /// interlock: the sequencer waits for an ullage settle) and goes ahead by itself once it turns true.
+    var feedReady = true
+    /// Every tank this engine can draw from is dry on one side: a running engine shuts down (depletion cutoff).
+    var feedDepleted = false
+    /// Gas at a feed outlet (0 … 1, unsettled propellant): chamber pressure sags; sustained ingestion fails the engine.
+    var feedGas: Double = 0
+    private(set) var pendingStart: EnginePhase? = nil
+    private(set) var startHoldTime: Double = 0
+    private(set) var startHolds: Int = 0          // start requests that had to wait for settled propellant
+    private(set) var startAborts: Int = 0         // held starts abandoned after `maxStartHold`
+    private(set) var depletionCutoffs: Int = 0
+    private(set) var gasIngestionFailures: Int = 0
+    private var gasTime: Double = 0
+    let maxStartHold: Double = 30
     private(set) var timeSinceIgnition: Double = -1   // s since main ignition (−1 = not lit this run)
     var chillDuration: Double { fastStart ? spec.profile.chillFast : spec.profile.chill }
     /// Seconds until main-chamber ignition while starting (for the T− clock), nil otherwise.
@@ -158,16 +174,28 @@ final class RaptorSim {
 
     func requestStart() {
         guard phase == .safed || phase == .purge else { return }
+        if !feedReady { hold(.chilldown); return }
         enter(.chilldown)
     }
 
     /// In-flight hot restart: the engine is still chilled, so skip chill-down and go straight to spin start.
     func requestRelight() {
         guard phase == .shutdown || phase == .purge || phase == .safed else { return }
+        if !feedReady { hold(.spinStart); return }
         enter(.spinStart)
     }
 
+    /// Start interlock: remember the start and wait for settled propellant (RaptorSim.step releases it).
+    private func hold(_ p: EnginePhase) {
+        if pendingStart == nil { startHolds += 1; startHoldTime = 0 }
+        pendingStart = p
+    }
+
+    /// A start is waiting for an ullage settle.
+    var startPending: Bool { pendingStart != nil }
+
     func requestShutdown() {
+        pendingStart = nil
         guard phase != .safed && phase != .shutdown && phase != .purge else { return }
         if phase == .chilldown || phase == .spinStart { enter(.purge); return }
         enter(.shutdown)
@@ -195,6 +223,13 @@ final class RaptorSim {
 
     func step(dt: Double) {
         phaseTime += dt
+        if let p = pendingStart {
+            if feedReady { pendingStart = nil; enter(p) }
+            else {
+                startHoldTime += dt
+                if startHoldTime > maxStartHold { pendingStart = nil; startAborts += 1 }
+            }
+        }
         gimbal.step(dt: dt)
         let thrTarget = clampd(throttleCmd, def.minThrottle, 1)
         // throttle actuation rate limit (~0.5 /s main valve slew)
@@ -258,12 +293,16 @@ final class RaptorSim {
             // mixture ratio climbs oxidiser-rich; chamber pressure sags and becomes rough
             let starve = fuelStarve
             jitter += (jitterRng.unitD() * 2 - 1 - jitter) * min(1, dt * 25)
-            let pcTarget = throttleActual * (1 - 0.55 * starve) * (1 + 0.18 * instability * jitter)
+            var pcTarget = throttleActual * (1 - 0.55 * starve) * (1 + 0.18 * instability * jitter)
+            if feedGas > 0 { pcTarget *= 1 - 0.6 * feedGas }               // gas at the pump inlets: head collapses
             approach(&pcFrac, pcTarget, 0.12)
             combustion = 1
             approach(&rpmFrac, sqrt(pcFrac), 0.12)
+            gasTime = feedGas > 0.5 ? gasTime + dt : 0
             if (!externalFeed && ch4Level <= 0.0005) || externalFuelStarve >= 0.999 || externalOxStarve >= 0.999
                 || (richTime > 4.0 && engineRich > 0.85) { enter(.failure) }
+            else if externalFeed && gasTime > 0.3 { gasIngestionFailures += 1; enter(.failure) }   // pump overspeed
+            else if externalFeed && feedDepleted { depletionCutoffs += 1; enter(.shutdown) }       // depletion cutoff
         case .shutdown:
             // Main valves close: chamber pressure tail-off of a few hundred ms, pumps spin down.
             pcFrac *= exp(-dt / pr.shutdownTau)
