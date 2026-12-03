@@ -37,6 +37,8 @@ struct AttitudeAngles: Equatable {
 
 enum ManualTuning {
     static let maxRate = 0.12                  // rad/s turn-rate cap (~7°/s)
+    static let maxRateAir = 0.035              // rad/s turn-rate cap at q ≥ 15 kPa (~2°/s; blended from 2 kPa)
+    static let maxAccelAir = 0.006             // rad/s² angular-acceleration cap at q ≥ 15 kPa (inertial bending of a 1e9 kg·m² stack)
     static let rateGain = 2.5                  // 1/s, rate error → angular acceleration
     static let brakeShare = 0.5                // plan the stop with half the available angular acceleration
     static let wheelAccel = 0.02               // rad/s² reaction-torque authority per axis (a little help, engines off)

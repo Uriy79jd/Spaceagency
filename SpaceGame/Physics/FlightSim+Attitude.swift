@@ -17,9 +17,21 @@ extension FlightSim {
         attitudeControl(b, cmdDir ?? DVec3(0, 1, 0), FlightSim.dt, ullage: ullage)
     }
 
-    func attitudeControl(_ b: FlightBody, _ d: DVec3, _ dt: Double, ullage: Bool = false) {
+    func attitudeControl(_ b: FlightBody, _ dIn: DVec3, _ dt: Double, ullage: Bool = false) {
+        // structural load relief in the air: the commanded direction slews at most slewRate (a step in the guidance
+        // command would otherwise kick the stack round at up to 0.16 rad/s², bending it like a hard pitch)
+        var d: DVec3 = dIn
+        if b.dynamicPressure > GuidanceTuning.slewQ, let prev = cmdDir {
+            let cs: Double = clampd(simd_dot(prev, dIn), -1, 1)
+            let ang: Double = acos(cs)
+            let maxA: Double = GuidanceTuning.slewRate * dt
+            if ang > maxA {
+                let perp: DVec3 = dIn - prev * cs
+                let pl: Double = simd_length(perp)
+                if pl > 1e-9 { d = simd_normalize(prev * cos(maxA) + perp * (sin(maxA) / pl)) }
+            }
+        }
         cmdDir = d
-        let I = b.inertia
         let yw = simd_act(b.orientation, DVec3(0, 1, 0)), zw = simd_act(b.orientation, DVec3(0, 0, 1))
         let e = simd_cross(yw, d)
         let s = simd_length(e), c = simd_dot(yw, d)
@@ -38,7 +50,9 @@ extension FlightSim {
         let alpha = DVec3(wn * wn * E.x - 2 * z * wn * b.omega.x,
                           wr * wr * E.y - 2 * z * wr * b.omega.y,
                           wn * wn * E.z - 2 * z * wn * b.omega.z)
-        let tau = I * alpha - b.aeroTorque
+        // I·α + ω × I·ω (full tensor, gyroscopic feed-forward) minus what the air already gives
+        let Iw: DVec3 = b.inertiaTensor.apply(b.omega)
+        let tau: DVec3 = b.inertiaTensor.apply(alpha) + simd_cross(b.omega, Iw) - b.aeroTorque
         let rem = allocateGimbal(b, tau)
         allocateRCS(b, rem, ullage: ullage)
     }
@@ -135,15 +149,21 @@ extension FlightSim {
         return cap / inertia
     }
 
-    /// Spent booster after staging: cold-gas RCS attitude control (it has no aero surfaces). Coasts free for
-    /// boosterFlipDelay s (clear of the upper stage), then flips engines-first into the airflow (body +Y against the
-    /// air-relative velocity) and holds that for entry, the turn rate capped by boosterWMax and by what the RCS can
-    /// stop in the remaining angle. Stands down above boosterRCSQMax (engine-first is aerodynamically stable) or when
-    /// its N₂ is gone. Mirror: tools/tsr_harness/tsr_model.py booster_attitude.
+    /// Spent booster after staging: cold-gas RCS + grid-fin attitude control. Coasts free for boosterFlipDelay s
+    /// (clear of the upper stage) and deploys its grid fins, then flips engines-first into the airflow (body +Y
+    /// against the air-relative velocity) and holds that for entry, the turn rate capped by boosterWMax and by what
+    /// the actuators can stop in the remaining angle. The RCS works below boosterRCSQMax while N₂ lasts; the grid
+    /// fins take over above gridFinQMin (they also damp roll). Mirror: tools/tsr_harness/tsr_model.py booster_attitude.
     func boosterAttitude() {
         guard let b = bodyB, let tSep = sep, !b.landed, !b.held else { return }
-        if segB.n2 <= 0.1 || b.dynamicPressure > GuidanceTuning.boosterRCSQMax { return }
         if time - tSep < GuidanceTuning.boosterFlipDelay { return }
+        if b.surfaces.deployTarget < 1 && !(b.aeroShape?.surfaces.isEmpty ?? true) {
+            b.surfaces.deployTarget = 1
+            event("gridFins", "Booster grid fins deployed")
+        }
+        let rcsOK: Bool = segB.n2 > 0.1 && b.dynamicPressure <= GuidanceTuning.boosterRCSQMax
+        let finsOK: Bool = b.surfaces.deploy > 0.5 && b.dynamicPressure > GuidanceTuning.gridFinQMin
+        if !rcsOK && !finsOK { return }
         let vair = airVelocity(b)
         let yw: DVec3 = simd_act(b.orientation, DVec3(0, 1, 0))
         if boosterCmd == nil { boosterCmd = yw }
@@ -170,7 +190,8 @@ extension FlightSim {
             boosterMode = "entry"
             event("boosterEntryAttitude", "Booster engines-first, holding for entry")
         }
-        let aA = rcsAngularAuthority(b)
+        let aR = rcsAngularAuthority(b)
+        let aA: DVec3 = finsOK ? simd_max(aR, DVec3(repeating: GuidanceTuning.gridFinAuthority)) : aR
         func rateCmd(_ ei: Double, _ ai: Double) -> Double {
             let brake: Double = (2 * 0.6 * ai * abs(ei)).squareRoot()
             let mag: Double = min(GuidanceTuning.boosterWMax, min(brake, 0.8 * abs(ei)))
@@ -183,12 +204,22 @@ extension FlightSim {
             let k: Double = GuidanceTuning.boosterWMax / wl
             wx *= k; wz *= k
         }
-        // ask only for what the thrusters can give (a saturated request fires every port and wastes the N₂)
-        let ax: Double = clampd((wx - b.omega.x) / 0.8, -aA.x, aA.x)
-        let ay: Double = clampd(-b.omega.y / 1.5, -aA.y, aA.y)
-        let az: Double = clampd((wz - b.omega.z) / 0.8, -aA.z, aA.z)
-        let tau: DVec3 = b.inertia * DVec3(ax, ay, az) - b.aeroTorque
-        allocateRCSDirect(b, tau)
+        let Iw: DVec3 = b.inertiaTensor.apply(b.omega)
+        let gyro: DVec3 = simd_cross(b.omega, Iw)
+        var finTau = DVec3.zero
+        if finsOK {
+            let af = DVec3((wx - b.omega.x) / 0.8, -b.omega.y / 1.5, (wz - b.omega.z) / 0.8)
+            let tauF: DVec3 = b.inertiaTensor.apply(af) + gyro - b.aeroTorque
+            finTau = allocateSurfaces(b, tauF)
+        }
+        if rcsOK {
+            // ask only for what the thrusters can give (a saturated request fires every port and wastes the N₂)
+            let ax: Double = clampd((wx - b.omega.x) / 0.8, -aR.x, aR.x)
+            let ay: Double = clampd(-b.omega.y / 1.5, -aR.y, aR.y)
+            let az: Double = clampd((wz - b.omega.z) / 0.8, -aR.z, aR.z)
+            let tau: DVec3 = b.inertiaTensor.apply(DVec3(ax, ay, az)) + gyro - b.aeroTorque - finTau
+            allocateRCSDirect(b, tau)
+        }
     }
 
     /// Fuel-lean RCS allocation (spent booster): fire the ports whose torque points along the wanted torque (≥

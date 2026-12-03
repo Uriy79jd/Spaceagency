@@ -112,6 +112,21 @@ final class FlightSim {
     var waveOrigin = DVec3.zero
     /// Wave clock: the sim time, so the drawn swell (GameEngine passes tsr.time to the ocean) is the simulated one.
     var waveClock: Double { time }
+    /// Wind, pad frame (x east, y up, z south), m/s: constant below 30 km, fading out by 40 km (FlightSim+Aero).
+    var windPad = DVec3.zero
+    /// Propulsion model hook (MassProperties.swift): per-tank propellant mass / CoM / slosh. nil = settled fill level.
+    var propellantSource: PropellantMassSource? = nil {
+        didSet { for s in [segB, segU, segFp, segFm, segP] { s.propellantSource = propellantSource } }
+    }
+    /// Joint failures found this step (FlightSim+Structure), applied after every body has moved.
+    var pendingBreakups: [(FlightBody, Int, Double)] = []
+    /// Structural failure on / off (tests and tuning: off still computes loads, warns, and records the peaks).
+    var structuralFailures = true
+    /// Peak utilisation per joint name over the flight (all bodies), and the worst one with its T+.
+    var structurePeaks: [String: Double] = [:]
+    var peakLoad: Double = 0
+    var peakLoadJoint = ""
+    var peakLoadT: Double = 0
     /// Water entries since the last takeSplashes() (GameEngine turns them into spray).
     var splashes: [FlightSplash] = []
     func takeSplashes() -> [FlightSplash] { defer { splashes = [] }; return splashes }
@@ -179,8 +194,9 @@ final class FlightSim {
         return (rhat, simd_normalize(simd_cross(nHat, rhat)))
     }
 
+    /// Velocity of the body's CoM relative to the air (co-rotating atmosphere + wind), ECI.
     func airVelocity(_ b: FlightBody) -> DVec3 {
-        b.velocity - simd_cross(DVec3(0, 0, OrbitFrames.earthRate), b.comWorld)
+        b.velocity - simd_cross(DVec3(0, 0, OrbitFrames.earthRate), b.comWorld) - windECI(b)
     }
 
     // MARK: player API
@@ -399,6 +415,7 @@ final class FlightSim {
             seg.ch4 = max(0, seg.ch4 - fu * dt)
         }
         for b in bodies { integrate(b, dt) }
+        applyBreakups()
         fairingStep(dt)
         postStep()
     }
@@ -485,6 +502,22 @@ final class FlightSim {
         t.payloadPeakHeatFlux = heatPeakFlux
         t.payloadSkinK = heatSkinT
         t.payloadFlags = heatFlags
+        // rigid body / aero / structure
+        t.centerOfMassY = b.com.y
+        t.centerOfPressureY = b.aero.copY
+        t.staticMargin = b.aero.staticMargin
+        t.normalForce = b.aero.normalForce
+        t.structuralLoad = b.maxUtilisation
+        t.structuralJoint = b.criticalJoint
+        let failed: Bool = events.contains { $0.kind == "structFail" }
+        t.structuralWarning = failed ? 2 : (b.maxUtilisation >= StructureTuning.flexThreshold ? 1 : 0)
+        if let jl = b.jointLoads.first(where: { $0.name == b.criticalJoint }) {
+            t.axialLoad = jl.compression
+            t.bendingMoment = jl.bending
+        }
+        let wW: DVec3 = simd_act(b.orientation, b.omega) - DVec3(0, 0, OrbitFrames.earthRate)
+        t.bodyRateDeg = simd_length(wW) * 180 / Double.pi
+        t.gridFinDeploy = b.surfaces.deploy
         if let p = ap.periapsis { t.orbitAchieved = p > 140_000 }
         return t
     }

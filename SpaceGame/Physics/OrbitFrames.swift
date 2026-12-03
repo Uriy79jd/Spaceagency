@@ -174,6 +174,10 @@ enum GuidanceTuning {
     static let boosterRCSQMax = 3000.0         // Pa: above this the air holds it engine-first, RCS stands down
     static let boosterRCSSelect = 0.6          // fire ports giving ≥ 60 % of the best torque per newton
     static let boosterRCSMinDuty = 0.08
+    static let slewQ = 500.0                   // Pa: above this the attitude command slews at most slewRate
+    static let slewRate = 1.5 * Double.pi / 180
+    static let gridFinQMin = 400.0             // Pa: below this the grid fins have too little bite to steer
+    static let gridFinAuthority = 0.01         // rad/s², planning value for the turn-rate brake when the fins steer
     static let fmhLimit = 1135.0
 
     static func interp(_ table: [(Double, Double)], _ x: Double) -> Double {

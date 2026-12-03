@@ -122,6 +122,8 @@ extension FlightSim {
             }
         case "done":
             if let ub = bodyU { holdAttitude(ub) }
+        case "breakup":
+            controlNone()
         default:
             break
         }
