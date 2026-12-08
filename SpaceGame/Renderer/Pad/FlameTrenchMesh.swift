@@ -111,9 +111,10 @@ enum FlameTrenchMesh {
         // the ribs: one curved pipe mesh per direction, instanced across the trench
         for s in [Float(-1), 1] {
             var g = PadInstanceGroup(name: s > 0 ? "deflector.ribs.east" : "deflector.ribs.west", mat: .ribSteel,
-                                     lod0: ribMesh(dir: s, radial: 10, samples: 44), lod1: ribMesh(dir: s, radial: 5, samples: 14))
+                                     lod0: ribMesh(dir: s, radial: 8, samples: 30), lod1: ribMesh(dir: s, radial: 4, samples: 12))
             g.supportPieces = ["deflector.manifold", "trench.floor.mid", s > 0 ? "trench.floor.east" : "trench.floor.west"]
-            g.lodNear = 140; g.lodFar = 700
+            g.lodNear = 90; g.lodFar = 700
+            g.castsShadow = false                       // deep in the trench (the walls / plinth shade it)
             let n = ribCount
             let z0: Float = -Float(n - 1) * ribPitch * 0.5
             for i in 0..<n {
