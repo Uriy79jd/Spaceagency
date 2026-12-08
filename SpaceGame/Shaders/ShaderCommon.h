@@ -127,6 +127,15 @@ struct ParticleSimUniforms {
     float4 wind;             // xyz wind velocity (world, m/s) that drifting gas/steam relaxes toward
 };
 
+// One instanced pad member (launch tower lattice, stair treads, deflector ribs, bolts, fence; Renderer+Pad.swift).
+// Mirrors PadInstanceXform in Renderer/ShaderTypes.swift (112 bytes).
+struct PadInstanceXform {
+    float4x4 model;          // unit member → pad frame (scale × rotation × translation)
+    float4 n0;               // xyz normal-matrix column 0, w member length (m): uv.y (0…1 along) → metres
+    float4 n1;               // xyz column 1, w member width (m): uv.x → metres
+    float4 n2;               // xyz column 2, w unused
+};
+
 struct VertexIn {
     float4 position [[attribute(0)]];
     float4 normal   [[attribute(1)]];

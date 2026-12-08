@@ -38,6 +38,14 @@ struct DrawUniforms {
     var extra = Vec4.zero
 }
 
+/// One instanced pad member. Must match `PadInstanceXform` in ShaderCommon.h (float4x4 + 3 × float4 = 112 bytes).
+struct PadInstanceXform {
+    var model = matrix_identity_float4x4
+    var n0 = Vec4.zero          // xyz normal-matrix column 0, w member length (m)
+    var n1 = Vec4.zero          // xyz column 1, w member width (m)
+    var n2 = Vec4.zero          // xyz column 2
+}
+
 struct PlumeUniforms {
     var exitPos = Vec4.zero
     var axis = Vec4.zero

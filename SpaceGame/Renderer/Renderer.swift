@@ -109,7 +109,14 @@ final class Renderer: NSObject, MTKViewDelegate {
     // scene meshes
     var hangarMeshes: [GPUMesh] = []
     var siteMeshes: [GPUMesh] = []
-    var launchPadMeshes: [GPUMesh] = []                  // TSR launch pad (pad frame, drawn at LaunchPadSite.center)
+    // TSR launch pad (Renderer+Pad.swift): static batches by material / mover, instanced member groups, mover pivots
+    var padBatches: [PadGPUBatch] = []
+    var padGroups: [PadGPUGroup] = []
+    var padPivots: [PadMover: (point: Vec3, axis: Vec3)] = [:]
+    var padInstancedPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var padInstancedShadowPipeline: MTLRenderPipelineState?
+    var padTextures: [MTLTexture] = []                   // brushed_concrete_2 diff / nor_gl / arm (Poly Haven, CC0)
+    var padRestorePipeline: MTLRenderPipelineState?      // the PBR / shadow PSO to go back to after the instanced draws
     var terrain: PlanetTerrain?                       // whole-world terrain (TSR only), replaces the flat .field planes
     var terrainPipelines: [Int: MTLRenderPipelineState?] = [:]
     private var ocean: PlanetOcean?                           // ocean surface (TSR only): wet terrain patches at sea level + near wave grid
@@ -441,6 +448,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         sp.depthAttachment.clearDepth = 1
         if shadowNeeded, let pso = shadowPipeline, let enc = cb.makeRenderCommandEncoder(descriptor: sp) {
             enc.setRenderPipelineState(pso)
+            padRestorePipeline = pso                       // Renderer+Pad switches to its instanced PSO and back
             enc.setDepthStencilState(depthShadow)
             enc.setFrontFacing(.counterClockwise)
             enc.setCullMode(.none)
@@ -503,6 +511,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setFragmentTexture(shadowMap, index: 0)
             enc.setFragmentTexture(envSpec, index: 1)
             enc.setFragmentTexture(materialDetailTex, index: 2)
+            bindPadTextures(enc)                           // pad concrete (PBR kind 16): textures 3…5
+            padRestorePipeline = pso
             drawScene(enc, fs: fs, shadowPass: false)
             // whole-world terrain (TSR): cube-sphere patches, each drawn camera-relative (double offset on the CPU)
             if outdoor, let ec = fs.earthCentre, let tr = terrain, let tpso = terrainPipeline(samples: msaa) {

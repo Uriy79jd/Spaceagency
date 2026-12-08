@@ -27,6 +27,38 @@ vertex PBRVOut pbrVertex(VertexIn in [[stage_in]],
     return o;
 }
 
+// Instanced pad members (Renderer+Pad.swift): the unit member mesh goes through its instance transform into the pad
+// frame, then the draw's model (pad → camera-relative). uv is rescaled to metres so the procedural materials tile
+// at their real size on members of any length.
+vertex PBRVOut pbrVertexInstanced(VertexIn in [[stage_in]],
+                                  constant FrameUniforms& f [[buffer(1)]],
+                                  constant DrawUniforms& d [[buffer(2)]],
+                                  const device PadInstanceXform* inst [[buffer(4)]],
+                                  uint iid [[instance_id]]) {
+    PBRVOut o;
+    PadInstanceXform x = inst[iid];
+    float4 lp = x.model * float4(in.position.xyz, 1.0);
+    float4 wp = d.model * lp;
+    float3 nl = float3x3(x.n0.xyz, x.n1.xyz, x.n2.xyz) * in.normal.xyz;
+    o.position = f.viewProj * wp;
+    o.worldPos = wp.xyz;
+    o.normal = normalize((d.normalMatrix * float4(nl, 0.0)).xyz);
+    o.uv = float4(in.uv.x * x.n1.w, in.uv.y * x.n0.w, in.uv.z, in.uv.w);
+    o.shadowPos = f.lightViewProj * wp;
+    o.ao = in.position.w;
+    o.detail = in.normal.w;
+    o.localPos = lp.xyz;
+    return o;
+}
+
+vertex float4 shadowVertexInstanced(VertexIn in [[stage_in]],
+                                    constant FrameUniforms& f [[buffer(1)]],
+                                    constant DrawUniforms& d [[buffer(2)]],
+                                    const device PadInstanceXform* inst [[buffer(4)]],
+                                    uint iid [[instance_id]]) {
+    return f.lightViewProj * (d.model * (inst[iid].model * float4(in.position.xyz, 1.0)));
+}
+
 vertex float4 shadowVertex(VertexIn in [[stage_in]],
                            constant FrameUniforms& f [[buffer(1)]],
                            constant DrawUniforms& d [[buffer(2)]]) {
@@ -106,7 +138,10 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
                             constant DrawUniforms& d [[buffer(2)]],
                             depth2d<float> shadowMap [[texture(0)]],
                             texturecube<float> envMap [[texture(1)]],
-                            texture2d<float> detailTex [[texture(2)]]) {
+                            texture2d<float> detailTex [[texture(2)]],
+                            texture2d<float> padDiff [[texture(3)]],
+                            texture2d<float> padNor [[texture(4)]],
+                            texture2d<float> padArm [[texture(5)]]) {
     constexpr sampler envS(filter::linear, mip_filter::linear);
     constexpr sampler detS(filter::linear, mip_filter::linear, address::repeat);
     // flat site meshes fade out (screen-door dither) as the camera climbs onto the round Earth
@@ -128,6 +163,8 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
     m.emissive = float3(0.0);
 
     float h = 0.0;           // bump height (metres-ish)
+    bool mapN = false;       // a normal-mapped material (pad concrete) sets its final normal directly
+    float3 mapNrm = Ng;
     float2 uv = in.uv.xy;
 
     if (kind == 1) {
@@ -409,9 +446,102 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         float lc = detailTex.sample(detS, float2(horiz, p.y) * 0.11).g;
         m.albedo *= 1.0 - 0.4 * lc;
         h -= lc * 0.004;
+    } else if (kind == 15 || kind == 17) {
+        // ---- weathered hot-dip galvanized steel (launch tower lattice, deck, gratings): spangle, zinc patina
+        //      washes, rust runs from the bolted nodes, darker where the exhaust / salt air stains it ----
+        if (kind == 17) {
+            // far impostor of the lattice: four face quads, members rebuilt procedurally (uv.x across 0…w, uv.y up,
+            // uv.z face width, uv.w bay height); everything between them is discarded (alpha test)
+            float w = max(in.uv.z, 1.0), bayH = max(in.uv.w, 1.0);
+            float u = in.uv.x, v = in.uv.y;
+            float fpx = max(fwidth(u), 0.02) * 0.8;
+            float colM = step(min(u, w - u), 1.1 + fpx);
+            float t = fract((v - 0.6) / bayH);
+            float girt = step(min(t, 1.0 - t) * bayH, 0.32 + fpx) + step(abs(t - 0.5) * bayH, 0.24 + fpx);
+            float s1 = u / w;
+            float diag = step(min(abs(s1 - t), abs(s1 - (1.0 - t))) * w, 0.36 + fpx * 1.5);
+            if (colM + girt + diag < 0.5) discard_fragment();
+        }
+        float3 p = wpAbs;
+        float span = vnoise2(float2(uv.x * 9.0, uv.y * 9.0) + p.xz * 0.3);
+        float patina = fbm2(float2(p.x + p.z, p.y * 0.35) * 0.6, 4);
+        float runs = fbm2(float2((p.x + p.z) * 3.1, p.y * 0.18), 3);
+        m.albedo *= 0.86 + 0.22 * span;
+        m.albedo = mix(m.albedo, float3(0.74, 0.75, 0.74), smoothstep(0.55, 0.8, patina) * 0.45);    // white zinc bloom
+        float rust = smoothstep(0.68, 0.86, runs) * (0.4 + 0.6 * smoothstep(0.5, 0.8, patina));
+        m.albedo = mix(m.albedo, float3(0.36, 0.20, 0.10), rust * 0.55);
+        m.metallic = mix(m.metallic, 0.2, rust * 0.8 + smoothstep(0.55, 0.8, patina) * 0.4);
+        m.rough = clamp(m.rough + 0.18 * (patina - 0.5) + 0.25 * rust, 0.25, 0.9);
+        h += (span - 0.5) * 0.0008;
+    } else if (kind == 16) {
+        // ---- pad concrete: Poly Haven brushed_concrete_2 (CC0, 2.5 m tile; work/polyhaven/MANIFEST.md), planar
+        //      projected on the dominant axis, tinted per part (baseColor / its neutral grey), formwork panel seams on
+        //      walls, deluge wetness (extra.z), soot / scorch from the plume ----
+        float3 p = wpAbs;
+        float3 an = abs(Ng);
+        float2 tuv; float3 T; float3 B;
+        if (an.y > an.x && an.y > an.z) { tuv = p.xz; T = float3(1, 0, 0); B = float3(0, 0, Ng.y > 0.0 ? -1.0 : 1.0); }
+        else if (an.x > an.z) { tuv = float2(p.z, p.y); T = float3(0, 0, Ng.x > 0.0 ? -1.0 : 1.0); B = float3(0, 1, 0); }
+        else { tuv = float2(p.x, p.y); T = float3(Ng.z > 0.0 ? 1.0 : -1.0, 0, 0); B = float3(0, 1, 0); }
+        tuv /= 2.5;
+        constexpr sampler texS(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
+        float3 dif = padDiff.sample(texS, tuv).rgb;
+        float3 arm = padArm.sample(texS, tuv).rgb;
+        float3 nt = padNor.sample(texS, tuv).xyz * 2.0 - 1.0;
+        // macro variation so the 2.5 m tile never reads as a repeat
+        float mac = fbm2(p.xz * 0.045 + p.y * 0.03, 3);
+        m.albedo = dif * (d.baseColor.rgb / 0.55) * (0.86 + 0.28 * mac);
+        m.ao *= mix(1.0, arm.r, 0.8);
+        m.rough = clamp(arm.g * (m.rough / 0.82), 0.3, 1.0);
+        m.metallic = 0.0;
+        float3 Nt = normalize(T * nt.x + B * nt.y + Ng * max(nt.z, 0.2));
+        float3 Ng2 = normalize(mix(Ng, Nt, 0.85));
+        // precast panel seams on the walls (4 m × 2.5 m), saw cuts on slabs every 5 m
+        if (an.y < 0.6) {
+            float sx = abs(fract((tuv.x * 2.5) / 4.0 + 0.5) - 0.5) * 4.0;
+            float sy = abs(fract((p.y + 10.0) / 2.5 + 0.5) - 0.5) * 2.5;
+            float seam = 1.0 - smoothstep(0.008, 0.02, min(sx, sy));
+            m.albedo *= 1.0 - 0.45 * seam; m.ao *= 1.0 - 0.4 * seam;
+            float streak = fbm2(float2((p.x + p.z) * 1.7, p.y * 0.15), 3);
+            m.albedo *= 0.88 + 0.2 * streak;                                      // rain / deluge streaks
+        } else {
+            float2 g = abs(fract(p.xz / 5.0 + 0.5) - 0.5) * 5.0;
+            float joint = 1.0 - smoothstep(0.006, 0.018, min(g.x, g.y));
+            m.albedo *= 1.0 - 0.5 * joint; m.ao *= 1.0 - 0.45 * joint;
+        }
+        // soot from the exhaust around the heat centre (the deflector / trench in the TSR) + live heat glow
+        float rr = length(p.xz - f.pad.xy);
+        float scorch = f.pad.w * (1.0 - smoothstep(6.0, 40.0, rr + (mac - 0.5) * 12.0));
+        m.albedo = mix(m.albedo, float3(0.05, 0.045, 0.04), clamp(scorch, 0.0, 0.85));
+        // deluge wetness: darker, glossy, puddles on flat ground; dries in patches
+        float wet = clamp(d.extra.z, 0.0, 1.0) * smoothstep(0.25, 0.6, fbm2(p.xz * 0.08, 3) + d.extra.z * 0.6);
+        float pud = wet * smoothstep(0.55, 0.75, fbm2(p.xz * 0.21 + 3.7, 3)) * smoothstep(0.85, 0.98, Ng.y);
+        m.albedo *= mix(1.0, 0.52, wet);
+        m.rough = mix(m.rough, 0.18, wet * 0.85);
+        m.rough = mix(m.rough, 0.04, pud);
+        Ng2 = normalize(mix(Ng2, Ng, pud));
+        mapNrm = Ng2; mapN = true;
+    } else if (kind == 18) {
+        // ---- water-cooled deflector steel (ribs, manifold): dark heat-tinted steel, streaked along the flow (x),
+        //      mineral scale, wet sheen while the deluge runs (extra.z) ----
+        float3 p = wpAbs;
+        float streak = fbm2(float2(p.x * 0.25, (p.z + p.y) * 7.0), 4);
+        float scale = smoothstep(0.6, 0.85, fbm2(p.xz * 0.6 + p.y * 0.3, 3));
+        m.albedo *= mix(float3(1.0), temperTint(0.35 + 0.5 * streak), 0.55);
+        m.albedo *= 0.75 + 0.35 * streak;
+        m.albedo = mix(m.albedo, float3(0.55, 0.53, 0.48), scale * 0.35);
+        m.rough = clamp(m.rough + 0.2 * (streak - 0.5) + 0.25 * scale, 0.2, 0.85);
+        float wet = clamp(d.extra.z, 0.0, 1.0);
+        m.albedo *= mix(1.0, 0.7, wet);
+        m.rough = mix(m.rough, 0.1, wet * 0.8);
+        float rr = length(p.xz - f.pad.xy);
+        float hot = f.pad.w * (1.0 - smoothstep(4.0, 30.0, rr));
+        m.albedo = mix(m.albedo, float3(0.06, 0.05, 0.045), hot * 0.6);
+        h += (streak - 0.5) * 0.001;
     }
 
     m.N = perturbNormal(Ng, in.worldPos, h);
+    if (mapN) m.N = mapNrm;
 
     float3 N = m.N;
     float NoV = clamp(dot(N, V), 1e-4, 1.0);

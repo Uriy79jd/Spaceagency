@@ -27,6 +27,10 @@ enum MaterialKind: Float {
     case water = 12             // flowing trench water (animated normals, fresnel)
     case landingPad = 13        // concrete with painted landing target
     case craftCryo = 14         // builder tank stainless skin: brushed + frost amount from DrawUniforms.extra.y (PBR.metal)
+    case galvanized = 15        // weathered hot-dip galvanized steel (launch tower lattice, deck): spangle, zinc patina, rust runs
+    case padConcrete = 16       // Poly Haven brushed_concrete_2 (CC0) textured concrete + deluge wetness (extra.z) + scorch
+    case latticeImpostor = 17   // far tower: alpha-tested procedural lattice on the four faces (uv = metres across / up)
+    case deflectorSteel = 18    // water-cooled deflector ribs / manifold: heat-tinted steel, wet sheen from extra.z
 }
 
 struct Material {

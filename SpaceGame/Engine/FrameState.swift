@@ -9,6 +9,17 @@ import simd
 import CoreGraphics
 import QuartzCore
 
+/// The TSR launch pad's moving parts and water for this frame (GameEngine+PadSequence → Renderer+Pad). 0 = engaged
+/// / dry, 1 = fully retracted / open / soaked.
+struct PadState {
+    var chopsticksOpen: Float = 0
+    var shipQD: Float = 0
+    var boosterQD: Float = 0
+    var bqdHood: Float = 0
+    var deluge: Float = 0                       // water flow 0..1 (drives the wet sheen on the ribs live)
+    var wetness: Float = 0                      // concrete / steel wetness 0..1 (rises with the flow, dries over minutes)
+}
+
 /// Reentry heating of one vehicle body: surface glow on its own meshes (ReentryHeat.metal, every draw of the body)
 /// + the thin windward bow shock (Plasma.metal). Camera-relative positions.
 struct PlasmaInstance {
@@ -155,6 +166,7 @@ struct FrameState {
     // BUILDER / builder craft in flight
     var craftDraws: [CraftDraw] = []
     var bay: BayState? = nil                      // Mega Bay (drawn on the McGregor site whenever it is)
+    var pad = PadState()                          // TSR launch pad movers + deluge wetness
     var welds: [WeldFX] = []                      // world positions; renderer draws the glowing seam rings
 }
 
