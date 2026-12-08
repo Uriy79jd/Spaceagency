@@ -14,7 +14,7 @@ enum OrbitFrames {
     static let earthRate = 7.2921159e-5
     static let padLatitude = 25.9970 * Double.pi / 180      // Starbase, South Texas
     static let padLongitude = -97.1570 * Double.pi / 180
-    static let mountHeight = 6.0                            // booster heat-shield plane on the launch mount
+    static let mountHeight = LaunchMount.seatHeight         // booster aft plane on the hold-down clamps (18.0 m, Pad B mount)
     static let up0 = DVec3(cos(padLatitude), 0, sin(padLatitude))
     static let east0 = DVec3(0, 1, 0)
     static let north0 = DVec3(-sin(padLatitude), 0, cos(padLatitude))

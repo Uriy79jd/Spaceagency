@@ -88,6 +88,7 @@ enum FlightGround {
     static func contact(_ b: FlightBody, time t: Double, extAccel: DVec3 = .zero) -> Result {
         var res = Result()
         // highest ground is ~1.5 km: skip the terrain queries while the whole body is well above it
+        // (the launch mount tops out at OrbitFrames.mountHeight, far below that)
         if b.altitude - b.length > 2_000 { return res }
         let m = b.mass, com = b.com, I = b.inertia
         let qInv = b.orientation.inverse
@@ -106,9 +107,14 @@ enum FlightGround {
             for pb in contactPoints(s) {
                 let pW = b.toWorld(pb)
                 let q = earthFixed(pW, time: t)
-                let clr = PlanetSurface.groundClearance(q)
+                var clr = PlanetSurface.groundClearance(q)
+                var nE: DVec3? = nil
+                // the launch mount (plinth deck + hold-down clamp ring) is solid ground too: the stack stands on it
+                let local: DVec3 = q - DVec3(0, OrbitFrames.earthRadius, 0)
+                if let m = LaunchMount.contact(local), m.clearance < clr { clr = m.clearance; nE = m.normal }
                 if clr >= 0 { continue }
-                hits.append((pb, pW, clr, eciVector(PlanetSurface.groundNormal(q / simd_length(q)), time: t), rs))
+                let nrm: DVec3 = nE ?? PlanetSurface.groundNormal(q / simd_length(q))
+                hits.append((pb, pW, clr, eciVector(nrm, time: t), rs))
             }
         }
         if hits.isEmpty { b.contactApproach = 0; return res }
