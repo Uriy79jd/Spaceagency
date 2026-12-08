@@ -336,6 +336,7 @@ extension FlightSim {
             cmdDir = mx.direction
         }
         for t in thrusters { t.duty = 0 }
+        settleLiquidAfterSkip()                         // FlightSim+Propulsion: no slosh kick on the way off rails
         updateOrbits()
     }
 }
@@ -358,6 +359,13 @@ enum OrbitTuning {
     static let fineWindow = 2.0
     /// Seconds before ignition the burn attitude is refreshed from the propagated node state.
     static let nodeRefresh = 1.0
+    /// Node coast: above this rate (rad/s) the autopilot only damps the rates; ignition needs the nose within
+    /// ignitionAlign (rad) of the burn direction and the rate under ignitionRate, else waits up to ignitionSlip (s)
+    /// past the ignition time and then re-plans the node.
+    static let detumbleRate = 0.05
+    static let ignitionAlign = 0.087
+    static let ignitionRate = 0.02
+    static let ignitionSlip = 20.0
     /// Equivalent full-impulse time (s at minimum throttle) of one engine start + shutdown: the minimum impulse bit
     /// (measured on the RVac stage: ≈ 1.7 m/s on 92 t; this gives ≈ 2 m/s).
     static let impulseBitTime = 0.15

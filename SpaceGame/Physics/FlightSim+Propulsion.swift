@@ -25,7 +25,10 @@ final class FlightPropulsionState: PropellantMassSource {
     /// Segments whose engines are switched onto their header tanks (landing).
     var headerFeed = Set<String>()
 
-    struct Kinematics { var velocity: DVec3; var com: DVec3; var omega: DVec3 }
+    /// Last physics step's motion per segment (the slosh model differentiates it into accelerations). `time` lets
+    /// updateLiquid reject a sample that is not exactly one step old (rails warp, a teleport): differencing across a
+    /// time skip reads the orbit's whole Δv as one step's acceleration and slams the liquid into the wall.
+    struct Kinematics { var velocity: DVec3; var com: DVec3; var omega: DVec3; var time: Double }
     var kinematics: [ObjectIdentifier: Kinematics] = [:]
     var held = Set<String>()                 // engines whose start is waiting for an ullage settle (event edges)
     var cutoffs: [String: Int] = [:]         // depletion cutoffs / gas failures already reported, per engine
@@ -200,9 +203,11 @@ extension FlightSim {
     private func updateLiquid(_ b: FlightBody, _ seg: FlightSegment, _ dt: Double) {
         let key = ObjectIdentifier(seg)
         let comW = b.comWorld
-        let now = FlightPropulsionState.Kinematics(velocity: b.velocity, com: comW, omega: b.omega)
+        let now = FlightPropulsionState.Kinematics(velocity: b.velocity, com: comW, omega: b.omega, time: time)
         guard let k = propulsion.kinematics[key] else { propulsion.kinematics[key] = now; return }
         propulsion.kinematics[key] = now
+        let gap: Double = time - k.time
+        if abs(gap - dt) > 0.5 * dt { return }          // not one step apart (rails / skip): reseeded, no slosh input
         // the integrator's own gravity (patched conic + J2, FlightSim+Orbit): J2 ≈ 0.015 m/s² at LEO is the size of an
         // RCS ullage push, so plain −μr/r³ here would read as a phantom ullage / anti-ullage force
         let g: DVec3 = gravityForce(b, k.com, mass: 1)
@@ -226,6 +231,28 @@ extension FlightSim {
             let input = SloshInput(axial: aT.y, lateral: SIMD2<Double>(aT.x, aT.z), linearLateral: SIMD2<Double>(aL.x, aL.z), rate: wT)
             SloshModel.step(&t.slosh, input: input, liquid: t.mass, radius: t.spec.radius, height: h, travel: t.travel,
                             baffles: t.spec.baffles, dt: dt)
+        }
+    }
+
+    /// Time skip (on-rails warp, or any jump that moves a body without the integrator): the liquid's relative motion
+    /// is damped out over the skipped time (free-drag time constant ≈ 20 s, rails steps are minutes), so the lateral
+    /// slosh and the bulk's axial speed are zeroed; where the bulk floats (u) is kept. The motion history is reseeded
+    /// so the next physics step does not difference across the skip. Generic: every body, any craft, autopilot or not.
+    func settleLiquidAfterSkip() {
+        for b in bodies {
+            for seg in b.segments where !seg.tanks.isEmpty {
+                for t in seg.tanks {
+                    t.slosh.q = .zero
+                    t.slosh.qDot = .zero
+                    t.slosh.uDot = 0
+                    t.slosh.force = .zero
+                    t.slosh.springForce = .zero
+                    t.slosh.recentAxial = 0
+                    t.slosh.rebounded = true
+                }
+                let comW: DVec3 = b.comWorld
+                propulsion.kinematics[ObjectIdentifier(seg)] = FlightPropulsionState.Kinematics(velocity: b.velocity, com: comW, omega: b.omega, time: time)
+            }
         }
     }
 

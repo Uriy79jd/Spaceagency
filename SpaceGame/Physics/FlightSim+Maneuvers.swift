@@ -34,6 +34,8 @@ struct ManeuverExecution: Equatable {
     var delivered = DVec3.zero
     /// Phase the autopilot returns to when the burn (and its follow-ups) are done.
     var returnPhase = "done"
+    /// What the player asked for (re-planned from it when a tumble makes the vehicle miss the window; nil: follow-up).
+    var request: ManeuverRequest? = nil
 }
 
 extension FlightSim {
@@ -90,6 +92,7 @@ extension FlightSim {
             if phase == "nodeCoast" { finishManeuverPhase() }
             let avail: Double = ctx.vehicle.deltaVAvailable
             var exec = ManeuverExecution(node: n)
+            exec.request = req
             exec.direction = n.deltaVMagnitude > 1e-6 ? simd_normalize(n.deltaV) : simd_act(controlledBody.orientation, DVec3(0, 1, 0))
             maneuver = exec
             let short: String = n.totalDeltaV > avail ? String(format: " (only %.0f m/s in the stage)", avail) : ""
@@ -176,8 +179,33 @@ extension FlightSim {
             }
             let tIgn: Double = mx.node.startTime - OrbitTuning.ignitionLead
             let ullage: Bool = time >= tIgn - OrbitTuning.ullageWindow
-            attitudeControl(b, slewTarget(b, toward: mx.direction), dt, ullage: ullage)
-            if time >= tIgn && !lead.isEmpty {
+            // detumble first: above detumbleRate only damp the rates (RCS; the PD toward the current nose is pure rate
+            // damping), then slew. Ignition waits for the burn attitude; never fire off-axis.
+            let rate: Double = simd_length(b.omega)
+            let nose: DVec3 = simd_act(b.orientation, DVec3(0, 1, 0))
+            let cosErr: Double = clampd(simd_dot(nose, mx.direction), -1, 1)
+            let alignErr: Double = acos(cosErr)
+            if rate > OrbitTuning.detumbleRate {
+                attitudeControl(b, nose, dt, ullage: false)
+            } else {
+                attitudeControl(b, slewTarget(b, toward: mx.direction), dt, ullage: ullage)
+            }
+            let ready: Bool = alignErr < OrbitTuning.ignitionAlign && rate < OrbitTuning.ignitionRate
+            if time >= tIgn && !ready && !lead.isEmpty && time > tIgn + OrbitTuning.ignitionSlip {
+                // the window went by while the vehicle was still turning / tumbling: plan it again
+                maneuver = nil
+                if let req = mx.request {
+                    event("replan", mx.node.kind.title + String(format: ": off the burn attitude at ignition (%.0f°, %.2f°/s), re-planning", alignErr * 180 / Double.pi, rate * 180 / Double.pi))
+                    maneuver = mx
+                    if case .success = planManeuver(req), executeManeuver() { return }
+                    maneuver = nil
+                } else {
+                    event("replan", mx.node.kind.title + ": off the burn attitude at ignition, burn skipped: plan it again")
+                }
+                finishManeuverPhase()
+                return
+            }
+            if time >= tIgn && ready && !lead.isEmpty {
                 for e in lead {
                     e.sim.throttleCmd = max(mx.node.throttle, e.sim.def.minThrottle)
                     if e.sim.phase == .safed || e.sim.phase == .purge || e.sim.phase == .shutdown { e.sim.requestRelight() }

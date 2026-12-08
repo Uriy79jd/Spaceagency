@@ -340,6 +340,8 @@ let arg = CommandLine.arguments.dropFirst().first
 if arg == "checks" {
     runChecks()
     rigidChecks()
+} else if arg == "warp" {
+    runWarpRepro()
 } else if arg != "orbit" && arg != "missions" {
     runCases(arg)
     if arg == nil { runChecks(); rigidChecks() }
