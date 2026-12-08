@@ -65,6 +65,7 @@ extension GameEngine {
         f.waveOrigin = LaunchPadSite.center
         f.applyStructuralBreakups(GameSettings.structuralBreakups)
         tsr = f
+        resetPadSequence()
         sim = f.engines[0].sim
         tsrFocus = nil
         ui.tsrMarkers = []
@@ -77,7 +78,9 @@ extension GameEngine {
         frameCamera()
     }
 
-    func tsrLaunch() { tsr?.launch() }
+    /// Launch (TSR): starts the pad terminal count (GameEngine+PadSequence), which calls FlightSim.launch() at the
+    /// engine-start lead before T−0; a second tap during the count skips to T−6.
+    func tsrLaunch() { if let f = tsr { padLaunchPressed(f) } }
 
     /// Settings → Structural breakups changed: applied to the live flight at once (and to every new one, resetTSR).
     func applyFlightSettings() { tsr?.applyStructuralBreakups(GameSettings.structuralBreakups) }

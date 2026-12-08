@@ -18,9 +18,7 @@ extension Renderer {
         for part in TestSiteMesh.buildSite() + TV1SiteMesh.build() {
             if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { siteMeshes.append(m) }
         }
-        for part in LaunchPadMesh.build() {
-            if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { launchPadMeshes.append(m) }
-        }
+        buildPad()                                         // Renderer+Pad: the Pad B launch complex
         for comp in engine.tsrModel.all {
             var ms: [GPUMesh] = []
             for part in comp.parts {

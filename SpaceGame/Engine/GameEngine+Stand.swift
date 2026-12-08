@@ -81,7 +81,7 @@ extension GameEngine {
     }
 
     func configureImpingementSurfaces() {
-        if tsrMode { impingement.surfaces = [.plane(point: DVec3(0, 0, 0), normal: DVec3(0, 1, 0))]; return }
+        if tsrMode { impingement.surfaces = padImpingementSurfaces(); return }    // Pad B trench / piers / deflector
         impingement.surfaces = outdoor ? TestSiteMesh.impingementSurfaces()
                                        : [.plane(point: DVec3(0, 0, 0), normal: DVec3(0, 1, 0))]
     }

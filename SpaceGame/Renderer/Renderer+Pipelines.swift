@@ -14,7 +14,7 @@ extension Renderer {
     // MARK: failure bookkeeping (setup / lazy creation only, never per frame once a result is cached)
 
     /// Log a resource failure once per key.
-    private func logOnce(_ key: String, _ message: String) {
+    func logOnce(_ key: String, _ message: String) {
         guard !loggedFailures.contains(key) else { return }
         loggedFailures.insert(key)
         print("[Renderer] \(message)")
@@ -45,7 +45,7 @@ extension Renderer {
 
     private func fn(_ name: String) -> MTLFunction? { library.makeFunction(name: name) }
 
-    private func makeRender(_ v: String, _ f: String?, colors: [MTLPixelFormat], depth: MTLPixelFormat, samples: Int = 1,
+    func makeRender(_ v: String, _ f: String?, colors: [MTLPixelFormat], depth: MTLPixelFormat, samples: Int = 1,
                             vertexDesc: Bool = false, configure: ((MTLRenderPipelineDescriptor) -> Void)? = nil) -> MTLRenderPipelineState? {
         let d = MTLRenderPipelineDescriptor()
         guard let vf = fn(v) else {

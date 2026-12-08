@@ -66,7 +66,10 @@ extension FlightSim {
         waterDamage(b)
         // everything but the contact, as an ECI acceleration: friction / rolling resistance hold against it
         let extAccel = (F + simd_act(b.orientation, fng) + wr.force) / m
-        let gc = FlightGround.contact(b, time: time, extAccel: extAccel)
+        // the body state entering integrate is the state at time − dt (`step` advanced the clock first): the contact
+        // must map it into the Earth-fixed frame at THAT time, or the ground sits ω⊕·R·dt ≈ 8 m east of the body
+        // (harmless on open terrain, wrong on the 9 m clamp ring of the launch mount)
+        let gc = FlightGround.contact(b, time: time - dt, extAccel: extAccel)
         crashImpacts(b, ground: gc)                     // per-section impact speeds → partFailed(.impact) (FlightSim+Crash)
         if gc.touching {
             if !b.landed { event("impact", b.name + String(format: " touched down at %.1f m/s", gc.impactSpeed)) }

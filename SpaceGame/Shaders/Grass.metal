@@ -27,6 +27,8 @@ inline bool onConcrete(float2 p) {
     if (p.x > 14.0 && p.x < 70.0 && abs(p.y) < 8.0) return true;                  // road bay → stand
     if (p.x > -421.0 && p.x < -369.0 && abs(p.y) < 21.0) return true;            // TV-1 pad + trench
     if (abs(p.x + 400.0) < 16.0 && abs(p.y + 300.0) < 16.0) return true;          // landing zone
+    if (p.x > -492.0 && p.x < -308.0 && p.y > 62.0 && p.y < 156.0) return true;   // TSR pad apron + trench (LaunchPadLayout)
+    if (p.x > -302.0 && p.x < -250.0 && p.y > 58.0 && p.y < 104.0) return true;   // GSE tank farm slab
     return false;
 }
 

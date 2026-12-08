@@ -35,6 +35,7 @@ struct SynthControl: Equatable {
     var air: Float = 1           // ambient pressure / sea level
     var ground: Float = 0        // ground-reflection factor
     var distanceGain: Float = 1
+    var deluge: Float = 0        // pad deluge level 0..1 (SynthDSP 6b)
     var master: Float = 1        // sound on / off (smoothed on the render side)
     var sfxVolume: Float = 1     // Settings SFX slider 0..1
     var musicVolume: Float = 0.6 // Settings music slider 0..1
