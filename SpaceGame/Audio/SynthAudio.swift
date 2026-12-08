@@ -12,6 +12,7 @@ struct SynthParams {
     var ignitionEvents: Int = 0
     var popEvents: Int = 0
     var distanceGain: Float = 1
+    var deluge: Float = 0        // pad deluge water flow × proximity 0..1 (rumble + spray hiss)
 }
 
 /// Audio engine: real static-fire samples (startup one-shot → seamless mainstage loop) layered over a
@@ -171,6 +172,7 @@ final class SynthAudio {
             c.air = p.air
             c.ground = p.ground
             c.distanceGain = p.distanceGain
+            c.deluge = p.deluge
         }
     }
 }
@@ -186,6 +188,8 @@ private final class WeakSynthAudio: @unchecked Sendable {
 private struct SynthDSPState {
     // smoothed controls
     var vent: Float = 0, rpm: Float = 0, comb: Float = 0, pc: Float = 0, air: Float = 1, ground: Float = 0, dist: Float = 1
+    // pad deluge: smoothed level, deep rumble (brown noise, 2-pole LP) + spray hiss (band-passed white noise)
+    var deluge: Float = 0, delBrown: Float = 0, delLP1: Float = 0, delLP2: Float = 0, delHP: Float = 0, delHPin: Float = 0, delBP: Float = 0
     var masterS: Float = 0
     var sfxS: Float = 1, musicVolS: Float = 0.6
     var primed = false
@@ -551,6 +555,22 @@ final class SynthDSP {
             out += roar * synthLevel * airLevel * 0.55
             // vacuum: only a faint structure-borne rumble remains
             out += rumble * synthLevel * (0.04 + 0.12 * air) * 0.5
+
+            // 6b. pad deluge (water-cooled deflector): deep turbulent rumble + broadband spray hiss, slow swell
+            s.deluge += (t.deluge - s.deluge) * kSlow * 0.25
+            if s.deluge > 0.001 {
+                let dn: Float = SynthDSP.noise(&s.seed)
+                s.delBrown = (s.delBrown + dn * 0.03) * 0.997
+                let aL: Float = min(1, twoPi * 95 * dt)
+                s.delLP1 += (s.delBrown * 5 - s.delLP1) * aL
+                s.delLP2 += (s.delLP1 - s.delLP2) * aL
+                s.delHP = 0.9 * (s.delHP + dn - s.delHPin)
+                s.delHPin = dn
+                let aB: Float = min(1, twoPi * 5200 * dt)
+                s.delBP += (s.delHP - s.delBP) * aB
+                let surge: Float = 0.85 + 0.15 * s.lpRoar2 * 4
+                out += (s.delLP2 * 0.9 * surge + s.delBP * 0.11) * s.deluge * airLevel
+            }
 
             // 7. ground reflection: slapback + low-end boost
             let delayed: Float = delayBuf[(s.delayIdx - delaySamples + delayCount) % delayCount]

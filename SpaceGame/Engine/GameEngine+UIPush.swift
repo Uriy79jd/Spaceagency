@@ -174,6 +174,12 @@ extension GameEngine {
         }
         let dist = Float(simd_length(camera.eye - (engineEntity?.position ?? mountPoint)))
         p.distanceGain = min(1.0, 14 / max(dist, 4))
+        if tsrMode && padState.deluge > 0.001 {
+            // the deluge is heard from the pad itself (not the engine): its own distance law, ~60 m reference
+            let dPad = Float(simd_length(camera.eye - LaunchPadSite.center))
+            p.deluge = padState.deluge * min(1, 60 / max(dPad, 20)) / max(p.distanceGain, 0.05)
+            p.deluge = min(p.deluge, 1.5)
+        }
         audio.update(p)
     }
 }

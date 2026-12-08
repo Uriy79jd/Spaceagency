@@ -64,6 +64,7 @@ extension GameEngine {
         let f = tsrPlan.map { FlightSim(design: $0.design) } ?? FlightSim()
         f.waveOrigin = LaunchPadSite.center
         tsr = f
+        resetPadSequence()
         sim = f.engines[0].sim
         tsrFocus = nil
         ui.tsrMarkers = []
@@ -76,7 +77,9 @@ extension GameEngine {
         frameCamera()
     }
 
-    func tsrLaunch() { tsr?.launch() }
+    /// Launch (TSR): starts the pad terminal count (GameEngine+PadSequence), which calls FlightSim.launch() at the
+    /// engine-start lead before T−0; a second tap during the count skips to T−6.
+    func tsrLaunch() { if let f = tsr { padLaunchPressed(f) } }
 
     func tsrPerform(_ action: FlightPartInfo.Action, on id: String) {
         guard let f = tsr else { return }

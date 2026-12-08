@@ -207,7 +207,14 @@ extension GameEngine {
         var u = TSRUIState()
         let t = f.snapshot()
         u.phase = TSRUIState.phaseName(f.phase)
-        if let tp = t.tPlus { u.clock = "T+ " + GameEngine.clock(tp) } else { u.clock = f.phase == "idle" ? "T- 00:00:05" : "T- 00:00:00" }
+        if let tp = t.tPlus {
+            u.clock = "T+ " + GameEngine.clock(tp)
+        } else if let c = padCount {
+            u.clock = "T- " + GameEngine.clock(max(c, 0).rounded(.up))                // pad terminal count
+            if f.phase == "idle" { u.phase = "TERMINAL COUNT" }
+        } else {
+            u.clock = f.phase == "idle" ? "T- 00:00:35" : "T- 00:00:00"
+        }
         u.stage = t.stage
         u.altitudeKm = t.altitude / 1000
         u.speed = t.speedInertial
@@ -236,10 +243,11 @@ extension GameEngine {
         u.skinLimitK = t.skinTempLimit.rounded()
         u.heatFluxKW = (t.heatFlux / 1000).rounded()
         u.peakHeatFluxKW = (t.peakHeatFlux / 1000).rounded()
-        u.events = f.events.suffix(7).map { (e: FlightEvent) -> String in
+        let simEvents: [String] = f.events.suffix(7).map { (e: FlightEvent) -> String in
             let ts = e.tPlus.map { String(format: "T+%03.0f", $0) } ?? "T-"
             return ts + "  " + e.text
         }
+        u.events = Array((padEvents + simEvents).suffix(7))                       // pad count events first
         u.parts = f.parts
         u.idle = f.phase == "idle"
         u.engineOn = f.engines.map { $0.sim.combustion > 0.05 }

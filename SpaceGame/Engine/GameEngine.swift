@@ -40,6 +40,12 @@ final class GameEngine {
     var tsrMode = false
     var tsr: FlightSim?
     var tsrWarp: Double = 1
+    // TSR pad terminal count + deluge (GameEngine+PadSequence)
+    var padCount: Double? = nil                  // seconds to liftoff while the terminal count runs
+    var padState = PadState()
+    var padEvents: [String] = []
+    var padSequenceSim: ObjectIdentifier? = nil
+    var padDelugeOffTimer = 0.0
     /// Body the camera follows / the player controls (FlightBody name); nil = the autopilot's active vehicle.
     var tsrFocus: String? = nil
     /// Builder craft flying instead of the preset TSR (nil = the TSR and its own model).
@@ -89,7 +95,7 @@ final class GameEngine {
     private static let buildings: [(String, DVec3, DVec3, DVec3, Double)] = [
         ("megabay", MegaBayMesh.center + DVec3(-23, 0, -25), MegaBayMesh.center + DVec3(23, 60, 25), MegaBayMesh.center + DVec3(0, 25, 0), 150),
         ("stand", DVec3(-12, 0, -9), DVec3(12, 48, 9), DVec3(0, 25, 0), 70),
-        ("tsrpad", LaunchPadSite.center + DVec3(-25, 0, -25), LaunchPadSite.center + DVec3(25, 30, 25), LaunchPadSite.center + DVec3(0, 15, 0), 140),
+        ("tsrpad", LaunchPadSite.center + DVec3(-32, 0, -32), LaunchPadSite.center + DVec3(32, 150, 22), LaunchPadSite.center + DVec3(0, 40, -6), 190),
     ]
 
     func pickBuilding(_ ray: Ray) -> String? {
@@ -403,6 +409,7 @@ final class GameEngine {
             let maxWarp = tsrMaxWarp(f)
             if tsrWarp > maxWarp { tsrSetWarp(maxWarp) }      // manual: no warp while burning / in the air
             if tsrWarp > 50 && f.canWarpOnRails { f.advanceOnRails(dt * tsrWarp) } else { f.advance(dt * tsrWarp) }   // FlightSim+Orbit
+            stepPadSequence(f, simDt: dt * tsrWarp, realDt: dt)                  // terminal count, arms, deluge
             for sp in f.takeSplashes() { emitSplash(sp) }
             emitTSRRCS(dt: dt, f)
             emitTSRVents(dt: dt, f)

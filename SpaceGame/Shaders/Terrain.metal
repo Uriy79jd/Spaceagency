@@ -166,6 +166,22 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         alb = mix(alb, scrub * 1.1, smoothstep(40.0, 300.0, h) * 0.6);
         alb = mix(alb, alpine, smoothstep(900.0, 1800.0, h));            // darker montane forest / meadow
         bump = 0.35;
+        // Boca Chica around the TSR launch complex (Renderer/Pad, fence x −100…158, z −62…54 in the pad frame): pale
+        // compacted sand flats with tyre tracks inside and ~150 m around the fence, broken by low green dune-scrub
+        // clumps that thicken outward (ref frost_ref_ren.png)
+        if (padW > 0.5) {
+            float2 lp = float2(n.x, n.z) * tp.earth.w;                    // pad-frame metres
+            float2 dq = abs(lp - float2(29.0, -4.0)) - float2(129.0, 58.0);
+            float dFence = length(max(dq, 0.0)) + min(max(dq.x, dq.y), 0.0);
+            float flats = 1.0 - smoothstep(40.0, 190.0, dFence + (dA.x - 0.5) * 70.0 + (macro - 0.5) * 90.0);
+            float clump = smoothstep(0.52, 0.66, fbm2(lp * 0.045, 3) + dA.x * 0.25) * smoothstep(-20.0, 60.0, dFence);
+            float3 flatSand = mix(float3(0.80, 0.74, 0.60), float3(0.72, 0.66, 0.52), smoothstep(0.3, 0.7, dA.x)) * mix(1.0, 0.94, macro);
+            float tracks = (1.0 - smoothstep(0.0, 1.2, abs(fract((lp.x + lp.y * 0.3) / 9.0) - 0.5) * 9.0 - 0.6)) * (1.0 - smoothstep(-5.0, 40.0, dFence)) * 0.12;
+            flatSand *= 1.0 - tracks;
+            float3 scrubGreen = mix(float3(0.21, 0.27, 0.11), float3(0.30, 0.31, 0.16), dA.x);
+            alb = mix(alb, mix(flatSand, scrubGreen, clump * 0.85), flats);
+            rough = mix(rough, 0.9, flats);
+        }
         // sand: the pad's dunes + beach, and a beach strip on every other coast
         float sandy = padW > 0.5 ? smoothstep(214.0, 232.0, xd) : 1.0 - smoothstep(1.5, 6.0, h + dA.x * 3.0);
         float duneGrass = padW > 0.5 ? smoothstep(222.0, 240.0, xd) * (1.0 - smoothstep(300.0, 322.0, xd)) : 0.0;

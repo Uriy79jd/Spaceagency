@@ -133,6 +133,17 @@ extension GameEngine {
                 f.thrustFraction = Float(s.thrust / s.def.thrustSeaLevelN)
                 f.vent = Float(s.vent)
             }
+            f.pad = padState
+            // particle flow / collisions around the deflector (deluge steam rides the representative plume's wall jet)
+            if let pose = fl.segmentPoses()[rep.segment.name] {
+                let exitW = tsrWorld(pose.position + simd_act(pose.orientation, rep.segment.toBody(rep.slot.exit) - rep.segment.offset))
+                let axis = simd_act(pose.orientation, s.gimbal.exhaustAxis)
+                let hit = s.impingement
+                let geo = EngineGeometry(exit: exitW, axis: axis, impingement: hit.hit ? hit.point : exitW + axis * 200,
+                                         rotation: pose.orientation, hit: hit)
+                f.particleSim = particleSimUniforms(geo: geo, sim: s)
+                f.particleSim.axis.w = 1
+            }
             tsrPlumes(fl, cam: cam, into: &f)
             tsrRCSJets(fl, cam: cam, into: &f)
             tsrPlasmas(fl, cam: cam, into: &f)

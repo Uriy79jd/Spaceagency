@@ -9,6 +9,7 @@ import simd
 
 let a = LaunchPadMesh.assembly()
 let (problems, checked) = a.connectivityReport()
+var problemsExtra = 0
 var tris = 0
 for p in a.pieces { tris += p.data.indices.count / 3 }
 var instTris = 0, nInst = 0
@@ -20,6 +21,33 @@ print("connectivity: \(checked) checked, \(problems.count) not touching their su
 for p in problems.prefix(200) { print("  FLOATING " + p) }
 if ProcessInfo.processInfo.environment["PAD_BOUNDS"] != nil {
     for p in a.pieces { let b = PadAssembly.bounds(p.data); print(String(format: "  bounds %@: (%.2f %.2f %.2f) – (%.2f %.2f %.2f)", p.name, b.lo.x, b.lo.y, b.lo.z, b.hi.x, b.hi.y, b.hi.z)) }
+}
+
+// the TSR standing on the clamps: release it with no thrust and let it settle (penalty contact, 50 Hz)
+do {
+    let f = FlightSim()
+    let b = f.stack
+    b.held = false
+    for _ in 0..<(50 * 6) { f.advance(0.02) }
+    let p = OrbitFrames.padPosition(b.position, time: f.time)
+    let sag = LaunchMount.seatHeight - p.y
+    print(String(format: "settle: released on the pad, aft plane at y %.3f m after 6 s (seat %.3f m, sag %.1f cm = clamp seat gap %.0f mm + contact spring), off-axis %.2f m",
+                 p.y, LaunchMount.seatHeight, sag * 100, LaunchMount.seatGap * 1000, (p.x * p.x + p.z * p.z).squareRoot()))
+    if sag > 0.06 || sag < 0 { print("  FLOATING/SUNK: the stack does not stand on the clamp ring"); problemsExtra += 1 }
+}
+// engine-start lead (GameEngine.padStartLead) vs the sim: launch() → liftoff
+do {
+    let f = FlightSim()
+    f.launch()
+    var tIgn: Double? = nil
+    while f.tLiftoff == nil && f.time < 20 {
+        f.advance(0.02)
+        if tIgn == nil, f.boosterEngines.contains(where: { $0.sim.combustion > 0.05 }) { tIgn = f.time }
+    }
+    let p = EngineStartProfile.fullFlow
+    let lead = p.chillFast + p.spin + p.preburner + p.mainIgnition + p.rampHold
+    print(String(format: "count: sim ignition event at T−%.2f s (deluge on), main-chamber light at T−%.2f s, liftoff %.2f s after launch(); padStartLead %.2f s",
+                 f.tLiftoff ?? -1, (f.tLiftoff ?? 0) - (tIgn ?? 0), f.tLiftoff ?? -1, lead))
 }
 
 if CommandLine.arguments.count > 2 && CommandLine.arguments[1] == "dump" {
@@ -42,4 +70,4 @@ if CommandLine.arguments.count > 2 && CommandLine.arguments[1] == "dump" {
     try! out.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
     print("dumped \(out.count / 37) triangles")
 }
-exit(problems.isEmpty ? 0 : 1)
+exit(problems.isEmpty && problemsExtra == 0 ? 0 : 1)
