@@ -77,6 +77,7 @@ extension Renderer {
             if let bay = fs.bay { drawBay(enc, bay, fs: fs, shadowPass: shadowPass, dither: dither) }
         }
         drawCraft(enc, fs: fs, shadowPass: shadowPass)
+        if !fs.debrisDraws.isEmpty { drawDebris(enc, fs: fs, shadowPass: shadowPass) }
         let nStackE = engine.tsrModel.engines.count
         let iStackRvac = 1 + nStackE + 2
         for (idx, model) in fs.stackDraws where idx < stackComponentMeshes.count {
@@ -219,6 +220,24 @@ extension Renderer {
         if !shadowPass && craftMeshes.count > 40 {
             let stale = craftMeshLastUse.filter { frameIndex - $0.value > 30 }.map { $0.key }
             for k in stale { craftMeshes[k] = nil; craftMeshLastUse[k] = nil }
+        }
+    }
+
+    /// Crash debris (Renderer/DebrisMesh.swift unit meshes, scaled per piece): hot pieces glow in patches.
+    private func drawDebris(_ enc: MTLRenderCommandEncoder, fs: FrameState, shadowPass: Bool) {
+        for d in fs.debrisDraws {
+            var entry = debrisMeshes[d.kind]
+            if entry == nil {
+                let (data, mat, twoSided) = DebrisMesh.build(d.kind)
+                if let m = GPUMesh(device: device, data: data, material: mat, castsShadow: true) {
+                    entry = (m, twoSided)
+                    debrisMeshes[d.kind] = entry
+                }
+            }
+            guard let (m, twoSided) = entry else { continue }
+            if twoSided && !shadowPass { enc.setCullMode(.none) }
+            drawMesh(enc, m, model: d.model, wallTemp: d.wallTemp)
+            if twoSided && !shadowPass { enc.setCullMode(.back) }
         }
     }
 

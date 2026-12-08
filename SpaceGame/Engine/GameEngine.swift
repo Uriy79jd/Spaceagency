@@ -145,6 +145,10 @@ final class GameEngine {
     private var patternTime = 0.0
     var farAxis = DVec3(0, -1, 0)
     var shakePhase = 0.0
+    // crashes (GameEngine+Crash.swift): effects, the flight they belong to, last sim time they advanced to
+    let crashFX = CrashFX()
+    var crashFlightID: ObjectIdentifier? = nil
+    var crashLastTime = 0.0
 
     // demo / screenshot mode
     let demoScreenshot: Bool
@@ -404,6 +408,7 @@ final class GameEngine {
             if tsrWarp > maxWarp { tsrSetWarp(maxWarp) }      // manual: no warp while burning / in the air
             if tsrWarp > 50 && f.canWarpOnRails { f.advanceOnRails(dt * tsrWarp) } else { f.advance(dt * tsrWarp) }   // FlightSim+Orbit
             for sp in f.takeSplashes() { emitSplash(sp) }
+            crashStep(f)                                      // crash events → effects / boom / haptic (GameEngine+Crash)
             emitTSRRCS(dt: dt, f)
             emitTSRVents(dt: dt, f)
             return

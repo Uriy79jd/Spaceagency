@@ -15,7 +15,8 @@ import Synchronization
 //   1. Continuous controls (`SynthControl`): a lock-free triple buffer. The producer writes its private back slot
 //      and publishes it with one atomic exchange (release); the render thread swaps the published slot in with one
 //      atomic exchange (acquire) at the start of each buffer, only when the dirty bit is set. Neither side waits.
-//   2. One-shot triggers (ignition / pop / click): monotonically increasing UInt32 counters. The producer bumps
+//   2. One-shot triggers (ignition / pop / click / boom; a boom's gain / size / distance ride in the controls,
+//      published just before the trigger): monotonically increasing UInt32 counters. The producer bumps
 //      them (release); the render thread compares with the last value it saw, so a trigger is never lost or doubled
 //      even if several land inside one buffer (they coalesce into one hit, which is what we want for a sound).
 //   3. UI one-shots: a single-producer / single-consumer ring of 16 Int32 codes with atomic head / tail. A full
@@ -39,11 +40,16 @@ struct SynthControl: Equatable {
     var musicVolume: Float = 0.6 // Settings music slider 0..1
     var musicTarget: Float = 0   // generative pad on / off (only used when no music tracks are bundled)
     var sampleRate: Float = 48_000
+    // crashes (GameEngine+Crash): the next boom's parameters (published before its .boom trigger) and the fire level
+    var boomGain: Float = 0      // 0..1.5 at the listener
+    var boomSize: Float = 0      // 0 small crack … 1 huge (longer, lower)
+    var boomDistance: Float = 0  // m: the air takes the top end off far away
+    var fire: Float = 0          // burning fireball / ground fire roar + crackle 0..1
 }
 
 /// One-shot kinds carried as counters.
 enum SynthTrigger: Int {
-    case ignition = 0, pop = 1, click = 2
+    case ignition = 0, pop = 1, click = 2, boom = 3
 }
 
 final class SynthControlBridge: @unchecked Sendable {
@@ -59,6 +65,7 @@ final class SynthControlBridge: @unchecked Sendable {
     private let ignitionCount = Atomic<UInt32>(0)
     private let popCount = Atomic<UInt32>(0)
     private let clickCount = Atomic<UInt32>(0)
+    private let boomCount = Atomic<UInt32>(0)
     /// Last counter values the render thread acted on (render thread only).
     private let seenCounts: UnsafeMutablePointer<UInt32>
 
@@ -82,8 +89,8 @@ final class SynthControlBridge: @unchecked Sendable {
         slots.initialize(repeating: initial, count: 3)
         consumerSlot = .allocate(capacity: 1)
         consumerSlot.initialize(to: 2)
-        seenCounts = .allocate(capacity: 3)
-        seenCounts.initialize(repeating: 0, count: 3)
+        seenCounts = .allocate(capacity: 4)
+        seenCounts.initialize(repeating: 0, count: 4)
         uiRing = .allocate(capacity: SynthControlBridge.uiCapacity)
         uiRing.initialize(repeating: -1, count: SynthControlBridge.uiCapacity)
         producer.withLock { st in
@@ -96,7 +103,7 @@ final class SynthControlBridge: @unchecked Sendable {
     deinit {
         slots.deinitialize(count: 3); slots.deallocate()
         consumerSlot.deinitialize(count: 1); consumerSlot.deallocate()
-        seenCounts.deinitialize(count: 3); seenCounts.deallocate()
+        seenCounts.deinitialize(count: 4); seenCounts.deallocate()
         uiRing.deinitialize(count: SynthControlBridge.uiCapacity); uiRing.deallocate()
     }
 
@@ -124,6 +131,7 @@ final class SynthControlBridge: @unchecked Sendable {
         case .ignition: _ = ignitionCount.wrappingAdd(1, ordering: .releasing)
         case .pop: _ = popCount.wrappingAdd(1, ordering: .releasing)
         case .click: _ = clickCount.wrappingAdd(1, ordering: .releasing)
+        case .boom: _ = boomCount.wrappingAdd(1, ordering: .releasing)
         }
     }
 
@@ -160,6 +168,7 @@ final class SynthControlBridge: @unchecked Sendable {
         case .ignition: now = ignitionCount.load(ordering: .acquiring)
         case .pop: now = popCount.load(ordering: .acquiring)
         case .click: now = clickCount.load(ordering: .acquiring)
+        case .boom: now = boomCount.load(ordering: .acquiring)
         }
         let i = t.rawValue
         if now == seenCounts[i] { return false }

@@ -155,6 +155,7 @@ extension GameEngine {
 
     /// Audio parameters, called every frame.
     func updateAudio() {
+        audio.setFire(crashFireLevel)                       // crash fires (GameEngine+Crash)
         guard let s = sim else {
             audio.update(SynthParams())
             return

@@ -339,6 +339,23 @@ extension Renderer {
             h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
             h.sourceAlphaBlendFactor = .zero; h.destinationAlphaBlendFactor = .one
         }
+        // crash effects (CrashFX.metal): the same premultiplied-over / additive blending as the particles
+        let transBlend: (MTLRenderPipelineDescriptor) -> Void = { d in
+            guard let c = d.colorAttachments[0] else { return }
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            guard let h = d.colorAttachments[1] else { return }
+            h.isBlendingEnabled = true
+            h.rgbBlendOperation = .add; h.alphaBlendOperation = .add
+            h.sourceRGBBlendFactor = .one; h.destinationRGBBlendFactor = .one
+            h.sourceAlphaBlendFactor = .zero; h.destinationAlphaBlendFactor = .one
+        }
+        crashSpritePipeline = makeRender("crashSpriteVertex", "crashSpriteFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat],
+                                         depth: .invalid, configure: transBlend)
+        crashDecalPipeline = makeRender("crashDecalVertex", "crashDecalFragment", colors: [Renderer.hdrFormat, Renderer.distortFormat],
+                                        depth: .invalid, configure: transBlend)
         compositePipeline = makeRender("fullscreenVertex", "compositeFragment", colors: [.rgba8Unorm], depth: .invalid)
         compositeDrawablePipeline = makeRender("fullscreenVertex", "compositeFragment", colors: [.bgra8Unorm], depth: .invalid)
         particleSpawnPipeline = makeCompute("particleSpawn")
@@ -390,6 +407,7 @@ extension Renderer {
             ("plasma trails", trailPipeline != nil),
             ("particles", particlePipeline != nil && particleSpawnPipeline != nil && particleUpdatePipeline != nil),
             ("translucent composite", transCompositePipeline != nil),
+            ("crash effects", crashSpritePipeline != nil && crashDecalPipeline != nil),
             ("clouds", cloudPipeline != nil && temporalPipeline != nil),
             ("nature ground", natureGroundPipeline != nil && natureGroundBuffer != nil),
             ("volumetric noise", noiseBasePipeline != nil && noiseDetailPipeline != nil),

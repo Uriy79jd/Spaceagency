@@ -73,6 +73,14 @@ final class Renderer: NSObject, MTKViewDelegate {
     static let trailMaxTrails = 6
     static let trailMaxPoints = 256
     var particlePipeline: MTLRenderPipelineState?
+    // crashes (Renderer+Crash.swift, Shaders/CrashFX.metal, Renderer/DebrisMesh.swift)
+    var crashSpritePipeline: MTLRenderPipelineState?
+    var crashDecalPipeline: MTLRenderPipelineState?
+    var crashSpriteBuffers: [MTLBuffer] = []
+    var crashSpriteBuffersTried = false
+    var crashDecalBuffers: [MTLBuffer] = []
+    var crashDecalBuffersTried = false
+    var debrisMeshes: [Int: (GPUMesh, Bool)] = [:]
     var compositePipeline: MTLRenderPipelineState?
     var compositeDrawablePipeline: MTLRenderPipelineState?
     var transCompositePipeline: MTLRenderPipelineState?
@@ -359,6 +367,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.plumeLight0Color = Vec4(c0, 1)
         fu.plumeLight1 = Vec4(fs.impingement + Vec3(0, 0.8, 0), 260 * bright * Float(pl.groundFactor))
         fu.plumeLight1Color = Vec4(1.0, 0.60, 0.62, 1)
+        applyCrashLight(&fu, fs)                // a crash fire outshining the ground light takes its slot (Renderer+Crash)
         fu.sky = Vec4(altKm, fs.vacuum ? 1 : 0, Float(fs.time.truncatingRemainder(dividingBy: 1000)), 1.0)
         fu.earthMisc = Vec4(1, 0, 0, 0)
         if let ec = fs.earthCentre {
@@ -843,6 +852,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentTexture(noiseBaseTex, index: 1)
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: pcap)
             }
+            // crash effects: ground effects, then the sorted sprites (over the particles)
+            if !fs.crashDecals.isEmpty || !fs.crashSprites.isEmpty {
+                drawCrashFX(enc, fs: fs, fu: &fu)
+            }
             enc.endEncoding()
         }
 
@@ -852,7 +865,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             let L = Float(pl.length)
             let zImp = pl.groundFactor > 0.02 ? Float(pl.impingementDistance) : L
             let mid = fs.plumeExit + fs.plumeAxis * (0.35 * min(L, zImp + 1))
-            let dist = anyPlume ? max(simd_length(mid), 2) : max(simd_length(fs.plumeExit), 5)
+            var dist = anyPlume ? max(simd_length(mid), 2) : max(simd_length(fs.plumeExit), 5)
+            if !anyPlume, let cd = fs.crashFocusDistance { dist = max(cd, 5) }   // a crash is what the layer shows
             // the sheath flickers: keep 40 % of the new frame (the shock core is not in this layer), clipped to its neighbourhood (no smear)
             // thin-air plume: smooth glow, so lean a little more on history to average the jittered march
             let ratioRep = pl.exitPressure / max(pl.ambientPressure, 1e-3)

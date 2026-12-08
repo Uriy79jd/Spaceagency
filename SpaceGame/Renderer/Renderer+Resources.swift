@@ -129,6 +129,9 @@ extension Renderer {
             engine.particles.reset()
         }
         engine.particles.rateScale = q.particleRate
+        // crash effects follow the particle budget (sprites: 768 / 1,152 / 1,536 on Low / Medium / High)
+        engine.crashFX.spriteCap = q.particleCap * 3 / 4
+        engine.crashFX.rate = Double(q.particleRate) * 0.5 + 0.5
         shadowValid = false
         targetSize = drawableSize
         builtQuality = quality

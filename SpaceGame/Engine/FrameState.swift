@@ -156,6 +156,22 @@ struct FrameState {
     var craftDraws: [CraftDraw] = []
     var bay: BayState? = nil                      // Mega Bay (drawn on the McGregor site whenever it is)
     var welds: [WeldFX] = []                      // world positions; renderer draws the glowing seam rings
+    // crashes (Engine/CrashFX.swift → Shaders/CrashFX.metal): sprites back to front, ground effects, the fire's light
+    // (camera-relative xyz, w intensity in plume-light units) and the debris pieces (Renderer/DebrisMesh.swift)
+    var crashSprites: [CrashSprite] = []
+    var crashDecals: [CrashDecal] = []
+    var crashLight: Vec4? = nil
+    var crashLightColor = Vec3(1, 0.55, 0.22)
+    var crashFocusDistance: Float? = nil
+    var debrisDraws: [DebrisDraw] = []
+}
+
+/// One crash debris piece to draw: DebrisKind raw value, camera-relative model (unit mesh scaled to the piece),
+/// glow temperature (K) for the hot patches.
+struct DebrisDraw {
+    var kind: Int
+    var model: float4x4
+    var wallTemp: Float
 }
 
 /// Pickable / highlightable volume of one TSR part: a capped cylinder a→b in its segment's frame, radius r.
