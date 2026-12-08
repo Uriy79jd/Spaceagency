@@ -9,7 +9,7 @@ workflows:
     environment:
       xcode: 27.2
       vars:
-        BUILD: "192"
+        BUILD: "193"
     scripts:
       - name: Build
         script: |
