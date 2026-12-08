@@ -41,7 +41,8 @@ extension Renderer {
 
     private func drawMesh(_ enc: MTLRenderCommandEncoder, _ m: GPUMesh, model: float4x4, highlight: Float = 0, ghost: Bool = false,
                           wallTemp: Float = 293, materialOverride: Material? = nil, combustion: Float = 0,
-                          extraZW: SIMD2<Float> = .zero, site: Bool = false, propellant: Propellant = .methalox) {
+                          extraZW: SIMD2<Float> = .zero, site: Bool = false, propellant: Propellant = .methalox,
+                          frost: FrostDraw? = nil) {
         let mat = materialOverride ?? m.material
         var du = DrawUniforms()
         du.model = model
@@ -55,10 +56,37 @@ extension Renderer {
         enc.setVertexBuffer(m.vertexBuffer, offset: 0, index: 0)
         enc.setVertexBytes(&du, length: MemoryLayout<DrawUniforms>.stride, index: 2)
         enc.setFragmentBytes(&du, length: MemoryLayout<DrawUniforms>.stride, index: 2)
+        // cryogenic frost (PBR fragment buffer 3): this draw's tanks, or the shared zeroed description (count 0)
+        if let fd = frost, m.frostable {
+            var fu = Renderer.frostUniforms(fd)
+            enc.setFragmentBytes(&fu, length: MemoryLayout<FrostUniforms>.stride, index: 3)
+        } else if let zb = frostZeroBuffer {
+            enc.setFragmentBuffer(zb, offset: 0, index: 3)
+        }
         enc.drawIndexedPrimitives(type: .triangle, indexCount: m.indexCount, indexType: .uint32, indexBuffer: m.indexBuffer, indexBufferOffset: 0)
     }
 
+    /// FrostDraw (Engine value type) → the Metal-mirrored FrostUniforms.
+    static func frostUniforms(_ d: FrostDraw) -> FrostUniforms {
+        var u = FrostUniforms()
+        u.axis = d.axis
+        u.info = d.info
+        func t(_ i: Int) -> FrostTank {
+            guard i < d.tanks.count else { return FrostTank() }
+            let e = d.tanks[i]
+            return FrostTank(range: e.range, plane: e.plane, lines: e.lines, state: e.state)
+        }
+        u.tanks = (t(0), t(1), t(2), t(3))
+        u.info.x = Float(min(d.tanks.count, FrostUniforms.maxTanks))
+        return u
+    }
+
     func drawScene(_ enc: MTLRenderCommandEncoder, fs: FrameState, shadowPass: Bool) {
+        if frostZeroBuffer == nil {
+            var z = FrostUniforms()
+            z.info = .zero
+            frostZeroBuffer = device.makeBuffer(bytes: &z, length: MemoryLayout<FrostUniforms>.stride, options: .storageModeShared)
+        }
         let rel = float4x4(translation: -fs.cameraWorld.float)
         // TSR (round Earth): PlanetTerrain is the ground, so the flat .field planes are skipped and the pads / stands
         // stay on it for good (no site dither). Flat-site mode keeps the old behaviour.
@@ -86,6 +114,7 @@ extension Renderer {
             // engines: per-engine nozzle wall temperature + combustion → white/orange-hot bell interior (as on the
             // stand), fading with the wall after shutdown; extra.zw = liner exit / throat y (mesh-local) for kind 9
             let glow = fs.stackGlow[idx] ?? SIMD2<Float>(293, 0)
+            let frost: FrostDraw? = shadowPass ? nil : fs.stackFrost[idx]
             var liner = SIMD2<Float>.zero
             if idx >= 1 && idx <= nStackE {
                 liner = EngineLook.bell(.raptor3).liner          // same Raptor (and glow) as the stand / crafts
@@ -94,7 +123,7 @@ extension Renderer {
             }
             for m in ms where (!shadowPass || m.castsShadow) {
                 if liner == .zero {
-                    drawMesh(enc, m, model: model)
+                    drawMesh(enc, m, model: model, frost: frost)
                 } else {
                     drawMesh(enc, m, model: model, wallTemp: glow.x, combustion: glow.y, extraZW: liner)
                 }
@@ -104,7 +133,8 @@ extension Renderer {
         if let vm = fs.vehicleModel {
             for (m, twoSided, frosted) in tv1Meshes {
                 if twoSided && !shadowPass { enc.setCullMode(.none) }
-                drawMesh(enc, m, model: vm, extraZW: frosted ? SIMD2<Float>(1, fs.vehicleFrost) : .zero)
+                drawMesh(enc, m, model: vm, extraZW: frosted ? SIMD2<Float>(1, fs.vehicleFrost) : .zero,
+                         frost: frosted && !shadowPass ? fs.vehicleFrostDraw : nil)
                 if twoSided && !shadowPass { enc.setCullMode(.back) }
             }
         }
@@ -178,6 +208,7 @@ extension Renderer {
                 var built: [(GPUMesh, Bool)] = []
                 for part in CraftMesh.build(d.part, half: d.half) {
                     guard let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) else { continue }
+                    m.frostable = part.name == "tankSkin" || part.name == "tankWelds"
                     let twoSided = part.name.contains("Inner") || part.name.contains("Liner") || part.name.contains("fairing")
                     built.append((m, twoSided))
                 }
@@ -194,7 +225,7 @@ extension Renderer {
                     drawMesh(enc, m, model: d.model, highlight: hl, ghost: d.ghost, wallTemp: d.glow.x, combustion: d.glow.y, extraZW: liner,
                              propellant: em.propellant)
                 } else {
-                    drawMesh(enc, m, model: d.model, highlight: hl, ghost: d.ghost, combustion: d.frost)
+                    drawMesh(enc, m, model: d.model, highlight: hl, ghost: d.ghost, frost: shadowPass ? nil : d.frostDraw)
                 }
                 if twoSided && !shadowPass { enc.setCullMode(.back) }
             }

@@ -204,7 +204,7 @@ extension GameEngine {
     }
 
     /// Builder craft in flight: every part drawn from its segment's pose (CraftFlightPlan placements); engines swung
-    /// about their gimbal pivot; fairing halves from their own segments; tanks frost while loaded.
+    /// about their gimbal pivot; fairing halves from their own segments; tank parts carry their tanks' frost.
     func tsrCraftDraws(_ f: FlightSim, _ plan: CraftFlightPlan, cam: DVec3) -> [CraftDraw] {
         let poses = f.segmentPoses()
         let states = f.engineStates
@@ -244,11 +244,10 @@ extension GameEngine {
                 d.model = model
                 d.glow = craftGlow[id] ?? SIMD2<Float>(293, 0)
             }
-            if part.kind == .tank, let s = seg[pl.segment], part.propellant != .kerolox {
-                // frost while loaded (cryogenic), fading as the tank empties
-                let cap: Double = (s.spec.lox?.capacity ?? 0) + (s.spec.ch4?.capacity ?? 0)
-                let have: Double = s.lox + s.ch4
-                d.frost = cap > 1 ? Float(min(max(have / cap, 0), 1)) * 0.85 : 0
+            if part.kind == .tank, seg[pl.segment] != nil {
+                // frost of this part's own oxidiser / fuel tanks: up to each liquid level, lagging as it drains
+                // (GameEngine+Frost; kerolox: the LOX side only)
+                d.frostDraw = craftTankFrost(segment: pl.segment, partID: id, partPose: local(pl.pose))
             }
             out.append(d)
             segs.append(pl.segment)

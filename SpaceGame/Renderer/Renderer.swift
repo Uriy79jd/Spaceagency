@@ -129,6 +129,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     var engineMeshes: [(GPUMesh, Bool, Bool)] = []    // (mesh, gimballed, interior liner: drawn double-sided)
     var unitCylinder: GPUMesh?
     var tv1Meshes: [(GPUMesh, Bool, Bool)] = []    // (mesh, double-sided, frosted tank)
+    var frostZeroBuffer: MTLBuffer? = nil          // zeroed FrostUniforms (count 0) bound for every non-frosted draw
     var tv1SkirtMesh: GPUMesh?
     var tv1SkirtBase: [Vertex] = []
     private var tv1LastDent: Float = 0

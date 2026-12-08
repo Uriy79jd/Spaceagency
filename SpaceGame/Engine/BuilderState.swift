@@ -16,7 +16,8 @@ struct CraftDraw {
     var ghost = false                 // being dragged and not attached (blue see-through)
     var snapped = false               // being dragged onto a valid attach point
     var glow = SIMD2<Float>(293, 0)   // engines: wall temperature, combustion
-    var frost: Float = 0              // cryo tanks: frost amount (loaded)
+    var frost: Float = 0              // legacy (unused by the shader since the frost round): frost amount
+    var frostDraw: FrostDraw? = nil   // cryo tanks in flight: per-tank liquid levels / frost lines (GameEngine+Frost)
 }
 
 /// Mega Bay draw state (renderer).

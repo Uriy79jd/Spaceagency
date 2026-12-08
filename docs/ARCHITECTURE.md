@@ -105,6 +105,25 @@ header tanks), runs the slosh / ullage model from the measured tank acceleration
 settled propellant. The rigid body reads the liquid through `PropellantMassSample` (mass, CoM incl. slosh offset,
 inertia, slosh force); per-stage Δv / burn time come out in `FlightTelemetry.stages`.
 
+## Cryogenic tank frost (one path for every tank)
+
+- **Sim export** (`Physics/FlightSim+FrostExport.swift`, read-only): `tankLiquidStates()` → one `TankLiquidState` per
+  tank (segment frame): the wall the liquid can wet, liquid bottom / level on the axis, the free-surface plane tilted by
+  the slosh mode (steady lateral acceleration tilts it exactly to −a_lat/a_axial), fill, and the body's air.
+- **Frost model** (`Physics/Propulsion/TankFrost.swift`, visual state, never fed back into the sim): per tank, ~0.25 m
+  wall bins with wall temperature, frost load and melt-water film from an energy + mass balance (boiling liquid / warm
+  ullage gas inside; convection, radiation, sun outside; frost conduction, melting, deposition / sublimation, aero
+  shedding). So the frost line lags a falling level (minutes on the pad, tens of seconds under max-q heating, longer in
+  vacuum) and grows upward only where liquid chilled the wall. `TankFrostField` keys it by tank id (survives staging).
+- **Engine** (`Engine/GameEngine+Frost.swift`, `Engine/TankFrostDraw.swift`): steps the field each fixed step (sim time,
+  warp-safe), builds a `FrostDraw` per drawn tank mesh (TSR booster / ship skins + welds, builder tank parts, TV-1) in
+  that mesh's local space, and emits the pad boil-off / cold-air vapour particles.
+- **Renderer / shader**: `FrostUniforms` (ShaderCommon.h ↔ Renderer/ShaderTypes.swift, byte-mirrored) at PBR fragment
+  buffer 3 (a zeroed one for every other draw); `PBR.metal applyTankFrost` + `frostCoat` draw the even matte-white coat,
+  the crisp frost line, the thinning band, the damp band and flaking on whatever material the tank skin uses.
+- Checks: `tools/tsr_harness/frost_checks/main.swift` (frost line vs liquid through a TSR ascent, tilt, lag ordering,
+  refill, splash hysteresis, substances).
+
 ## UI style: `UI/Theme`
 
 `UI/Theme/Theme.swift` is the single source of truth for colours, type, metrics, the panel style, the UI-scale environment, and Haptics. The shared widgets live in `UI/Theme/Components/` (Buttons, Readouts, DraggablePanel, Feedback, Widgets, FlightControls, Rails) and `UI/Theme/Glyphs.swift`. Screens only compose them and never style their own. (Underneath, the palette lives in `Engine/StyleTokens.swift` (Foundation + simd), so the renderer's steering rings and markers share it. Theme builds its `Color`s from those tokens.)
