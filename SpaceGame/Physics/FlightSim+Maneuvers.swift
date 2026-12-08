@@ -178,6 +178,13 @@ extension FlightSim {
                 mx.lastRefresh = time
             }
             let tIgn: Double = mx.node.startTime - OrbitTuning.ignitionLead
+            // a node within OrbitTuning.negligibleDeltaV is already met: no ignition (a main engine cannot deliver a
+            // few dm/s anyway, and an off-axis flicker of RCS would cost more than it fixes)
+            if mx.node.deltaVMagnitude < OrbitTuning.negligibleDeltaV && time >= tIgn {
+                event("burn", mx.node.kind.title + String(format: ": %.2f m/s needed, within tolerance: no burn", mx.node.deltaVMagnitude))
+                if let fu = mx.node.followUp { planFollowUp(fu, previous: mx) } else { maneuver = nil; finishManeuverPhase() }
+                return
+            }
             let ullage: Bool = time >= tIgn - OrbitTuning.ullageWindow
             // detumble first: above detumbleRate only damp the rates (RCS; the PD toward the current nose is pure rate
             // damping), then slew. Ignition waits for the burn attitude; never fire off-axis.
@@ -257,7 +264,7 @@ extension FlightSim {
         attitudeControl(b, mx.direction, dt, ullage: !running)
         let since: Double = time - (mx.burnStart ?? time)
         let passed: Bool = simd_dot(vg, mx.initialDirection) <= 0
-        var done: Bool = running && (passed || g <= aNow * GuidanceTuning.secoTail)
+        var done: Bool = running && (passed || g <= aNow * GuidanceTuning.secoTail || g < OrbitTuning.negligibleDeltaV)
         if running, let eT = mx.node.goal.targetEnergy(r, v, mu: mu) {
             // apsis-setting burns cut on energy (like SECO): the far apsis is what matters (TLI: Moon arrival)
             let rl: Double = simd_length(r)

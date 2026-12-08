@@ -135,10 +135,37 @@ func runWarpRepro() {
     var r: [Bool] = []
     if which == "all" || which == "moon" { r.append(runNodeCase("autopilot TLI coast, rails 1→1000→10→1", rails: true, hi: 1000, moon: true)) }
     if which == "all" || which == "norails" { r.append(runNodeCase("autopilot node coast, NO rails 1→50→10→1", rails: false, hi: 50, moon: false)) }
+    if which == "trace" { warpTrace(); return }
     if which == "all" || which == "manual" {
         r.append(runManualCase("manual coast, hold on, rails", rcs: true, rails: true))
         r.append(runManualCase("manual coast, hold off, rails", rcs: false, rails: true))
         r.append(runManualCase("manual coast, hold on, no rails", rcs: true, rails: false))
     }
     print(r.allSatisfy { $0 } ? "WARP REPRO: ALL PASS" : "WARP REPRO: \(r.filter { !$0 }.count) FAIL")
+}
+
+/// Debug: step-by-step after a rails skip (manual, hold off).
+func warpTrace() {
+    guard let f = toCoast("trace", waitRails: true) else { return }
+    f.setAutopilot(false)
+    if var m = f.manual { m.throttle = 0; m.rcs = false; f.manual = m }
+    for _ in 0..<150 { f.step() }
+    func err() -> Double {
+        let b = f.controlledBody
+        guard let m = f.manual else { return -1 }
+        let d = FlightSim.direction(AttitudeAngles(pitchDeg: m.targetPitchDeg, headingDeg: m.targetHeadingDeg), at: b.comWorld)
+        return acos(clampd(simd_dot(d, simd_act(b.orientation, DVec3(0, 1, 0))), -1, 1)) * 57.3
+    }
+    print(String(format: "before rails err %.2f° roll %.1f tgt %.1f", err(), f.rollDeg(f.controlledBody), f.manual?.targetRollDeg ?? 0))
+    for _ in 0..<180 { f.advanceOnRails(16.7) }
+    print(String(format: "after rails err %.2f° roll %.1f tgt %.1f", err(), f.rollDeg(f.controlledBody), f.manual?.targetRollDeg ?? 0))
+    for i in 0..<40 {
+        f.step()
+        let b = f.controlledBody
+        var s = ""
+        for g in b.segments { for t in g.tanks where t.mass > 1 {
+            s += String(format: " [%@ q%.2f qd%.2f u%.2f ax%.3f F(%.0f,%.0f) wn%.3f]", t.spec.role == .oxidizer ? "O" : "F", simd_length(t.slosh.q), simd_length(t.slosh.qDot), t.slosh.u, t.slosh.axial, t.slosh.force.x, t.slosh.force.z, t.slosh.omegaN)
+        } }
+        print(String(format: "%2d ω(%.4f,%.4f,%.4f) wheel %d%@", i, b.omega.x, b.omega.y, b.omega.z, b.wheelActive ? 1 : 0, s))
+    }
 }

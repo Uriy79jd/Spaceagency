@@ -28,7 +28,9 @@ final class FlightPropulsionState: PropellantMassSource {
     /// Last physics step's motion per segment (the slosh model differentiates it into accelerations). `time` lets
     /// updateLiquid reject a sample that is not exactly one step old (rails warp, a teleport): differencing across a
     /// time skip reads the orbit's whole Δv as one step's acceleration and slams the liquid into the wall.
-    struct Kinematics { var velocity: DVec3; var com: DVec3; var omega: DVec3; var time: Double }
+    /// `quiet` > 0: steps still to skip as slosh input after a time skip (the first physics step after rails
+    /// re-establishes the integrator's own velocity history; only then is a difference a real acceleration).
+    struct Kinematics { var velocity: DVec3; var com: DVec3; var omega: DVec3; var time: Double; var quiet: Int = 0 }
     var kinematics: [ObjectIdentifier: Kinematics] = [:]
     var held = Set<String>()                 // engines whose start is waiting for an ullage settle (event edges)
     var cutoffs: [String: Int] = [:]         // depletion cutoffs / gas failures already reported, per engine
@@ -208,12 +210,21 @@ extension FlightSim {
         propulsion.kinematics[key] = now
         let gap: Double = time - k.time
         if abs(gap - dt) > 0.5 * dt { return }          // not one step apart (rails / skip): reseeded, no slosh input
+        if k.quiet > 0 {                                // just off rails: one more step of history before measuring
+            propulsion.kinematics[key]?.quiet = k.quiet - 1
+            return
+        }
         // the integrator's own gravity (patched conic + J2, FlightSim+Orbit): J2 ≈ 0.015 m/s² at LEO is the size of an
         // RCS ullage push, so plain −μr/r³ here would read as a phantom ullage / anti-ullage force
         let g: DVec3 = gravityForce(b, k.com, mass: 1)
         let dv: DVec3 = b.velocity - k.velocity
         let aW: DVec3 = dv / dt - g
-        let aB: DVec3 = simd_act(b.orientation.inverse, aW)
+        // a measured acceleration beyond what any force on board can give (10 g lateral) is a bookkeeping jump
+        // (a teleport, a reseeded state), not a load on the liquid: clamp it
+        var aB: DVec3 = simd_act(b.orientation.inverse, aW)
+        let lat: Double = (aB.x * aB.x + aB.z * aB.z).squareRoot()
+        let latMax: Double = 10 * Atmosphere.g0
+        if lat > latMax { let k2: Double = latMax / lat; aB.x *= k2; aB.z *= k2 }
         let w: DVec3 = b.omega
         let alpha: DVec3 = (b.omega - k.omega) / dt
         let qi = seg.rotation.inverse
@@ -251,7 +262,8 @@ extension FlightSim {
                     t.slosh.rebounded = true
                 }
                 let comW: DVec3 = b.comWorld
-                propulsion.kinematics[ObjectIdentifier(seg)] = FlightPropulsionState.Kinematics(velocity: b.velocity, com: comW, omega: b.omega, time: time)
+                propulsion.kinematics[ObjectIdentifier(seg)] = FlightPropulsionState.Kinematics(velocity: b.velocity, com: comW, omega: b.omega,
+                                                                                                 time: time, quiet: 1)
             }
         }
     }

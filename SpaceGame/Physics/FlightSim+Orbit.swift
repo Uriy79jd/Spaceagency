@@ -335,6 +335,28 @@ extension FlightSim {
             }
             cmdDir = mx.direction
         }
+        // manual flight: the target is held in the local horizon frame (FlightSim+Manual), which turns with the orbit
+        // (360° per revolution). Off rails the controller tracks it at the orbital rate; on rails nothing turns the
+        // vehicle, so without this the hold would face a turn of up to 180° on the first physics step (the
+        // post-warp tumble). The held attitude follows the target through the skip, as if the hold had tracked it.
+        if let m = manual, phase == "manual", m.lock == .none || prograde != nil {
+            let b = controlledBody
+            var tgt = AttitudeAngles(pitchDeg: m.targetPitchDeg, headingDeg: m.targetHeadingDeg)
+            if m.lock != .none, let pg = prograde { tgt = m.lock == .prograde ? pg.angles : FlightSim.retrograde(pg.angles) }
+            let d: DVec3 = FlightSim.direction(tgt, at: b.comWorld)
+            let nose: DVec3 = simd_act(b.orientation, DVec3(0, 1, 0))
+            let ax: DVec3 = simd_cross(nose, d)
+            let s: Double = simd_length(ax)
+            let ang: Double = atan2(s, simd_dot(nose, d))
+            let com = b.comWorld
+            if s > 1e-12 { b.orientation = simd_normalize(simd_quatd(angle: ang, axis: ax / s) * b.orientation) }
+            // …and the roll about the nose (its reference turns with the nose too)
+            var dr: Double = (m.targetRollDeg - rollDeg(b)) * Double.pi / 180
+            if dr > Double.pi { dr -= 2 * Double.pi }
+            if dr < -Double.pi { dr += 2 * Double.pi }
+            b.orientation = simd_normalize(simd_quatd(angle: dr, axis: d) * b.orientation)
+            b.position = com - simd_act(b.orientation, b.com)
+        }
         for t in thrusters { t.duty = 0 }
         settleLiquidAfterSkip()                         // FlightSim+Propulsion: no slosh kick on the way off rails
         updateOrbits()
@@ -350,6 +372,8 @@ enum OrbitTuning {
     static let azimuthReferenceSpeed = 4_000.0
     /// On-rails warp: sub-step (s), sub-step within reach of the Moon's SOI, top warp, margin before a burn (s).
     static let railsStep = 600.0
+    /// Δv (m/s) below which a node counts as met: no ignition, and a running burn is complete.
+    static let negligibleDeltaV = 0.5
     static let railsStepNearMoon = 60.0
     static let railsMaxWarp = 100_000.0
     static let railsNodeMargin = 45.0
