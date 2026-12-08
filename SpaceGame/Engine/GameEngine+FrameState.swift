@@ -45,6 +45,7 @@ extension GameEngine {
         } else {
             camera.shake = .zero
         }
+        if tsrMode && camera.override == nil { camera.shake += crashShake() }       // blast waves (GameEngine+Crash)
         let cam = camera.eye
         f.cameraWorld = cam
         f.view = camera.viewMatrixRelative()
@@ -136,6 +137,7 @@ extension GameEngine {
             tsrPlumes(fl, cam: cam, into: &f)
             tsrRCSJets(fl, cam: cam, into: &f)
             tsrPlasmas(fl, cam: cam, into: &f)
+            crashFrame(fl, cam: cam, into: &f)              // explosions, fires, debris (GameEngine+Crash)
             if let plan = tsrPlan {
                 f.craftDraws = tsrCraftDraws(fl, plan, cam: cam)
                 f.craftDrawHeat = f.craftDraws.indices.map { i in

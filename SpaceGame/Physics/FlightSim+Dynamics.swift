@@ -67,6 +67,7 @@ extension FlightSim {
         // everything but the contact, as an ECI acceleration: friction / rolling resistance hold against it
         let extAccel = (F + simd_act(b.orientation, fng) + wr.force) / m
         let gc = FlightGround.contact(b, time: time, extAccel: extAccel)
+        crashImpacts(b, ground: gc)                     // per-section impact speeds → partFailed(.impact) (FlightSim+Crash)
         if gc.touching {
             if !b.landed { event("impact", b.name + String(format: " touched down at %.1f m/s", gc.impactSpeed)) }
             b.landed = true

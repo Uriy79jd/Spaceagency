@@ -116,6 +116,18 @@ struct ParticleSpawn {
     uint4 slot;              // x ring slot index
 };
 
+// Crash effects (CrashFX.metal). Mirror CrashSprite / CrashDecal in Renderer/ShaderTypes.swift byte for byte.
+struct CrashSprite {
+    float4 a;                // xyz camera-relative centre, w radius (m)
+    float4 b;                // x kind, y age / life, z seed, w heat 0..1
+    float4 c;                // xyz velocity (m/s), w soot 0..1 (fireball / smoke) or brightness (sparks)
+};
+struct CrashDecal {
+    float4 a;                // xyz camera-relative centre, w radius (m)
+    float4 b;                // xyz local vertical, w kind (0 scorch, 1 shock ring, 2 water foam ring)
+    float4 c;                // x age / life, y strength, z seed, w half band (m)
+};
+
 // Flow field + collision parameters for the particle update kernel. Mirrors ParticleSimUniforms (Swift).
 struct ParticleSimUniforms {
     float4 imp;              // xyz impingement point (world), w dt

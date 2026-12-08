@@ -153,6 +153,26 @@ final class SynthAudio {
         dsp.bridge.pushUI(SynthDSP.uiCode(s, pitch: Float(min(max(pitch, 0.5), 2))))
     }
 
+    /// Crash explosion reaching the listener (GameEngine+Crash fires it after the sound's travel time): a sharp
+    /// crack, a low body and sub thump, a long rumble and debris crackle; the distance darkens it.
+    func boom(gain: Float, size: Float, distance: Double) {
+        if enabled { startIfNeeded() }
+        let d = Float(distance)
+        dsp.bridge.update { c in
+            c.boomGain = min(max(gain, 0), 1.5)
+            c.boomSize = min(max(size, 0), 1)
+            c.boomDistance = d
+        }
+        dsp.bridge.fire(.boom)
+    }
+
+    /// Burning fire roar + crackle level (0 = silent), every frame.
+    func setFire(_ level: Float) {
+        let l = min(max(level, 0), 1)
+        if l > 0.001 && enabled { startIfNeeded() }
+        dsp.bridge.update { $0.fire = l }
+    }
+
     func update(_ p: SynthParams) {
         if enabled { startIfNeeded() }
         if p.ignitionEvents != lastIgnition {
@@ -199,6 +219,11 @@ private struct SynthDSPState {
     var crackle: Float = 0
     // one-shots
     var ignT: Float = 10, popT: Float = 10, clickT: Float = 10
+    // crash boom voice + fire bed
+    var boomT: Float = 100, boomG: Float = 0, boomS: Float = 0, boomFc: Float = 8000
+    var boomBody: Float = 0, boomBody2: Float = 0, boomTail: Float = 0, boomLP1: Float = 0, boomLP2: Float = 0
+    var boomCrk: Float = 0, boomPh: Float = 0
+    var fireS: Float = 0, fireLP: Float = 0, fireLP2: Float = 0, fireCrk: Float = 0
     // ambient music
     var musicGain: Float = 0
     var musicTime: Double = 0
@@ -385,6 +410,68 @@ final class SynthDSP {
         return a + (b - a) * f
     }
 
+    /// One sample of the crash voices (boom one-shot + fire bed), already at the SFX / master level.
+    @inline(__always) private func crashVoice(_ s: inout SynthDSPState, _ t: SynthControl, _ wn: Float, _ dt: Float, _ level: Float) -> Float {
+        let twoPi: Float = 2 * .pi
+        var o: Float = 0
+        let size: Float = s.boomS
+        if s.boomT < 1.5 + 5 * size {
+            let bt: Float = s.boomT
+            let attack: Float = 1 - expf(-bt / 0.004)
+            // sharp crack (the shock front), soft for a huge, far blast
+            let crack: Float = wn * expf(-bt / 0.010) * (1.1 - 0.5 * size)
+            // body: low-passed noise, decaying with the size of the blast
+            let aB: Float = min(1, twoPi * (140 + 220 * (1 - size)) * dt)
+            s.boomBody += (wn - s.boomBody) * aB
+            s.boomBody2 += (s.boomBody - s.boomBody2) * aB
+            let body: Float = s.boomBody2 * 5.5 * attack * expf(-bt / (0.3 + 1.1 * size))
+            // sub thump sweeping down 48 → 24 Hz
+            let fSub: Float = 48 - 24 * min(bt / 0.8, 1)
+            s.boomPh += fSub * dt
+            s.boomPh -= floorf(s.boomPh)
+            let sub: Float = sinf(s.boomPh * twoPi) * attack * expf(-bt / (0.35 + 0.7 * size)) * 0.9
+            // rumble tail (rolling echoes off the ground / sky)
+            let aT: Float = min(1, twoPi * 90 * dt)
+            s.boomTail += (wn - s.boomTail) * aT
+            let tail: Float = s.boomTail * 4.0 * smoothstepf(0.05, 0.4, bt) * expf(-bt / (1.0 + 2.6 * size))
+            // debris crackle: sparse clicks thinning out over ~2 s
+            let u: Float = SynthDSP.noise(&s.seed) * 0.5 + 0.5
+            if bt > 0.12 && u < 70 * expf(-bt / 1.1) * dt {
+                s.boomCrk = (SynthDSP.noise(&s.seed) > 0 ? 1 : -1) * (0.25 + 0.5 * (SynthDSP.noise(&s.seed) * 0.5 + 0.5))
+            }
+            let crk: Float = s.boomCrk
+            s.boomCrk *= 0.8
+            var b: Float = crack + body + sub + tail + crk * 0.3
+            // the air eats the top end with distance (two poles)
+            let aD: Float = min(1, twoPi * s.boomFc * dt)
+            s.boomLP1 += (b - s.boomLP1) * aD
+            s.boomLP2 += (s.boomLP1 - s.boomLP2) * aD
+            b = s.boomLP2 * s.boomG
+            o += tanhf(b * 1.3) * 0.9
+            s.boomT += dt
+        }
+        // fire: low roar + crackle, level smoothed (~0.3 s)
+        s.fireS += (t.fire - s.fireS) * min(1, dt / 0.3)
+        if s.fireS > 0.0005 {
+            let aF: Float = min(1, twoPi * 380 * dt)
+            s.fireLP += (wn - s.fireLP) * aF
+            s.fireLP2 += (s.fireLP - s.fireLP2) * aF
+            let u: Float = SynthDSP.noise(&s.seed) * 0.5 + 0.5
+            if u < 40 * s.fireS * dt {
+                s.fireCrk = (SynthDSP.noise(&s.seed) > 0 ? 1 : -1) * (0.2 + 0.6 * (SynthDSP.noise(&s.seed) * 0.5 + 0.5))
+            }
+            let roar: Float = s.fireLP2 * 3.0 + s.fireCrk * 0.4
+            s.fireCrk *= 0.75
+            o += tanhf(roar * s.fireS) * 0.5
+        }
+        return o * level
+    }
+
+    @inline(__always) private func smoothstepf(_ a: Float, _ b: Float, _ x: Float) -> Float {
+        let k: Float = min(max((x - a) / (b - a), 0), 1)
+        return k * k * (3 - 2 * k)
+    }
+
     /// One-pole smoothing coefficient for a time constant at this sample interval.
     @inline(__always) private static func pole(_ dt: Float, _ tau: Float) -> Float { 1 - expf(-dt / tau) }
 
@@ -394,7 +481,7 @@ final class SynthDSP {
 
         // ---- pull controls, triggers and UI codes from the bridge (lock-free; unretained reference) ----
         var t = SynthControl()
-        var fireIgnition = false, firePop = false, fireClick = false
+        var fireIgnition = false, firePop = false, fireClick = false, fireBoom = false
         var s = state.pointee
         let kind = uiKind, uT = uiT, uP = uiPitch
         bridgeRef._withUnsafeGuaranteedRef { b in
@@ -402,6 +489,7 @@ final class SynthDSP {
             fireIgnition = b.consumeTrigger(.ignition)
             firePop = b.consumeTrigger(.pop)
             fireClick = b.consumeTrigger(.click)
+            fireBoom = b.consumeTrigger(.boom)
             while let e = b.popUI() {
                 let v = s.uiNext & (SynthDSP.uiVoices - 1)
                 s.uiNext &+= 1
@@ -427,6 +515,14 @@ final class SynthDSP {
         }
         if firePop { s.popT = 0 }
         if fireClick { s.clickT = 0 }
+        if fireBoom {
+            // a new boom restarts the voice (two at once coalesce into the louder one)
+            let g: Float = s.boomT < 0.3 ? max(s.boomG, t.boomGain) : t.boomGain
+            s.boomT = 0
+            s.boomG = g
+            s.boomS = t.boomSize
+            s.boomFc = max(9_000 / (1 + t.boomDistance / 220), 260)
+        }
         var uiActive = false
         for v in 0..<SynthDSP.uiVoices where kind[v] >= 0 { uiActive = true }
         let table = sineTable
@@ -560,6 +656,12 @@ final class SynthDSP {
 
             // master, distance, soft clip (rocket / site sounds scale with the SFX slider)
             out = tanhf(out * s.dist * masterS * 1.1) * sfx
+
+            // crash: explosion boom (crack, body, sub thump, rumble tail, debris crackle) + burning fire bed
+            let boomOn: Bool = s.boomT < 1.5 + 5 * s.boomS
+            if boomOn || s.fireS > 0.0005 || t.fire > 0 {
+                out += crashVoice(&s, t, wn, dt, sfx * masterS)
+            }
 
             // builder attach: metallic click (bright pings + noise tick) and a soft low clunk, second "clack" at 55 ms
             if s.clickT < 0.35 {

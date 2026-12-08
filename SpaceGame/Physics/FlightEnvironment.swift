@@ -20,6 +20,8 @@ final class SegmentEnv {
     var destroyed = false
     /// Burnt up in the atmosphere: nothing left to draw (FlightSim.segmentPoses skips it).
     var burnedUp = false
+    /// Exploded / broken apart on impact (FlightSim+Crash): replaced by debris, not drawn, its body parked.
+    var shattered = false
     let dryMass: Double
 
     init(name: String, sections: [HullSection], dryMass: Double, startK: Double = 290) {

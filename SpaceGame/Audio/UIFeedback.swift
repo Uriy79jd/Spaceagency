@@ -33,6 +33,15 @@ enum UIFeedback {
     /// Haptic sink installed by the UI layer (UIKit generators live in Theme.swift).
     static var haptic: ((UISound) -> Void)?
     private static var lastTime: [Int32: Double] = [:]
+    /// Heavy impact haptic (0…1) installed by the UI layer (Theme.swift Haptics): crash blast waves.
+    static var impactHaptic: ((Double) -> Void)?
+
+    /// A blast wave reaching the camera (GameEngine+Crash): heavy impact scaled 0…1 (Settings haptics). Main thread.
+    static func impact(_ intensity: Double) {
+        guard GameSettings.haptics, let h = impactHaptic else { return }
+        let k = min(max(intensity, 0.15), 1)
+        if Thread.isMainThread { h(k) } else { DispatchQueue.main.async { h(k) } }
+    }
 
     /// Play a UI sound (+ light haptic). `pitch` (0.5…2) shifts detent / tick sounds (the throttle ticks rise).
     /// Rapid repeats of the same kind closer than 28 ms are dropped (fast drags across many detents).

@@ -139,10 +139,12 @@ enum Haptics {
     private static let rigid = UIImpactFeedbackGenerator(style: .rigid)
     private static let medium = UIImpactFeedbackGenerator(style: .medium)
     private static let selection = UISelectionFeedbackGenerator()
+    private static let heavy = UIImpactFeedbackGenerator(style: .heavy)
 
     /// Connect the UIKit generators to UIFeedback (ContentView calls it once; GameEngine's 3-D taps use it too).
     static func install() {
         UIFeedback.haptic = { s in fire(s) }
+        UIFeedback.impactHaptic = { k in heavy.impactOccurred(intensity: CGFloat(k)) }   // crash blast (GameEngine+Crash)
     }
 
     static func fire(_ s: UISound) {

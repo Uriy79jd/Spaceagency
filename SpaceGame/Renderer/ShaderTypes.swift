@@ -111,6 +111,24 @@ struct TrailUniforms {
     var r = Vec4.zero         // x min half width (px)
 }
 
+/// One crash-effect sprite (CrashFX.metal), instanced. Must match `CrashSprite` in ShaderCommon.h (3 × float4, 48 B).
+/// a: xyz camera-relative centre, w radius (m) · b: x kind (CrashSpriteKind), y age / life, z seed, w heat 0..1 ·
+/// c: xyz velocity (m/s, for streaks), w soot 0..1 (fireball / smoke) or brightness (sparks).
+struct CrashSprite {
+    var a = Vec4.zero
+    var b = Vec4.zero
+    var c = Vec4.zero
+}
+
+/// One crash ground effect (CrashFX.metal), drawn as a box volume and projected onto the scene depth. Must match
+/// `CrashDecal` in ShaderCommon.h (3 × float4, 48 B). a: xyz camera-relative centre, w radius (m) · b: xyz local
+/// vertical, w kind (0 scorch, 1 shock ring, 2 water foam ring) · c: x age / life, y strength, z seed, w half band (m).
+struct CrashDecal {
+    var a = Vec4.zero
+    var b = Vec4.zero
+    var c = Vec4.zero
+}
+
 struct SSAOParams {
     var proj = matrix_identity_float4x4
     var invProj = matrix_identity_float4x4

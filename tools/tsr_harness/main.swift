@@ -52,7 +52,12 @@ func entryReport(_ f: FlightSim) {
                          env.destroyed ? "wrecked" : "intact"))
         }
     }
-    for e in f.events where ["splashdown", "partFailed", "burnUp", "sinking"].contains(e.kind) && !e.text.contains("upper") {
+    let dv = f.crash.debris
+    if !dv.isEmpty {
+        print(String(format: "  crash debris: %d pieces (asleep %d, afloat %d, sunk %d, awake %d)", dv.count, dv.filter { $0.sleeping }.count,
+                     dv.filter { $0.floating }.count, dv.filter { $0.sunk }.count, dv.filter { !$0.settled }.count))
+    }
+    for e in f.events where ["splashdown", "partFailed", "burnUp", "sinking", "crash"].contains(e.kind) && !e.text.contains("upper") {
         print(String(format: "  [T+%7.2f] %-12@ %@", e.tPlus ?? -1, e.kind, e.text))
     }
 }
@@ -347,7 +352,9 @@ if arg == "checks" {
 } else if arg == "trace" {
     let a = CommandLine.arguments
     turnTrace(Double(a.count > 2 ? a[2] : "20") ?? 20, steps: Int(a.count > 3 ? a[3] : "12") ?? 12, stick: DVec3(a.count > 4 ? Double(a[4]) ?? 0 : 0, 0, 0), rcs: a.count > 5 ? a[5] == "1" : true)
-} else if arg != "orbit" && arg != "missions" && arg != "turn" && arg != "trace" {
+} else if arg == "crash" {
+    runCrashTests()
+} else if arg != "orbit" && arg != "missions" && arg != "turn" && arg != "trace" && arg != "crash" {
     runCases(arg)
     if arg == nil { runChecks(); rigidChecks() }
 }
