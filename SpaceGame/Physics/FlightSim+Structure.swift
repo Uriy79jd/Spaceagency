@@ -19,6 +19,14 @@ enum StructureTuning {
     static let flexReset = 0.65
     static let failHold = 0.10                 // s at ≥ 100 %
     static let failInstant = 1.30
+    /// Controllers (manual and autopilot) size a turn's angular acceleration so the structure stays at or below this
+    /// utilisation (below the flex warning): a normal turn cannot break the vehicle; the aero load of a held angle
+    /// of attack in thick air still can (hard pitch at max-Q).
+    static let controlLoad = 0.70
+    static let limitProbe = 0.05               // rad/s², probe angular acceleration (above any limit: conservative)
+    static let limitFloor = 0.0015             // rad/s², always left for corrections (already loaded by the air)
+    static let limitEvery = 0.1                // s between evaluations
+    static let limitRelax = 0.5                // s, time constant of a rising budget
 }
 
 extension FlightSim {
@@ -107,6 +115,91 @@ extension FlightSim {
         if structuralFailures && wi >= 0 && (b.overstressTime >= StructureTuning.failHold || worst >= StructureTuning.failInstant) {
             if !pendingBreakups.contains(where: { $0.0 === b }) { pendingBreakups.append((b, wi, worst)) }
         }
+    }
+
+    /// Structural turn budget of body b (body x / z; y = roll is not limited): the angular acceleration about each
+    /// axis, either sign, that a controller may ask for before the worst joint reaches StructureTuning.controlLoad,
+    /// counting the whole inertial load path. A turn's angular acceleration loads every station twice: the mass above
+    /// it must be swung round (α × r) and, for a gimbal turn, the engines' side force pushes the stack sideways
+    /// (a₀ += F/m) — the same two terms Structure.loads integrates. Probed at limitProbe on the current state (aero
+    /// loads, thrust, rates, propellant): the utilisation grows convexly with the probe, so scaling the probe's
+    /// increase linearly to the margin is conservative. Generic: any body, builder crafts, manual and autopilot.
+    func structuralAlphaLimit(_ b: FlightBody) -> DVec3 {
+        if time - b.alphaLimitTime < StructureTuning.limitEvery { return b.alphaLimit }
+        b.alphaLimitTime = time
+        let open = DVec3(repeating: 10)
+        if b.stations.isEmpty || b.held || b.landed || b.structurallyFailed { b.alphaLimit = open; return open }
+        var masses: [StructuralMass] = []
+        var tags: [Int] = []
+        for (i, s) in b.segments.enumerated() { s.appendStructuralMasses(&masses, segmentIndex: i, tags: &tags) }
+        if masses.isEmpty { b.alphaLimit = open; return open }
+        let com: DVec3 = b.com
+        var thrust: [(DVec3, DVec3, Int)] = []
+        var yArm = 0.0, tSum = 0.0
+        for e in engines where b.contains(e.segment) && e.sim.thrust > 0 {
+            // the uncontrolled state: thrust along the engine's own axis (the probe adds the control side force; the
+            // current deflection would be a side force without the angular acceleration that goes with it)
+            let fb: DVec3 = e.segment.vecToBody(DVec3(0, e.sim.thrust, 0))
+            let pb: DVec3 = e.segment.toBody(e.slot.pivot)
+            thrust.append((pb, fb, b.segments.firstIndex { $0 === e.segment } ?? 0))
+            yArm += (pb.y - com.y) * e.sim.thrust
+            tSum += e.sim.thrust
+        }
+        let arm: Double = tSum > 0 ? yArm / tSum : 0
+        var lo = Double.greatestFiniteMagnitude, hi = -Double.greatestFiniteMagnitude
+        for m in masses { lo = min(lo, m.bottomY); hi = max(hi, m.topY) }
+        var acc: [DVec3] = []
+        var base: [JointLoad] = []
+        Structure.loads(stations: b.stations, masses: masses, massTags: tags, com: com, a0: b.nonGravAccelBody, alpha: .zero,
+                        omega: b.omega, aero: b.aeroLoads, thrust: thrust, acc: &acc, out: &base)
+        var lim = DVec3(10, 10, 10)
+        var probe: [JointLoad] = []
+        for axis in [0, 2] {
+            for sign in [-1.0, 1.0] {
+                var av = DVec3.zero
+                av[axis] = sign * StructureTuning.limitProbe
+                let tau: DVec3 = b.inertiaTensor.apply(av)
+                var th = thrust
+                var a0: DVec3 = b.nonGravAccelBody
+                if abs(arm) > 1 && tSum > 0 {
+                    // gimbal turn: the side force at the engines that makes this torque (τx = y·Fz, τz = −y·Fx)
+                    let side = DVec3(-tau.z / arm, 0, tau.x / arm)
+                    for (k, e) in thrust.enumerated() {
+                        let share: Double = simd_length(e.1) / tSum
+                        th[k].1 = e.1 + side * share
+                    }
+                    a0 += side / max(b.mass, 1)
+                } else {
+                    // engines off: a pure couple (RCS at the ends of the body)
+                    let len: Double = max(hi - lo, 1)
+                    let f = DVec3(-tau.z / len, 0, tau.x / len)
+                    var topTag = 0, botTag = 0
+                    for (k, sg) in b.segments.enumerated() {
+                        if sg.offset.y > b.segments[topTag].offset.y { topTag = k }
+                        if sg.offset.y < b.segments[botTag].offset.y { botTag = k }
+                    }
+                    th.append((DVec3(0, hi, 0), f, topTag))
+                    th.append((DVec3(0, lo, 0), -f, botTag))
+                }
+                Structure.loads(stations: b.stations, masses: masses, massTags: tags, com: com, a0: a0, alpha: av,
+                                omega: b.omega, aero: b.aeroLoads, thrust: th, acc: &acc, out: &probe)
+                var l: Double = 10
+                for (k, p) in probe.enumerated() where k < base.count {
+                    let du: Double = p.utilisation - base[k].utilisation
+                    if du <= 1e-6 { continue }
+                    let margin: Double = max(0, StructureTuning.controlLoad - base[k].utilisation)
+                    l = min(l, StructureTuning.limitProbe * margin / du)
+                }
+                lim[axis] = min(lim[axis], max(l, StructureTuning.limitFloor))
+            }
+        }
+        // tighten at once, relax over limitRelax s (a budget that jumps step to step makes the controller chatter)
+        let prev: DVec3 = b.alphaLimit
+        let k: Double = min(1, StructureTuning.limitEvery / StructureTuning.limitRelax)
+        var out: DVec3 = lim
+        for i in [0, 2] where lim[i] > prev[i] && prev[i] < 9 { out[i] = prev[i] + (lim[i] - prev[i]) * k }
+        b.alphaLimit = out
+        return out
     }
 
     /// Apply the queued joint failures (called from step() after every body moved).

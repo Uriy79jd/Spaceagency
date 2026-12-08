@@ -56,6 +56,7 @@ enum SloshModel {
     static let axialDrag = 0.4           // 1/s: drag on the floating bulk (baffles, wall film)
     static let rebound = 0.0015          // s: MECO rebound speed per m/s² of lost settling acceleration
     static let wallFraction = 0.7        // slosh mass travel limit, fraction of the radius
+    static let minStructureInertia = 0.5 // pitch / yaw inertia the structure keeps when slosh masses ride (≤ 2× rate gain)
 
     /// Mode parameters for a liquid column of height h in a tank of radius R under settling acceleration a.
     static func parameters(radius R: Double, height h: Double, accel a: Double, baffles: BaffleSpec)

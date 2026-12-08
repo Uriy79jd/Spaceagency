@@ -146,6 +146,8 @@ final class FlightBody {
     var structuralTags: [Int] = []
     var structuralAccel: [DVec3] = []
     var maxUtilisation: Double = 0             // worst joint this step
+    var alphaLimit = DVec3(repeating: 1)       // rad/s², structural turn budget per body axis (structuralAlphaLimit)
+    var alphaLimitTime: Double = -1e9          // sim time it was computed (cached StructureTuning.limitEvery s)
     var criticalJoint = ""
     var overstressTime = 0.0
     var flexWarned = false

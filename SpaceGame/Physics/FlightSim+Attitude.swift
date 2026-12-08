@@ -51,15 +51,25 @@ extension FlightSim {
                           wr * wr * E.y - 2 * z * wr * b.omega.y,
                           wn * wn * E.z - 2 * z * wn * b.omega.z)
         // I·α + ω × I·ω (full tensor, gyroscopic feed-forward) minus what the air already gives
+        // structural turn budget (FlightSim+Structure) and the riding slosh masses (FlightSim+Propulsion)
+        let lim: DVec3 = structuralAlphaLimit(b)
+        let alphaS = DVec3(clampd(alpha.x, -lim.x, lim.x), alpha.y, clampd(alpha.z, -lim.z, lim.z))
+        let ks: DVec3 = sloshInertiaScale(b, inertia: b.inertia, com: b.com)
         let Iw: DVec3 = b.inertiaTensor.apply(b.omega)
-        let tau: DVec3 = b.inertiaTensor.apply(alpha) + simd_cross(b.omega, Iw) - b.aeroTorque
+        let tauI: DVec3 = b.inertiaTensor.apply(alphaS)
+        let tauR: DVec3 = tauI / ks
+        let tau: DVec3 = tauR + simd_cross(b.omega, Iw) - b.aeroTorque
         let rem = allocateGimbal(b, tau)
         allocateRCS(b, rem, ullage: ullage)
     }
 
     /// Small-angle solve for a common pitch / yaw on every running engine plus a roll twist (ring engines deflect
     /// tangentially), including the thrust-centroid offset of an engine-out. Returns the torque left for the RCS.
-    func allocateGimbal(_ b: FlightBody, _ tau: DVec3) -> DVec3 {
+    /// Manual flight shapes the command (GimbalShaping): `limit` caps the deflection as a share of each engine's
+    /// travel, `slew` the command's rate (rad/s) and `lag` low-passes it (s), so a stick input swings the bells
+    /// smoothly instead of slamming them; the torque the shaped command actually gives is what is reported, so the
+    /// rest goes to the RCS / reaction torque. Defaults: the autopilot's unshaped allocation.
+    func allocateGimbal(_ b: FlightBody, _ tau: DVec3, limit: Double = 1, slew: Double = 0, lag: Double = 0) -> DVec3 {
         let com = b.com
         let eng = engines.filter { b.contains($0.segment) }
         let run = eng.filter { $0.sim.thrust > 0.05 * $0.sim.def.thrustSeaLevelN && $0.running }
@@ -83,9 +93,18 @@ extension FlightSim {
         var maxsat = 0.0
         for (i, e) in run.enumerated() {
             let p = rel[i]
-            let maxA = e.sim.gimbal.maxAngle
-            let pi = clampd(pc - k * p.x, -maxA, maxA)
-            let yi = clampd(yc - k * p.z, -maxA, maxA)
+            let maxA: Double = e.sim.gimbal.maxAngle * clampd(limit, 0, 1)
+            var pi: Double = clampd(pc - k * p.x, -maxA, maxA)
+            var yi: Double = clampd(yc - k * p.z, -maxA, maxA)
+            if slew > 0 || lag > 0 {
+                let dt: Double = FlightSim.dt
+                let a: Double = lag > 0 ? min(1, dt / lag) : 1
+                let step: Double = slew > 0 ? slew * dt : Double.greatestFiniteMagnitude
+                let p0: Double = e.sim.gimbal.cmdPitch
+                let y0: Double = e.sim.gimbal.cmdYaw
+                pi = p0 + clampd((pi - p0) * a, -step, step)
+                yi = y0 + clampd((yi - y0) * a, -step, step)
+            }
             e.sim.gimbal.cmdPitch = pi
             e.sim.gimbal.cmdYaw = yi
             let T = e.sim.thrust

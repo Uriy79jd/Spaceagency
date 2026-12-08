@@ -286,26 +286,42 @@ extension FlightSim {
     /// `torque` unchanged when nothing sloshes.
     func sloshAdjustedTorque(_ b: FlightBody, _ torque: DVec3, inertia I: DVec3, com: DVec3) -> DVec3 {
         var tq = DVec3.zero
-        var dx = 0.0, dz = 0.0
         var any = false
         for s in b.segments {
             for t in s.tanks where t.mass > 1 && t.slosh.massFraction > 0 {
                 any = true
-                let ms: Double = t.mass * t.slosh.massFraction
                 let p: DVec3 = s.toBody(t.sloshPoint)
-                let r: DVec3 = p - com
                 let f: DVec3 = s.vecToBody(t.slosh.force)
-                tq += simd_cross(r, f)
-                let ry2: Double = r.y * r.y
-                dx += ms * ry2
-                dz += ms * ry2
+                tq += simd_cross(p - com, f)
             }
         }
         if !any { return torque }
+        let k: DVec3 = sloshInertiaScale(b, inertia: I, com: com)
         let sum: DVec3 = torque + tq
-        let kx: Double = I.x / max(I.x - dx, 0.2 * I.x)
-        let kz: Double = I.z / max(I.z - dz, 0.2 * I.z)
-        return DVec3(sum.x * kx, sum.y, sum.z * kz)
+        return DVec3(sum.x * k.x, sum.y, sum.z * k.z)
+    }
+
+    /// Rate-update scale of the riding slosh masses (I / (I − Σ m₁·r²) per pitch / yaw axis, 1 on roll). A slosh mass
+    /// pinned on the tank wall (|q| at the travel limit) moves with the structure and is not counted; the structure
+    /// keeps at least SloshModel.minStructureInertia of the inertia (bounds the amplification at 2×). Controllers
+    /// divide their pitch / yaw torque by it so a commanded angular acceleration is the one the structure gets.
+    func sloshInertiaScale(_ b: FlightBody, inertia I: DVec3, com: DVec3) -> DVec3 {
+        if !propulsion.slosh { return DVec3(1, 1, 1) }
+        var dx = 0.0
+        for s in b.segments {
+            for t in s.tanks where t.mass > 1 && t.slosh.massFraction > 0 {
+                let qMax: Double = SloshModel.wallFraction * t.spec.radius
+                if simd_length(t.slosh.q) >= 0.98 * qMax { continue }
+                let ms: Double = t.mass * t.slosh.massFraction
+                let r: DVec3 = s.toBody(t.sloshPoint) - com
+                dx += ms * r.y * r.y
+            }
+        }
+        if dx <= 0 { return DVec3(1, 1, 1) }
+        let f: Double = SloshModel.minStructureInertia
+        let kx: Double = I.x / max(I.x - dx, f * I.x)
+        let kz: Double = I.z / max(I.z - dx, f * I.z)
+        return DVec3(kx, 1, kz)
     }
 
     // MARK: player API

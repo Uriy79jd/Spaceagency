@@ -305,13 +305,13 @@ extension FlightSim {
 
     /// Angular acceleration (body x, y, z) the controller can count on: gimbal (engines firing), RCS (when on),
     /// reaction torque.
-    private func manualAuthority(_ b: FlightBody, rcs: Bool) -> DVec3 {
+    private func manualAuthority(_ b: FlightBody, rcs: Bool, gimbalLimit: Double = 1) -> DVec3 {
         var tq = DVec3.zero
         let com = b.com
         for e in engines where b.contains(e.segment) && e.running {
             let p: DVec3 = e.segment.toBody(e.slot.pivot) - com
             let arm: Double = abs(p.y)
-            let side: Double = e.sim.thrust * sin(e.sim.gimbal.maxAngle) * arm
+            let side: Double = e.sim.thrust * sin(e.sim.gimbal.maxAngle * gimbalLimit) * arm
             tq += DVec3(side, 0, side)
         }
         let I: DVec3 = simd_max(b.inertia, DVec3(repeating: 1))
@@ -346,21 +346,40 @@ extension FlightSim {
         // acceleration caps blend to the in-air values with q — a hard pitch still raises the angle of attack and
         // can overstress the stack, but through the aero loads, not a gimbal slam
         let airK: Double = smoothstepd(2_000, 15_000, b.dynamicPressure)
-        let maxRate: Double = ManualTuning.maxRate + (ManualTuning.maxRateAir - ManualTuning.maxRate) * airK
-        let authFull = manualAuthority(b, rcs: m.rcs)
+        // engines off the turn runs on cold gas: a gentler rate cap (the gas a turn costs grows with its peak rate)
+        let coldGas: Bool = !engines.contains { b.contains($0.segment) && $0.running && $0.sim.thrust > 0 }
+        let rate0: Double = coldGas ? ManualTuning.maxRateRCS : ManualTuning.maxRate
+        let maxRate: Double = rate0 + (ManualTuning.maxRateAir - rate0) * airK
+        // gimbal shaping (Ren 2026-12-08: "gimbal very weird in manual, too much"): the bells deflect in proportion to
+        // the stick (a ring drag counts as the stick it would take), less in thick air, at a command slew well under
+        // the actuator's, low-passed — and every pitch / yaw demand stays inside the structural turn budget
+        let stickMag: Double = min(1, max(abs(m.stick.x), abs(m.stick.y)))
+        let ask: Double = max(stickMag, min(1, ang / ManualTuning.gimbalFullErr))
+        let gLimit: Double = (ManualTuning.gimbalHold + (1 - ManualTuning.gimbalHold) * ask) * (1 - ManualTuning.gimbalAirCut * airK)
+        let authFull = manualAuthority(b, rcs: m.rcs, gimbalLimit: gLimit)
         let authAir: DVec3 = simd_min(authFull, DVec3(repeating: ManualTuning.maxAccelAir))
-        let auth: DVec3 = authFull + (authAir - authFull) * airK
+        let authQ: DVec3 = authFull + (authAir - authFull) * airK
+        let lim: DVec3 = structuralAlphaLimit(b)
+        // handling cap: the bells + actuators lag ~0.3 s, so a stack asked for 0.2 rad/s² overshot its rate cap by 40 %
+        let capA: Double = ManualTuning.maxAccel
+        let auth = DVec3(min(authQ.x, lim.x, capA), min(authQ.y, capA), min(authQ.z, lim.z, capA))
         func rateCmd(_ ei: Double, _ ai: Double) -> Double {
             let brake: Double = (2 * ManualTuning.brakeShare * ai * abs(ei)).squareRoot()
             let mag: Double = min(maxRate, min(brake, 1.5 * abs(ei)))
             return ei < 0 ? -mag : mag
         }
-        let wc = DVec3(rateCmd(eb.x, auth.x), rateCmd(rollErr, auth.y), rateCmd(eb.z, auth.z))
+        var wc = DVec3(rateCmd(eb.x, auth.x), rateCmd(rollErr, auth.y), rateCmd(eb.z, auth.z))
+        // the pitch / yaw rate cap holds for the turn as a whole (per axis it let a diagonal turn reach √2 × the cap)
+        let wpy: Double = (wc.x * wc.x + wc.z * wc.z).squareRoot()
+        if wpy > maxRate { wc.x *= maxRate / wpy; wc.z *= maxRate / wpy }
         let g: Double = ManualTuning.rateGain
         let ax: Double = clampd((wc.x - b.omega.x) * g, -auth.x, auth.x)
         let ay: Double = clampd((wc.y - b.omega.y) * g, -auth.y, auth.y)
         let az: Double = clampd((wc.z - b.omega.z) * g, -auth.z, auth.z)
-        let tau: DVec3 = b.inertiaTensor.apply(DVec3(ax, ay, az)) + simd_cross(b.omega, b.inertiaTensor.apply(b.omega)) - b.aeroTorque
+        // the riding slosh masses make the structure turn faster than I·α predicts (FlightSim+Propulsion): ask less
+        let ks: DVec3 = sloshInertiaScale(b, inertia: b.inertia, com: b.com)
+        let tauA: DVec3 = b.inertiaTensor.apply(DVec3(ax, ay, az)) / ks
+        let tau: DVec3 = tauA + simd_cross(b.omega, b.inertiaTensor.apply(b.omega)) - b.aeroTorque
         // engines firing: gimbal steers, the RCS takes a share of the pitch / yaw turn torque while turning
         let firing = engines.contains { b.contains($0.segment) && $0.running && $0.sim.thrust > 0 }
         var tauRCS = DVec3.zero
@@ -370,7 +389,8 @@ extension FlightSim {
             tauRCS = share
             tauG = tau - share
         }
-        let remG: DVec3 = allocateGimbal(b, tauG)
+        let slewG: Double = ManualTuning.gimbalSlewShare * (engines.first { b.contains($0.segment) && $0.running }?.sim.gimbal.maxRate ?? 0.3)
+        let remG: DVec3 = allocateGimbal(b, tauG, limit: gLimit, slew: slewG, lag: ManualTuning.gimbalLag)
         let rem: DVec3 = remG + tauRCS
         // reaction torque: a small, fuel-free share of what is left
         let wl: DVec3 = b.inertia * ManualTuning.wheelAccel

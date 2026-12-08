@@ -37,7 +37,9 @@ struct AttitudeAngles: Equatable {
 
 enum ManualTuning {
     static let maxRate = 0.12                  // rad/s turn-rate cap (~7°/s)
+    static let maxRateRCS = 0.06               // rad/s, engines off (RCS / reaction torque only, ~3.4°/s)
     static let maxRateAir = 0.035              // rad/s turn-rate cap at q ≥ 15 kPa (~2°/s; blended from 2 kPa)
+    static let maxAccel = 0.06                 // rad/s² angular-acceleration cap anywhere (handling: no rate overshoot)
     static let maxAccelAir = 0.006             // rad/s² angular-acceleration cap at q ≥ 15 kPa (inertial bending of a 1e9 kg·m² stack)
     static let rateGain = 2.5                  // 1/s, rate error → angular acceleration
     static let brakeShare = 0.5                // plan the stop with half the available angular acceleration
@@ -52,6 +54,12 @@ enum ManualTuning {
     static let translateShare = 0.5            // share of the summed RCS force a full translation asks for
 }
 
+    // manual gimbal shaping (FlightSim+Manual.manualAttitude → allocateGimbal)
+    static let gimbalHold = 0.35               // share of the gimbal travel used to hold attitude (stick released)
+    static let gimbalFullErr = 10 * Double.pi / 180   // attitude error that asks for the full travel (ring drags)
+    static let gimbalAirCut = 0.5              // travel cut at q ≥ 15 kPa (blended from 2 kPa)
+    static let gimbalSlewShare = 0.5           // command slew as a share of the actuator's rate
+    static let gimbalLag = 0.12                // s, command low-pass
 /// Where a launch happens (sim-side hook for the queued launch-site picker: Earth sites first, other bodies later).
 /// OrbitFrames still flies from Starbase only; this is the type the picker and a future configurable frame will share.
 struct LaunchLocation: Equatable, Identifiable {

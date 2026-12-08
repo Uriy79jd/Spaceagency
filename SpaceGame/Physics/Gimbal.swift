@@ -13,7 +13,7 @@ struct GimbalState {
     var maxAngle: Double = 15 * .pi / 180
     var maxRate: Double = 25 * .pi / 180
     var naturalFreq: Double = 11      // rad/s
-    var damping: Double = 0.55        // < 0.7 → small overshoot then settle
+    var damping: Double = 0.8         // ≥ 0.7: settles without visible overshoot (0.55 rang ~12 % past a step)
     var pitchStuck = false            // failure injection: actuator seized (holds its last angle)
 
     mutating func step(dt: Double) {
