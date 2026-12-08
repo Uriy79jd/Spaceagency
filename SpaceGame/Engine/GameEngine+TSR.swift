@@ -63,6 +63,7 @@ extension GameEngine {
     func resetTSR() {
         let f = tsrPlan.map { FlightSim(design: $0.design) } ?? FlightSim()
         f.waveOrigin = LaunchPadSite.center
+        f.applyStructuralBreakups(GameSettings.structuralBreakups)
         tsr = f
         sim = f.engines[0].sim
         tsrFocus = nil
@@ -77,6 +78,9 @@ extension GameEngine {
     }
 
     func tsrLaunch() { tsr?.launch() }
+
+    /// Settings → Structural breakups changed: applied to the live flight at once (and to every new one, resetTSR).
+    func applyFlightSettings() { tsr?.applyStructuralBreakups(GameSettings.structuralBreakups) }
 
     func tsrPerform(_ action: FlightPartInfo.Action, on id: String) {
         guard let f = tsr else { return }

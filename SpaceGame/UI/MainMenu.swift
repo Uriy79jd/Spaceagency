@@ -179,6 +179,7 @@ struct SettingsView: View {
     @AppStorage(GameSettings.Key.cameraSensitivity) private var camSens = 1.0
     @AppStorage(GameSettings.Key.showFPS) private var showFPS = false
     @AppStorage(GameSettings.Key.joysticks) private var joysticks = false
+    @AppStorage(GameSettings.Key.breakups) private var breakups = true
     @AppStorage("soundEnabled") private var soundEnabled = true
 
     private let qualities = ["auto", "low", "mid", "high"]
@@ -207,6 +208,11 @@ struct SettingsView: View {
                             ToggleRow(title: "Haptics", isOn: $haptics)
                             ToggleRow(title: "On-screen joysticks (manual flight)", isOn: $joysticks)
                             slider("Camera sensitivity", $camSens, range: 0.4...2.5) { _ in }
+                            section("Flight physics")
+                            ToggleRow(title: "Structural breakups", isOn: $breakups)
+                            Text(breakups ? "Overstressed rockets break apart; propellant sloshes in its tanks."
+                                          : "Rockets never break apart; propellant moves rigidly with its tanks (no slosh).")
+                                .font(Theme.body(7.5 * s)).foregroundColor(Theme.inkSoft).fixedSize(horizontal: false, vertical: true)
                             section("Interface")
                             SegmentedPills(options: ["Small", "Medium", "Large"], selected: scales.firstIndex(of: uiScaleName) ?? 1) { uiScaleName = scales[$0] }
                             SegmentedPills(options: ["Metric", "Imperial"], selected: units == "imperial" ? 1 : 0) { units = $0 == 1 ? "imperial" : "metric" }
@@ -225,6 +231,7 @@ struct SettingsView: View {
         }
         .frame(maxHeight: .infinity, alignment: .center)
         .onChange(of: soundEnabled) { _, on in engine.audio.setEnabled(on) }
+        .onChange(of: breakups) { _, _ in engine.applyFlightSettings() }
     }
 
     private func section(_ t: String) -> some View { SectionLabel(text: t) }

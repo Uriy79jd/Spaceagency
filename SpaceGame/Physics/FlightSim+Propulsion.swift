@@ -326,6 +326,30 @@ extension FlightSim {
 
     // MARK: player API
 
+    /// Fuel slosh on / off (the one sim flag: Settings → Structural breakups drives it with structuralFailures).
+    /// Off: the liquid moves with its tank as a rigid mass — every tank's slosh / settling state is cleared at once
+    /// (no lateral offset, no floating bulk, no spring force or torque, settled at the outlet), propulsionPostStep
+    /// stops stepping it, and the rigid-body side reads plain tank masses.
+    var sloshEnabled: Bool {
+        get { propulsion.slosh }
+        set {
+            guard propulsion.slosh != newValue else { return }
+            propulsion.slosh = newValue
+            propulsion.kinematics.removeAll()
+            if !newValue {
+                for b in bodies { for s in b.segments { for t in s.tanks { t.slosh = SloshState() } } }
+                for b in bodies { b.updateMass() }
+            }
+        }
+    }
+
+    /// Settings → Structural breakups: on = joints can fail and the propellant sloshes; off = neither.
+    func applyStructuralBreakups(_ on: Bool) {
+        structuralFailures = on
+        sloshEnabled = on
+        if !on { pendingBreakups.removeAll() }
+    }
+
     /// Crossfeed between the connected stages on/off.
     func setCrossfeed(_ on: Bool) {
         guard propulsion.crossfeed != on else { return }
