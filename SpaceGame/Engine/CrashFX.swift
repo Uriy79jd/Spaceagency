@@ -197,7 +197,7 @@ final class CrashFX {
             sparks(pos, up, n: 50, speed: 20)
         }
         if ev.water {
-            let h: Double = clampd(0.6 * ev.impactSpeed + 0.22 * D + 2 * ev.radius, 12, 110)
+            let h: Double = clampd(1.0 * ev.impactSpeed + 0.35 * D + 3 * ev.radius, 12, 160)
             spray(pos, up, height: h, radius: max(ev.radius, 1), n: hasFire ? 300 : 160)
             surge(pos, up, height: h, n: hasFire ? 44 : 26)
             if hasFire { steam(pos, up, D: D, n: 34, life: fb.duration * 1.6) }

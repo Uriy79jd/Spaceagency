@@ -129,3 +129,19 @@ inertia, slosh force); per-stage Δv / burn time come out in `FlightTelemetry.st
 - On-rails warp (`advanceOnRails`) propagates every coasting body by Kepler (SOI checked each sub-step) when nothing burns and nothing is in the air.
 - Mirrors: `tools/tsr_harness/orbit_model.py` (+ `tsr_model.py` hooks); checks in `tools/tsr_harness/orbit_tests.swift`.
 
+
+## Crashes: impact → partFailed → fireball + debris (`CrashModel`, `FlightSim+Crash`, `CrashFX`)
+
+- **Sim** (Foundation + simd): `FlightSim+Crash.crashImpacts` measures each segment's ground approach speed per hull
+  section (the same `PlanetSurface` FlightGround uses) against `CrashTuning.limit(kind)` (engines 7 m/s, tanks 9,
+  skirts 12, fairings 15; landing legs 14 with a 6 m/s stroke) and fails sections through `partFailed(.impact)`.
+  Water impacts stay the slamming model (`partFailed(.slam)`). When an impact / slam breaks a segment up,
+  `partFailed` calls `crashBreakup`: a `CrashFireball` from the propellant left (methalox bright / clean, kerolox
+  sooty, hydrolox pale; smaller on water), `CrashDebris` rigid bodies (inherited velocity + explosion throw; bounce,
+  slide, float or sink, sleep) stepped at 50 Hz in the Earth-fixed pad frame, one `CrashEvent`; the segment is
+  `SegmentEnv.shattered` (not drawn, its body parked asleep).
+- **Effects** (`Engine/CrashFX.swift`, `GameEngine+Crash`): world-space doubles → camera-relative `CrashSprite` /
+  `CrashDecal` instances (`Shaders/CrashFX.metal`, half-res translucent layer, quality-capped), debris meshes
+  (`Renderer/DebrisMesh.swift`) in the opaque pass, the fire takes `plumeLight1`, shake / boom / haptic arrive at
+  d / 343 m/s. Audio is synthesized (`SynthDSP.crashVoice` via the bridge's `.boom` trigger + `fire` control).
+- Harness: `th crash` (`tools/tsr_harness/crash_tests.swift`).
