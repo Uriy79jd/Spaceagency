@@ -55,11 +55,12 @@ enum ManualTuning {
     static let surfaceFrameAltitude = 30_000.0 // m: below, prograde = air-relative velocity; above, orbital
     static let translateShare = 0.5            // share of the summed RCS force a full translation asks for
     // manual gimbal shaping (FlightSim+Manual.manualAttitude → allocateGimbal)
-    static let gimbalHold = 0.35               // share of the gimbal travel used to hold attitude (stick released)
+    // (Ren 2026-12-08 "too slow" after b193: middle ground between b192's 25°/s slam and b193's crawl)
+    static let gimbalHold = 0.5                // share of the gimbal travel used to hold attitude (stick released)
     static let gimbalFullErr = 10 * Double.pi / 180   // attitude error that asks for the full travel (ring drags)
-    static let gimbalAirCut = 0.5              // travel cut at q ≥ 15 kPa (blended from 2 kPa)
-    static let gimbalSlewShare = 0.5           // command slew as a share of the actuator's rate
-    static let gimbalLag = 0.12                // s, command low-pass
+    static let gimbalAirCut = 0.3              // travel cut at q ≥ 15 kPa (blended from 2 kPa): 70 % of it left
+    static let gimbalSlew = 11 * Double.pi / 180      // rad/s command slew (capped by the actuator's own rate)
+    static let gimbalLag = 0.06                // s, command low-pass
 }
 
 /// Where a launch happens (sim-side hook for the queued launch-site picker: Earth sites first, other bodies later).

@@ -398,7 +398,7 @@ extension FlightSim {
             tauRCS = share
             tauG = tau - share
         }
-        let slewG: Double = ManualTuning.gimbalSlewShare * (engines.first { b.contains($0.segment) && $0.running }?.sim.gimbal.maxRate ?? 0.3)
+        let slewG: Double = min(ManualTuning.gimbalSlew, engines.first { b.contains($0.segment) && $0.running }?.sim.gimbal.maxRate ?? 0.3)
         let remG: DVec3 = allocateGimbal(b, tauG, limit: gLimit, slew: slewG, lag: ManualTuning.gimbalLag)
         let rem: DVec3 = remG + tauRCS
         // RCS first (Ren 2026-12-08 "RCS still does not work": the fuel-free reaction torque used to take the torque

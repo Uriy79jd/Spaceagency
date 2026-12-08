@@ -128,9 +128,58 @@ func turnCase(_ label: String, t0: Double, input: TurnInput, rcs: Bool = true, t
     return st
 }
 
+/// Stick-to-motion latency (Ren 2026-12-08 "I move it and it takes forever"): full stick pitch from a steady hold;
+/// time until the bells visibly move (any running engine's gimbal > 0.5°) and until the vehicle visibly turns
+/// (pitch/yaw rate > 0.25°/s), plus the rate and angle turned 0.5 s / 1 s / 2 s after the input.
+func latencyCase(_ label: String, until: @escaping (FlightSim) -> Bool) {
+    let f = FlightSim()
+    f.launch()
+    while f.time < 6000 { f.step(); if until(f) { break } }
+    f.setAutopilot(false)
+    for _ in 0..<50 { f.step() }                                       // 1 s of manual hold first
+    let b0 = f.controlledBody
+    let nose0: DVec3 = simd_act(b0.orientation, DVec3(0, 1, 0))
+    let g0: [SIMD2<Double>] = f.engines.filter { b0.contains($0.segment) && $0.running }.map { SIMD2($0.sim.gimbal.pitch, $0.sim.gimbal.yaw) }
+    let t0 = f.time
+    let q0: Double = b0.dynamicPressure
+    var tG: Double? = nil, tW: Double? = nil
+    var marks: [String] = []
+    while f.time - t0 < 2.01 {
+        if var m = f.manual { m.stick = DVec3(-1, 0, 0); f.manual = m }
+        f.step()
+        let b = f.controlledBody
+        let dt: Double = f.time - t0
+        let run = f.engines.filter { b.contains($0.segment) && $0.running }
+        var gd = 0.0
+        for (i, e) in run.enumerated() {
+            let g: SIMD2<Double> = SIMD2(e.sim.gimbal.pitch, e.sim.gimbal.yaw) - (i < g0.count ? g0[i] : SIMD2(0, 0))
+            gd = max(gd, simd_length(g) * 180 / Double.pi)
+        }
+        if tG == nil && gd > 0.5 { tG = dt }
+        let w: Double = simd_length(DVec3(b.omega.x, 0, b.omega.z)) * 180 / Double.pi
+        if tW == nil && w > 0.25 { tW = dt }
+        for mk in [0.5, 1.0, 2.0] where abs(dt - mk) < FlightSim.dt / 2 {
+            let ang: Double = acos(clampd(simd_dot(nose0, simd_act(b.orientation, DVec3(0, 1, 0))), -1, 1)) * 180 / Double.pi
+            marks.append(String(format: "@%.1fs ω %.2f°/s turned %.2f° gimbal %.1f°", mk, w, ang, gd))
+        }
+    }
+    print(String(format: "== latency: %@ (q %.1f kPa, %@)", label, q0 / 1000, f.controlledThrusting ? "engines ON" : "engines off"))
+    print("   stick→gimbal > 0.5°: " + (tG.map { String(format: "%.2f s", $0) } ?? "never") +
+          " · stick→rotation > 0.25°/s: " + (tW.map { String(format: "%.2f s", $0) } ?? "never"))
+    print("   " + marks.joined(separator: " · "))
+}
+
 func runTurnRepro() {
     setvbuf(stdout, nil, _IOLBF, 0)
     let which = CommandLine.arguments.dropFirst(2).first ?? "all"
+    if which == "latency" {
+        latencyCase("T+20 low q", until: { ($0.tPlus ?? 0) >= 20 })
+        latencyCase("T+55 max-Q", until: { ($0.tPlus ?? 0) >= 55 })
+        latencyCase("T+130 booster high alt", until: { ($0.tPlus ?? 0) >= 130 })
+        latencyCase("S2 burn (vacuum)", until: { $0.ses != nil && ($0.tPlus ?? 0) > ($0.ses! - $0.tLiftoff!) + 20 })
+        latencyCase("orbit coast, engines off (RCS)", until: { $0.phase == "done" })
+        return
+    }
     if which == "one" {
         // th turn one <t0> <stick pitch> <stick yaw> <secs> <rcs 0/1> [builder]
         let a = Array(CommandLine.arguments.dropFirst(3)).map { Double($0) ?? 0 }
