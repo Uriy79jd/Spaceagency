@@ -24,13 +24,19 @@ extension Renderer {
         for comp in engine.tsrModel.all {
             var ms: [GPUMesh] = []
             for part in comp.parts {
-                if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) { ms.append(m) }
+                if let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) {
+                    // stainless tank skins and their weld rings take the cryogenic frost (only the booster / ship
+                    // components ever get a frost description)
+                    m.frostable = part.name.hasSuffix("Skin") || part.name.hasSuffix("Welds")
+                    ms.append(m)
+                }
             }
             stackComponentMeshes.append((ms, comp.doubleSided))
         }
         let tv1 = TV1Mesh.build()
         for (i, (part, twoSided)) in tv1.parts.enumerated() {
             guard let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) else { continue }
+            m.frostable = part.material.kind == .frostedSteel
             tv1Meshes.append((m, twoSided, part.material.kind == .frostedSteel))
             if i == tv1.skirtIndex { tv1SkirtMesh = m; tv1SkirtBase = part.data.vertices }
         }

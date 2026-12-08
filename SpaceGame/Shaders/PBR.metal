@@ -101,9 +101,91 @@ struct MaterialSample {
     float3 emissive;
 };
 
+// ---------- cryogenic tank frost (TankFrost.swift → GameEngine+Frost → FrostUniforms, buffer 3) ----------
+// What the reference photos show (Starship / Super Heavy fuelling): below each tank's liquid level a smooth, even,
+// bright matte-white coat like a fresh coat of paint with a faint sheen, ending in a crisp, nearly straight
+// horizontal frost line; bare stainless above, in the ullage rings between tanks, on skirts, intertanks and the nose.
+// Only fine natural variation: crystal grain, a few % of thickness / brightness, faint vertical streaks. No patches.
+// All noise is in mesh-local 3D space (glued to the part, no UV seam), scaled so streaks run along the axis (+Y).
+
+// The frost coat itself: opac 0..1, aged 0..1 (the wall behind has warmed: a touch greyer, finer sheen), flake 0..1.
+inline void frostCoat(thread MaterialSample& m, thread float& h, float3 lp, float opac, float aged, float flake, float strength) {
+    if (opac <= 0.001) return;
+    float streak = fbm3(lp * float3(2.4, 0.22, 2.4), 3);               // faint vertical growth / runoff streaks
+    float body = vnoise3(lp * float3(5.5, 3.0, 5.5));                  // few-cm thickness variation
+    float grain = vnoise3(lp * 170.0);                                 // crystal grain
+    float glint = smoothstep(0.88, 0.985, vnoise3(lp * 430.0));        // tiny crystal facets catching the light
+    float bright = 0.968 + 0.022 * (streak - 0.5) + 0.016 * (body - 0.5) + 0.018 * (grain - 0.5);
+    float3 cF = float3(0.905, 0.928, 0.952) * bright;                  // slightly bluish white
+    cF = mix(cF, cF * float3(0.95, 0.955, 0.96), clamp(aged, 0.0, 1.0) * 0.55);
+    cF *= mix(1.0, 1.02, clamp(strength - 1.0, 0.0, 0.5));             // LH2: thicker, a little brighter rime
+    // aero shedding: tiny flakes popping off (cm-scale flecks of bare steel), only while it happens
+    if (flake > 0.001) {
+        float fk = smoothstep(0.80 - 0.22 * flake, 0.83 - 0.22 * flake, vnoise3(lp * float3(16.0, 11.0, 16.0) + 5.1));
+        opac *= 1.0 - 0.9 * fk * flake;
+    }
+    m.albedo = mix(m.albedo, cF, opac);
+    m.metallic = mix(m.metallic, 0.0, opac);
+    m.rough = mix(m.rough, 0.58 + 0.08 * (grain - 0.5) - 0.16 * glint - 0.06 * aged, opac);
+    m.aniso *= 1.0 - opac;
+    // the coat buries the steel's brushing and weld micro-relief (welds stay as soft ridges: they are geometry), then
+    // adds its own crystal relief and a slight step at its edge
+    h = mix(h, 0.0, opac * 0.85) + opac * (0.0003 * (grain - 0.5) + 0.0007 * (body - 0.5) + 0.0010);
+}
+
+// Coverage of every tank of this draw and the damp band, then the coat.
+inline void applyTankFrost(thread MaterialSample& m, thread float& h, float3 lp, constant FrostUniforms& fr) {
+    int count = int(fr.info.x + 0.5);
+    if (count <= 0) return;
+    float s = dot(lp, fr.axis.xyz) + fr.axis.w;
+    float w = max(0.006, fwidth(s) * 0.75);                            // crisp, but antialiased at any distance
+    // ragged edge: a few mm–cm of crystal fringe on a faint broad waviness (the line stays nearly straight)
+    float rag = (vnoise3(lp * float3(9.0, 3.0, 9.0) + fr.info.y) - 0.5) * 0.030
+              + (vnoise3(lp * float3(43.0, 15.0, 43.0)) - 0.5) * 0.012
+              + (vnoise3(lp * float3(0.8, 0.3, 0.8) + 3.7) - 0.5) * 0.040;
+    float opac = 0.0, aged = 0.0, flake = 0.0, damp = 0.0, strength = 1.0;
+    for (int i = 0; i < FROST_MAX_TANKS; i++) {
+        if (i >= count) break;
+        FrostTank t = fr.tanks[i];
+        if (t.range.z <= 0.001) continue;
+        if (s < t.range.x - 0.2 || s > t.range.y + 0.05) continue;
+        float line = t.lines.x + rag;
+        float c = 1.0 - smoothstep(-w, w, s - line);
+        // wetted now under the (tilted, sloshing) free surface: may frost a little above the history line
+        float dl = t.plane.w - dot(t.plane.xyz, lp);                   // > 0 below the liquid surface
+        float under = smoothstep(-w, w, dl + 0.5 * rag) * (1.0 - smoothstep(-w, w, s - (t.lines.x + t.state.y + rag)));
+        c = max(c, under * step(0.002, t.range.w) * step(t.range.x, t.lines.x));
+        // only on the tank's own wall: a few cm of conduction fringe into the skirt below, never above its top
+        c *= smoothstep(t.range.x - 0.05 - abs(rag), t.range.x + 0.01, s);
+        c *= 1.0 - smoothstep(t.range.y - 0.004, t.range.y + 0.015, s + 0.3 * rag);
+        // thinning band between the opaque top and the frost line (frost sublimating / melting off a warming wall)
+        float thin = smoothstep(t.lines.y, max(t.lines.x, t.lines.y + 0.01), s);
+        float body = vnoise3(lp * float3(6.0, 2.0, 6.0) + 1.3);
+        float o = c * (1.0 - thin * (0.55 + 0.3 * (body - 0.5)));
+        o *= mix(0.92, 1.0, clamp(t.state.w * 2.0, 0.0, 1.0));         // very young frost: a hair translucent
+        if (o > opac) {
+            opac = o;
+            aged = smoothstep(t.state.z - 0.4, t.state.z + 0.4, s);
+            flake = t.state.x * aged;
+            strength = t.range.z;
+        }
+        // damp band where frost melted off: darker, glossier steel with a few run-down streaks
+        float dz = step(line, s) * (1.0 - smoothstep(-w, w, s - (t.lines.z + rag))) * t.lines.w;
+        damp = max(damp, dz);
+    }
+    if (damp > 0.001) {
+        float run = smoothstep(0.55, 0.85, vnoise3(lp * float3(16.0, 0.9, 16.0) + 2.2));
+        m.albedo *= mix(1.0, 0.80 - 0.06 * run, damp);
+        m.rough = mix(m.rough, m.rough * (0.45 - 0.15 * run), damp);
+        m.aniso *= 1.0 - 0.6 * damp;
+    }
+    frostCoat(m, h, lp, clamp(opac, 0.0, 1.0), aged, flake, strength);
+}
+
 fragment float4 pbrFragment(PBRVOut in [[stage_in]],
                             constant FrameUniforms& f [[buffer(1)]],
                             constant DrawUniforms& d [[buffer(2)]],
+                            constant FrostUniforms& fr [[buffer(3)]],
                             depth2d<float> shadowMap [[texture(0)]],
                             texturecube<float> envMap [[texture(1)]],
                             texture2d<float> detailTex [[texture(2)]]) {
@@ -286,7 +368,7 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         m.emissive += cWall * lit * (14.0 + 300.0 * pow(depthIn, 2.4)) * mix(chan, 1.0, depthIn);
         m.albedo *= 1.0 - 0.8 * clamp(lit, 0.0, 1.0);       // emissive dominates while lit
     } else if (kind == 11) {
-        // ---- cryogenic run tank: brushed stainless with frost, thicker toward the bottom ----
+        // ---- cryogenic run tank / TV-1 tank / pad cryo lines: brushed stainless under a solid frost coat ----
         float3 p = wpAbs;
         float3 lp = in.localPos;
         // circumferential brushing (streaks along u = arc length), weld seams: rings every 1.8 m, vertical every ~3.5 m
@@ -303,39 +385,26 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         m.rough = mix(m.rough, 0.45, bead);
         h += bead * 0.0015 * (1.0 - seamD / 0.012);
         bool vehicle = d.extra.z > 0.5;
-        float hN = vehicle ? clamp((lp.y - 4.6) / 5.7, 0.0, 1.0)
-                           : clamp((p.y - 41.0) / 14.6, 0.0, 1.0);   // stand run tank on the 41 m deck (TestSiteMesh.deckTop)
-        float fn = fbm3(p * float3(1.6, 0.8, 1.6), 5);
-        float frost = smoothstep(0.62 - 0.45 * (1.0 - hN), 0.70 - 0.40 * (1.0 - hN), fn);
-        frost = max(frost, smoothstep(0.25, 0.0, hN) * 0.85);
-        if (vehicle) frost *= clamp(d.extra.w, 0.0, 1.0) * (0.75 + 0.25 * (1.0 - hN));  // fades after depressurisation
-        m.aniso *= 1.0 - frost;
-        float crystals = vnoise2(p.xy * 60.0 + p.z * 13.0);
-        m.albedo = mix(m.albedo, float3(0.86, 0.88, 0.90) * (0.9 + 0.1 * crystals), frost);
-        m.metallic = mix(m.metallic, 0.0, frost);
-        m.rough = mix(m.rough, 0.75, frost);
-        h += frost * (0.002 + 0.002 * crystals);
+        if (int(fr.info.x + 0.5) == 0) {
+            // no tank description bound: the stand run tank (always full of LOX, crisp line 1 m under its top on the
+            // 41 m deck, TestSiteMesh.deckTop) and the pad's cryo lines (frosted all over): the same solid coat
+            float sT = p.y - 41.0;
+            bool standTank = !vehicle && sT > -0.5 && sT < 15.5;
+            float rag = (vnoise3(lp * float3(9.0, 3.0, 9.0)) - 0.5) * 0.03 + (vnoise3(lp * float3(0.8, 0.3, 0.8)) - 0.5) * 0.04;
+            float w = max(0.006, fwidth(sT) * 0.75);
+            float cov = standTank ? 1.0 - smoothstep(-w, w, sT - (13.6 + rag)) : 1.0;
+            if (vehicle) cov = clamp(d.extra.w, 0.0, 1.0);
+            frostCoat(m, h, lp, cov, 0.0, 0.0, 1.0);
+        }
     } else if (kind == 14) {
-        // ---- builder tank skin: brushed stainless; frost while loaded with cryogens (extra.y 0..1), heavier on the
-        //      LOX section below local y = extra.z (0 = unknown → even frost) ----
+        // ---- builder tank skin: brushed stainless (frost in flight: applyTankFrost, per-tank liquid levels) ----
         float3 lp = in.localPos;
         float brush = detailTex.sample(detS, float2(uv.x * 0.8, uv.y * 3.0)).r;
         float n1 = detailTex.sample(detS, lp.xz * 0.7 + lp.y * 0.31).b;
         m.aniso = 1.0;
         m.rough = clamp(m.rough + 0.08 * (brush - 0.5) + 0.08 * (n1 - 0.5), 0.05, 0.95);
         h += (brush - 0.5) * 0.0002;
-        float fr = clamp(d.extra.y, 0.0, 1.0);
-        if (fr > 0.001) {
-            float lox = d.extra.z > 0.01 ? 1.0 - smoothstep(d.extra.z - 0.6, d.extra.z + 0.6, lp.y) : 0.5;
-            float fn = fbm3(wpAbs * float3(1.6, 0.8, 1.6), 4);
-            float frost = fr * smoothstep(0.62 - 0.3 * lox, 0.70 - 0.25 * lox, fn + 0.12 * lox);
-            float crystals = vnoise2(wpAbs.xy * 60.0 + wpAbs.z * 13.0);
-            m.aniso *= 1.0 - frost;
-            m.albedo = mix(m.albedo, float3(0.86, 0.88, 0.90) * (0.9 + 0.1 * crystals), frost);
-            m.metallic = mix(m.metallic, 0.0, frost);
-            m.rough = mix(m.rough, 0.75, frost);
-            h += frost * (0.002 + 0.002 * crystals);
-        }
+        // flight frost: applyTankFrost below (FrostUniforms, liquid levels per tank)
     } else if (kind == 12) {
         // ---- flowing trench water: scrolling ripples along +X, foam where the plume hits it ----
         float2 p = wpAbs.xz;
@@ -410,6 +479,9 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         m.albedo *= 1.0 - 0.4 * lc;
         h -= lc * 0.004;
     }
+
+    // cryogenic tank frost on any material the draw binds a tank description for (tank skins, welds, painted LOX tanks)
+    applyTankFrost(m, h, in.localPos, fr);
 
     m.N = perturbNormal(Ng, in.worldPos, h);
 

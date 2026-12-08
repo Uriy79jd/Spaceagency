@@ -53,6 +53,14 @@ final class GameEngine {
     /// RCS jet level per thruster id (0…1): the PWM on/off with ~50 ms ramps (emitTSRRCS), drawn by tsrRCSJets.
     var rcsJetLevel: [String: Double] = [:]
     var plasmaSegHeat: [String: Int] = [:]
+    // cryogenic tank frost (GameEngine+Frost): wall frost history per tank of the current flight, the sim's last tank
+    // export, and the TV-1 lagging frost lines
+    let tankFrost = TankFrostField()
+    var tankFrostOwner: ObjectIdentifier? = nil
+    var tankFrostTime: Double = 0
+    var tankFrostStates: [TankLiquidState] = []
+    var tv1FrostClock: Double = 0
+    var tv1FrostLines: SIMD2<Double>? = nil
     var lastInteraction: CFTimeInterval = 0
     var lastLoxBar = 0.0, lastCh4Bar = 0.0
     // MANUAL FLIGHT (GameEngine+Manual.swift): ring eye toggle, fine detents, ring drag, this frame's ring geometry
@@ -406,6 +414,8 @@ final class GameEngine {
             for sp in f.takeSplashes() { emitSplash(sp) }
             emitTSRRCS(dt: dt, f)
             emitTSRVents(dt: dt, f)
+            updateTankFrost(f)                                  // GameEngine+Frost: wall frost history per tank
+            emitFrostVapour(dt: dt, f)
             return
         }
         if tv1Mode, let f = flight, let e = engineEntity {

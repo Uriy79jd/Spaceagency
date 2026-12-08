@@ -38,6 +38,23 @@ struct DrawUniforms {
     var extra = Vec4.zero
 }
 
+/// Must match `FrostTank` in ShaderCommon.h (4 × float4 = 64 bytes).
+struct FrostTank {
+    var range = Vec4.zero
+    var plane = Vec4.zero
+    var lines = Vec4.zero
+    var state = Vec4.zero
+}
+
+/// Must match `FrostUniforms` in ShaderCommon.h (2 × float4 + FROST_MAX_TANKS (4) × FrostTank = 288 bytes).
+/// PBR fragment buffer 3; count 0 = no frost (Renderer binds a zeroed one for every other draw).
+struct FrostUniforms {
+    static let maxTanks = 4
+    var axis = Vec4(0, 1, 0, 0)
+    var info = Vec4.zero
+    var tanks: (FrostTank, FrostTank, FrostTank, FrostTank) = (FrostTank(), FrostTank(), FrostTank(), FrostTank())
+}
+
 struct PlumeUniforms {
     var exitPos = Vec4.zero
     var axis = Vec4.zero

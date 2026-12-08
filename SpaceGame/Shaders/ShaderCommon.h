@@ -41,6 +41,24 @@ struct DrawUniforms {
     float4 extra;            // x ghost, y thrust fraction
 };
 
+// Cryogenic tank frost of one draw (PBR fragment buffer 3; TankFrost.swift → GameEngine+Frost → Renderer). Heights `s`
+// run along the tank axis in the owning segment's frame: s = dot(meshLocalPos, axis.xyz) + axis.w. Count 0 = no frost.
+#define FROST_MAX_TANKS 4
+struct FrostTank {
+    float4 range;            // x wall bottom s, y wall top s (the wall the liquid can wet), z frost strength (0 none,
+                             // 1 LOX / CH4, 1.25 LH2), w fill 0..1
+    float4 plane;            // xyz liquid free-surface normal (mesh-local, unit, toward the ullage), w dot(n, p) on the surface
+    float4 lines;            // x frost top s (crisp edge), y opaque top s (below: thick coat; between: thinning),
+                             // z damp-band top s, w damp wetness 0..1
+    float4 state;            // x flaking 0..1 (aero shedding), y splash allowance (m above the frost line a slosh may
+                             // frost), z cold-wall top s (above it the wall behind the frost has warmed), w thickness 0..1
+};
+struct FrostUniforms {
+    float4 axis;             // xyz tank axis in mesh-local space (unit), w offset of s
+    float4 info;             // x tank count, y noise seed, z vacuum 0..1, w unused
+    FrostTank tanks[FROST_MAX_TANKS];
+};
+
 struct PlumeUniforms {
     float4 exitPos;          // xyz camera-relative, w exit radius
     float4 axis;             // xyz exhaust direction, w visible length

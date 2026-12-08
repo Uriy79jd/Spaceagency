@@ -132,6 +132,7 @@ struct FrameState {
     // TV-1
     var vehicleModel: float4x4? = nil             // camera-relative
     var vehicleFrost: Float = 1
+    var vehicleFrostDraw: FrostDraw? = nil        // TV-1 tank frost lines (nil: solid coat faded by vehicleFrost)
     var vehicleDent: Float = 0
     var shadowCenter: Vec3? = nil                 // world, when the shadow map should follow a vehicle
     var vehicleKey = SIMD4<Float>(0, 0, 0, 0)     // changes whenever the vehicle moved (shadow cache key)
@@ -139,6 +140,8 @@ struct FrameState {
     var wind = Vec3(1.2, 0, 0.4)                  // surface wind (world, m/s) for grass / steam
     // TSR launch vehicle: (StackModel component index, camera-relative model matrix) for every visible component
     var stackDraws: [(Int, float4x4)] = []
+    /// Per stack component index (booster, ship): cryogenic frost of its tanks (GameEngine+Frost → PBR applyTankFrost).
+    var stackFrost: [Int: FrostDraw] = [:]
     var shadowExtent: Float? = nil
     // round Earth (TSR scene): world centre of the R⊕ sphere, camera altitude above it, flat-site fade, orbit line
     var shadowCenterWorld: DVec3? = nil           // double-precision shadow centre (used far from the origin)

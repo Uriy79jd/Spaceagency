@@ -82,6 +82,7 @@ extension GameEngine {
             qBody = simd_quatf(ix: Float(qd.imag.x), iy: Float(qd.imag.y), iz: Float(qd.imag.z), r: Float(qd.real))
             f.vehicleModel = float4x4(translation: (v.position - cam).float) * float4x4(qBody)
             f.vehicleFrost = Float(v.frost)
+            f.vehicleFrostDraw = tv1FrostDraw(v)
             f.vehicleDent = Float(v.dent)
             f.shadowCenter = v.comWorld.float
             let p = v.position
@@ -90,6 +91,7 @@ extension GameEngine {
         }
         if tsrMode, let fl = tsr {
             f.stackDraws = tsrPlan == nil ? tsrComponentDraws(fl, cam: cam) : []
+            f.stackFrost = tsrPlan == nil ? tsrStackFrost(fl) : [:]
             tsrSelection(fl, cam: cam, view: f.view, into: &f)
             let ec = GameEngine.earthCentreWorld
             f.earthCentre = ec
