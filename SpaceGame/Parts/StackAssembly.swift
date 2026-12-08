@@ -36,14 +36,30 @@ enum StackAssembly {
     static let upperEnginePivotY = 0.4
     static let boosterRCSForce = 2_000.0
     static let upperRCSForce = 1_500.0
-    // RCS gas: one N₂ COPV per stage on the skin at +X (between two RCS pods), RCSGas default size (≈ 300 kg)
+    // RCS gas: one N₂ COPV per stage INSIDE its LOX tank (build 194, like Falcon 9; was on the skin), RCSGas default
+    // size (≈ 300 kg of N₂), against the wall at +X just under the common dome (CraftInterior rules, as the builder's
+    // TSR preset: Craft.addInteriorCOPV). Its outer envelope comes out of the LOX load (copvDisplacedLOX).
     static let copvDiameter = RCSGas.defaultDiameter
     static let copvLength = RCSGas.defaultLength
     static var copvCapacity: Double { RCSGas.capsuleVolume(diameter: copvDiameter, length: copvLength) * RCSGas.density }
     static var copvDryMass: Double { RCSGas.copvDryMass(volume: RCSGas.capsuleVolume(diameter: copvDiameter, length: copvLength)) }
-    /// COPV centres (segment frame): booster on the interstage below the RCS pods, upper on the CH4 barrel's top.
-    static var boosterCOPV: DVec3 { DVec3(radius + copvDiameter / 2, boosterTankTop + 2.0, 0) }
-    static var upperCOPV: DVec3 { DVec3(radius + copvDiameter / 2, upperTankTop - 1.0, 0) }
+    /// COPV centres (segment frame): inside each stage's LOX tank, against the wall, top 0.5 m under the bulkhead gap.
+    static var copvWallOffset: Double { liquidRadius - copvDiameter / 2 - CraftInterior.wallGap }
+    static var boosterCOPV: DVec3 {
+        let y: Double = boosterSkirt + boosterLOXHeight - CraftInterior.bulkheadGap - copvLength / 2 - 0.5
+        return DVec3(copvWallOffset, y, 0)
+    }
+    static var upperCOPV: DVec3 {
+        let y: Double = upperSkirt + upperLOXHeight - CraftInterior.bulkheadGap - copvLength / 2 - 0.5
+        return DVec3(copvWallOffset, y, 0)
+    }
+    /// LOX (kg) the COPV's outer envelope displaces in its tank (capsule, as CraftInterior.displacedVolume).
+    static var copvDisplacedLOX: Double {
+        let r: Double = copvDiameter / 2
+        let barrel: Double = max(copvLength - copvDiameter, 0)
+        let v: Double = Double.pi * r * r * barrel + 4.0 / 3.0 * Double.pi * r * r * r
+        return v * loxDensity
+    }
     static var boosterN2: Double { copvCapacity }
     static var upperN2: Double { copvCapacity }
     static let rcsIsp = RCSGas.isp
@@ -256,7 +272,7 @@ enum StackAssembly {
         var s = finish(a, name: "booster", length: boosterTop)
         s.engines = engines
         s.rcs = rcs
-        s.lox = Tank(capacity: boosterPropellant * mixtureRatio / (1 + mixtureRatio), baseY: boosterSkirt, density: loxDensity)
+        s.lox = Tank(capacity: boosterPropellant * mixtureRatio / (1 + mixtureRatio) - copvDisplacedLOX, baseY: boosterSkirt, density: loxDensity)
         s.ch4 = Tank(capacity: boosterPropellant / (1 + mixtureRatio), baseY: boosterSkirt + boosterLOXHeight, density: ch4Density)
         s.n2Capacity = boosterN2
         s.n2Y = boosterCOPV.y
@@ -298,7 +314,7 @@ enum StackAssembly {
         var s = finish(a, name: "upper", length: upperTop + adapterHeight)
         s.engines = engines
         s.rcs = rcs
-        s.lox = Tank(capacity: upperPropellant * mixtureRatio / (1 + mixtureRatio), baseY: upperSkirt, density: loxDensity)
+        s.lox = Tank(capacity: upperPropellant * mixtureRatio / (1 + mixtureRatio) - copvDisplacedLOX, baseY: upperSkirt, density: loxDensity)
         s.ch4 = Tank(capacity: upperPropellant / (1 + mixtureRatio), baseY: upperSkirt + upperLOXHeight, density: ch4Density)
         s.n2Capacity = upperN2
         s.n2Y = upperCOPV.y

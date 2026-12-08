@@ -261,6 +261,7 @@ enum CraftValidator {
         }
         let maxAction = c.actions.map { $0.id }.max() ?? 0
         if c.nextActionID <= maxAction { c.nextActionID = maxAction + 1; repairs.append("nextActionID raised") }
+        c.syncInterior()                 // interior parts (build 194) fitted into their tanks after any repair above
         return .success(Fixed(craft: c, repairs: repairs))
     }
 
@@ -300,6 +301,10 @@ enum CraftValidator {
                 p.attach = .surface(theta: angle(theta), y: clamp(y, -positionLimit...positionLimit, 0))
             case .mount(let r, let theta):
                 p.attach = .mount(radius: clamp(r, 0...diameterRange.upperBound, 0), theta: angle(theta))
+            case .interior(let y, let off, let theta):
+                // fitted into its tank by Craft.syncInterior (decode); here only the numbers are made sane
+                p.attach = .interior(y: clamp(y, -positionLimit...positionLimit, 0), offset: clamp(off, 0...diameterRange.upperBound, 0),
+                                     theta: angle(theta))
             case .free(let pos, let rot):
                 let lim = positionLimit
                 let fp = DVec3(clamp(pos.x, -lim...lim, 0), clamp(pos.y, -lim...lim, 0), clamp(pos.z, -lim...lim, 0))
