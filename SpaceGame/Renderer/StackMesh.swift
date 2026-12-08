@@ -217,6 +217,8 @@ enum StackMesh {
             // hinge block at the top edge, on the skin
             fins.append(MeshBuilder.box(size: Vec3(0.34, 0.12, 0.16)), transform: float4x4(translation: ctr + Vec3(0, 0.66, 0) - out * 0.02) * rot)
         }
+        // the booster's RCS gas: its N₂ COPV strapped to the skin at +X (sim: StackAssembly.boosterCOPV, same spot)
+        let copvB = copvParts(prefix: "booster", centre: StackAssembly.boosterCOPV, frameY: Float(StackAssembly.boosterTankTop), radius: r)
         return [
             MeshPart(name: "interstageSkin", data: skin, material: stainless),
             MeshPart(name: "interstageWelds", data: welds, material: weld),
@@ -225,7 +227,7 @@ enum StackMesh {
             MeshPart(name: "boosterRCSPorts", data: ports, material: portBlack),
             MeshPart(name: "boosterRCSRims", data: rims, material: .darkSteel),
             MeshPart(name: "gridFins", data: fins, material: Material(baseColor: Vec3(0.42, 0.41, 0.40), metallic: 1.0, roughness: 0.45, kind: .brushed)),
-        ]
+        ] + copvB
     }
 
     // MARK: second stage (local origin = S2 base on the axis)
@@ -251,6 +253,7 @@ enum StackMesh {
         fittings.append(MeshBuilder.box(size: Vec3(c.racewayWidth, h - 1.0, c.racewayDepth)),
                         transform: float4x4(translation: Vec3(0, 0.5 + (h - 1.0) / 2, r + c.racewayDepth / 2)))
         for k in 0..<4 { rcsPanel(&panels, &ports, &rims, pod: k, y: c.s2RCSY, radius: r) }
+        let copvU = copvParts(prefix: "s2", centre: StackAssembly.upperCOPV, frameY: 0, radius: r)
         return [
             MeshPart(name: "s2Skin", data: skin, material: stainless),
             MeshPart(name: "s2Welds", data: welds, material: weld),
@@ -259,7 +262,22 @@ enum StackMesh {
             MeshPart(name: "s2RCSPorts", data: ports, material: portBlack),
             MeshPart(name: "s2RCSRims", data: rims, material: .darkSteel),
             MeshPart(name: "s2AftDome", data: dark, material: stainlessDark),
-        ]
+        ] + copvU
+    }
+
+    /// A stage's N₂ COPV (CraftMesh.copv, the builder RCS tank's mesh) at its sim position: `centre` in the segment
+    /// frame, `frameY` = where this mesh's local origin sits in that frame; the capsule's straps face the hull.
+    static func copvParts(prefix: String, centre: DVec3, frameY: Float, radius r: Float) -> [MeshPart] {
+        let d = Float(StackAssembly.copvDiameter), l = Float(StackAssembly.copvLength)
+        let ang: Float = atan2f(Float(centre.z), Float(centre.x))
+        let out = Vec3(cosf(ang), 0, sinf(ang))
+        let base: Vec3 = out * (r + d / 2 + 0.03) + Vec3(0, Float(centre.y) - frameY - l / 2, 0)
+        let T: float4x4 = float4x4(translation: base) * float4x4(rotationAxis: Vec3(0, 1, 0), angle: -ang)
+        return CraftMesh.copv(radius: d / 2, length: l).map { p in
+            var m = MeshData()
+            m.append(p.data, transform: T)
+            return MeshPart(name: prefix + p.name.prefix(1).uppercased() + p.name.dropFirst(), data: m, material: p.material)
+        }
     }
 
     // MARK: RVac (local origin = gimbal-block top, hangs down −Y)

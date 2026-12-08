@@ -105,6 +105,9 @@ extension GameEngine {
             pushTSR(f)
             return
         }
+        // the valves follow the toggle too: closed by an autopilot-time toggle they used to stay closed, so RCS on in
+        // manual flight fired nothing (Ren 2026-12-08: "RCS still does not work")
+        for t in f.thrusters where t.enabled != on { t.enabled = on; t.duty = 0 }
         tsrManual { $0.rcs = on }
     }
 

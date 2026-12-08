@@ -42,6 +42,8 @@ struct CraftFlightPlan {
         var deltaV: Double
         var needed: Double
         var twr: Double
+        /// Stages whose RCS has no gas to fire (RCS pods but no RCS tank), shown as a warning (the craft still flies).
+        var rcsNoGas: [Int] = []
         var shortfall: Double { max(needed - deltaV, 0) }
         var tooHeavy: Bool { twr < 1.1 }
         var ok: Bool { shortfall <= 0 && !tooHeavy }
@@ -49,7 +51,12 @@ struct CraftFlightPlan {
     static func preflight(_ c: Craft, targetKm: Double = 275) -> Preflight {
         let st = c.stats()
         let needed: Double = 9_400 + (targetKm - 275) * 0.9
-        return Preflight(deltaV: st.totalDeltaV, needed: needed, twr: st.liftoffTWR)
+        var pf = Preflight(deltaV: st.totalDeltaV, needed: needed, twr: st.liftoffTWR)
+        for sg in st.stages {
+            let kinds: [CraftPartKind] = sg.parts.compactMap { c.part($0)?.kind }
+            if kinds.contains(.rcs) && !kinds.contains(.rcsTank) { pf.rcsNoGas.append(sg.index + 1) }
+        }
+        return pf
     }
 
     static func make(_ c: Craft) -> CraftFlightPlan? {
@@ -198,6 +205,8 @@ struct CraftFlightPlan {
             local.center.y = -0.3 * h
         case .payload:
             local = MassShapes.solidCylinder(mass: m, radius: r, height: max(p.height, 0.2))
+        case .rcsTank:
+            local = MassShapes.cylinderShell(mass: m, radius: r, height: max(p.height, 0.2))
         case .rcs:
             local = MassItem(m, .zero, InertiaTensor.diagonal(DVec3(repeating: m * 0.05)))
         }
@@ -221,6 +230,8 @@ struct CraftFlightPlan {
         var prop: Propellant = .methalox
         var rcsY = 0.0
         var nPods = 0
+        var gasCap = 0.0, gasLoad = 0.0
+        var gasAt = DVec3.zero
         var layout: [TankSpec] = []
         var hull: [HullSection] = []
         // stable order: engines by part id (the centre engine first in presets)
@@ -261,6 +272,13 @@ struct CraftFlightPlan {
                     rcs.append(StackAssembly.Thruster(id: "\(prefix).rcs.\(rcs.count)", position: port.position, exhaust: port.exhaust, force: 2_000))
                 }
                 rcsY += y; nPods += 1
+            case .rcsTank:
+                // the stage's RCS gas (its thrusters draw only from this stage's tanks)
+                var at: DVec3 = pose.point(DVec3(0, p.height / 2, 0))
+                at.y -= origin
+                gasCap += p.gasCapacity
+                gasLoad += p.gasMass
+                gasAt += at * p.gasCapacity
             default:
                 radius = max(radius, p.radius)
             }
@@ -288,8 +306,14 @@ struct CraftFlightPlan {
         let tops: [Double] = Array(Set(layout.map { $0.baseY })).sorted(by: >)
         for k in layout.indices { layout[k].drainOrder = tops.firstIndex(of: layout[k].baseY) ?? 0 }
         spec.tankLayout = layout
-        if nPods > 0 {
-            spec.n2Capacity = 75 * Double(nPods)
+        // RCS gas comes from the stage's RCS tank parts (no tank: no RCS; the preflight check says so)
+        if gasCap > 0 {
+            let cg: DVec3 = gasAt / gasCap
+            spec.n2Capacity = gasCap
+            spec.n2Initial = gasLoad
+            spec.n2Y = cg.y
+            spec.n2Offset = SIMD2(cg.x, cg.z)
+        } else if nPods > 0 {
             spec.n2Y = rcsY / Double(nPods)
         }
         spec.hull = hull
@@ -354,7 +378,7 @@ struct CraftFlightPlan {
             let w: Double = p.kind == .decoupler ? 0.012 * 0.5 : 0.005 * 1.2
             h = HullSection(name: "\(segment).\(p.kind.rawValue)\(p.id)", kind: .interstage, y0: y0, y1: y1, r0: r, r1: r,
                             material: .stainless, arealMass: w * CraftPart.steelDensity, noseBottom: 2.0 * r, noseTop: 2.0 * r)
-        case .fairing, .rcs:
+        case .fairing, .rcs, .rcsTank:
             return nil
         }
         // a rotated part (free attach, upside down) swaps its end faces
@@ -406,7 +430,7 @@ struct CraftFlightPlan {
                                 joints: inout [StructuralJoint], surfaces: inout [AeroSurface]) {
         let off: Double = simd_length(SIMD2<Double>(pose.position.x, pose.position.z))
         let axial: Bool = off < 0.2 && abs(pose.vector(DVec3(0, 1, 0)).y) > 0.99
-        guard axial, p.kind != .rcs, p.kind != .engine else { return }
+        guard axial, p.kind != .rcs, p.kind != .engine, p.kind != .rcsTank else { return }
         let y0: Double = pose.position.y - origin + p.bottomY
         let y1: Double = pose.position.y - origin + p.topY
         let r: Double = p.radius

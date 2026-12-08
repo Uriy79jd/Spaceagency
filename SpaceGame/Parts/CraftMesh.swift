@@ -48,6 +48,7 @@ enum CraftMesh {
         case .decoupler: return decoupler(p)
         case .interstage: return interstage(p)
         case .rcs: return rcsPod()
+        case .rcsTank: return copv(radius: Float(p.radius), length: Float(p.height), finish: p.finish)
         }
     }
 
@@ -386,6 +387,61 @@ enum CraftMesh {
     }
 
     /// Cold-gas RCS pod, base on the skin at x = 0, bulging +X; three thruster nozzles.
+    /// RCS cold-gas tank (N₂ COPV): a carbon-overwrapped capsule (hemispherical ends, origin at its base, +Y up),
+    /// the hoop-wound band darker than the helical-wound domes, two steel mounting straps with clamp blocks, the
+    /// polar boss + valve and its feed line. Shared by builder RCS tanks and the TSR stack's COPVs (StackMesh).
+    static func copv(radius rIn: Float, length lIn: Float, finish: PartFinish? = nil) -> [MeshPart] {
+        let r: Float = max(rIn, 0.12)
+        let L: Float = max(lIn, 2 * r + 0.05)
+        let segs: Int = max(24, min(64, Int(r * 48)))
+        var domes = MeshData(), band = MeshData(), straps = MeshData(), boss = MeshData()
+        // helical-wound domes: lathe profile from the top pole down to the barrel start, and the mirror at the bottom
+        let n = 10
+        var top: [SIMD2<Float>] = []
+        var bot: [SIMD2<Float>] = []
+        for i in 0...n {
+            let a: Float = Float(i) / Float(n) * Float.pi / 2
+            top.append(SIMD2(r * sinf(a), L - r + r * cosf(a)))
+        }
+        for i in 0...n {
+            let a: Float = Float.pi / 2 + Float(i) / Float(n) * Float.pi / 2
+            bot.append(SIMD2(r * sinf(a), r + r * cosf(a)))
+        }
+        domes.append(MeshBuilder.lathe(top, segments: segs, creaseDegrees: 60))
+        domes.append(MeshBuilder.lathe(bot, segments: segs, creaseDegrees: 60))
+        // hoop-wound barrel, slightly proud of the domes' equator (overwrap build-up)
+        let rb: Float = r * 1.012
+        band.append(MeshBuilder.lathe([SIMD2(r, L - r), SIMD2(rb, L - r - 0.01), SIMD2(rb, r + 0.01), SIMD2(r, r)], segments: segs))
+        // mounting straps at a quarter and three quarters of the barrel (or one, on a short tank)
+        let barrel: Float = L - 2 * r
+        let ys: [Float] = barrel > 0.5 ? [r + barrel * 0.22, r + barrel * 0.78] : [L / 2]
+        for y in ys {
+            straps.append(MeshBuilder.lathe([SIMD2(rb + 0.012, y + 0.035), SIMD2(rb + 0.012, y - 0.035)], segments: segs))
+            straps.append(MeshBuilder.box(size: Vec3(0.05, 0.09, 0.08)), transform: float4x4(translation: Vec3(-(rb + 0.035), y, 0)))
+        }
+        // polar boss, valve body and the feed line toward the thrusters' manifold
+        boss.append(MeshBuilder.cylinder(radius: r * 0.16, height: 0.06, segments: 16), transform: float4x4(translation: Vec3(0, L - 0.01, 0)))
+        boss.append(MeshBuilder.box(size: Vec3(0.09, 0.07, 0.07)), transform: float4x4(translation: Vec3(0, L + 0.08, 0)))
+        boss.append(MeshBuilder.cylinder(radius: 0.012, height: 0.22, segments: 8),
+                    transform: float4x4(translation: Vec3(-0.06, L + 0.08, 0)) * float4x4(rotationAxis: Vec3(0, 0, 1), angle: .pi / 2))
+        boss.append(MeshBuilder.cylinder(radius: r * 0.12, height: 0.05, segments: 16), transform: float4x4(translation: Vec3(0, -0.04, 0)))
+        var wrap: Material = carbon
+        switch finish {
+        case .some(.stainless): wrap = stainless
+        case .some(.white): wrap = whitePaint
+        case .some(.black): wrap = blackPaint
+        default: wrap = carbon
+        }
+        return [
+            MeshPart(name: "copvDomes", data: domes, material: wrap),
+            MeshPart(name: "copvBand", data: band, material: copvHoop),
+            MeshPart(name: "copvStraps", data: straps, material: stainless),
+            MeshPart(name: "copvBoss", data: boss, material: darkSteel),
+        ]
+    }
+    /// Hoop-wound overwrap: a touch darker and glossier than the domes' helical layers.
+    static let copvHoop = Material(baseColor: Vec3(0.065, 0.065, 0.075), metallic: 0.25, roughness: 0.26, kind: .standard)
+
     static func rcsPod() -> [MeshPart] {
         var body = MeshData(), nozzles = MeshData()
         let size = Vec3(0.34, 0.8, 0.6)       // out, up, side

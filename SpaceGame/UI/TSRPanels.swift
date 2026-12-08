@@ -58,6 +58,7 @@ struct TSRPartBubble: View {
         switch kind {
         case "engine", "skirt": return .engine
         case "rcs": return .rcs
+        case "rcsTank": return .rcsTank
         case "tank": return .tank
         case "interstage": return .interstage
         case "fairing": return .fairing

@@ -226,6 +226,10 @@ struct FlightHUD: View {
                     stripDivider
                     heatChip
                 }
+                if !t.rcsAlert.isEmpty && (t.manual || t.rcsOn) {
+                    stripDivider
+                    rcsChip
+                }
                 if t.orbit {
                     stripDivider
                     Text("ORBIT").font(Theme.label(8 * s)).tracking(1.2).foregroundColor(Theme.good).padding(.horizontal, 8 * s)
@@ -245,6 +249,8 @@ struct FlightHUD: View {
                     stripDivider
                     cell("Load", String(format: "%.0f", t.structLoad * 100), "%",
                          t.structWarn >= 2 || t.structLoad >= 1 ? Theme.danger : (t.structLoad >= 0.8 ? Theme.warn : Theme.ink))
+                    stripDivider
+                    cell("RCS N₂", String(format: "%.0f", t.rcsGasPct), "%", rcsTint)
                     stripDivider
                     cell("Skin", String(format: "%.0f", t.skinK), "K", heatTint)
                     stripDivider
@@ -277,6 +283,22 @@ struct FlightHUD: View {
             Text(t.heatWarning >= 2 ? "HEAT CRITICAL" : "HEAT").font(Theme.label(5.8 * s)).tracking(0.9).foregroundColor(heatTint).lineLimit(1)
             Text(String(format: "%@ %.0f K", t.heatPart, t.skinK))
                 .font(Theme.number(9 * s)).monospacedDigit().foregroundColor(heatTint).lineLimit(1).minimumScaleFactor(0.6)
+        }
+        .padding(.horizontal, 8 * s)
+        .frame(minWidth: 58 * s)
+    }
+
+    /// RCS gas: red when the vehicle has thrusters but no RCS tank or an empty one, amber below 10 %.
+    private var rcsTint: Color {
+        t.rcsAlert == "RCS LOW" ? Theme.warn : (t.rcsAlert.isEmpty ? Theme.ink : Theme.danger)
+    }
+
+    /// RCS warning chip in the main strip (no tank / empty / low) with the gas left.
+    private var rcsChip: some View {
+        VStack(spacing: 0) {
+            Text(t.rcsAlert).font(Theme.label(5.8 * s)).tracking(0.9).foregroundColor(rcsTint).lineLimit(1)
+            Text(t.rcsAlert == "NO RCS TANK" ? "NO N₂" : String(format: "N₂ %.0f kg", t.rcsGasKg))
+                .font(Theme.number(9 * s)).monospacedDigit().foregroundColor(rcsTint).lineLimit(1).minimumScaleFactor(0.6)
         }
         .padding(.horizontal, 8 * s)
         .frame(minWidth: 58 * s)

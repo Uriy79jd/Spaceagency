@@ -384,37 +384,60 @@ extension FlightSim {
         let firing = engines.contains { b.contains($0.segment) && $0.running && $0.sim.thrust > 0 }
         var tauRCS = DVec3.zero
         var tauG: DVec3 = tau
-        if firing && m.rcs && ang > ManualTuning.rcsAssistAngle {
-            let share = DVec3(tau.x, 0, tau.z) * ManualTuning.rcsAssist
+        let rcsOn: Bool = m.rcs && rcsAvailable(b)
+        // …and only where the thrusters matter: next to a big stack's gimbal they would just empty the tank
+        let gimbalAuth: DVec3 = manualAuthority(b, rcs: false, gimbalLimit: gLimit)
+        let rcsAuth: DVec3 = rcsOn ? rcsAngularAuthority(b) : .zero
+        let worthIt: Bool = rcsAuth.x + rcsAuth.z > ManualTuning.rcsAssistMinShare * (gimbalAuth.x + gimbalAuth.z)
+        if firing && rcsOn && worthIt && ang > ManualTuning.rcsAssistAngle {
+            // the RCS takes its share only up to what it can give (a 2 kN port on a 1 600 t stack is a whisper):
+            // the gimbal is never asked to leave torque on the table for thrusters that cannot deliver it
+            let cap: DVec3 = rcsAngularAuthority(b) * b.inertia
+            let want: DVec3 = DVec3(tau.x, 0, tau.z) * ManualTuning.rcsAssist
+            let share = DVec3(clampd(want.x, -cap.x, cap.x), 0, clampd(want.z, -cap.z, cap.z))
             tauRCS = share
             tauG = tau - share
         }
         let slewG: Double = ManualTuning.gimbalSlewShare * (engines.first { b.contains($0.segment) && $0.running }?.sim.gimbal.maxRate ?? 0.3)
         let remG: DVec3 = allocateGimbal(b, tauG, limit: gLimit, slew: slewG, lag: ManualTuning.gimbalLag)
         let rem: DVec3 = remG + tauRCS
-        // reaction torque: a small, fuel-free share of what is left
-        let wl: DVec3 = b.inertia * ManualTuning.wheelAccel
-        let wheel = DVec3(clampd(rem.x, -wl.x, wl.x), clampd(rem.y, -wl.y, wl.y), clampd(rem.z, -wl.z, wl.z))
-        b.wheelTorque = wheel
-        b.wheelActive = true
-        let rcsTau: DVec3 = rem - wheel
-        if m.rcs {
-            var tr: DVec3 = simd_clamp(m.translate, DVec3(repeating: -1), DVec3(repeating: 1))
-            if ullage { tr.y = max(tr.y, 1) }
-            allocateRCSWrench(b, rcsTau, translate: tr)
+        // RCS first (Ren 2026-12-08 "RCS still does not work": the fuel-free reaction torque used to take the torque
+        // before the thrusters, so with the old 0.02 rad/s² it did every turn and the RCS toggle changed nothing),
+        // then a small reaction-torque trim for what is left
+        var left: DVec3 = rem
+        var tr: DVec3 = simd_clamp(m.translate, DVec3(repeating: -1), DVec3(repeating: 1))
+        if ullage { tr.y = max(tr.y, 1) }
+        if rcsOn {
+            // engines firing on a stack the RCS cannot really turn: the thrusters only roll (a single engine has no
+            // roll authority) and translate; pitch / yaw stays with the gimbal instead of emptying the RCS tank
+            var req: DVec3 = rem
+            if firing && !worthIt { req.x = 0; req.z = 0 }
+            if !firing && simd_length(tr) < 0.01 {
+                // engines off, no translation: fire only the ports that turn the right way (the booster's fuel-lean
+                // allocator). The force-free NNLS fought its own side force with opposing ports and spent ~4× the gas
+                left = rem - allocateRCSDirect(b, req)
+            } else {
+                left = rem - allocateRCSWrench(b, req, translate: tr)
+            }
         } else {
             for t in thrusters where b.contains(t.segment) { t.duty = 0 }
         }
+        let wl: DVec3 = b.inertia * ManualTuning.wheelAccel
+        let wheel = DVec3(clampd(left.x, -wl.x, wl.x), clampd(left.y, -wl.y, wl.y), clampd(left.z, -wl.z, wl.z))
+        b.wheelTorque = wheel
+        b.wheelActive = true
     }
 
     /// Cold-gas RCS for a wanted torque AND a wanted body force (translation; −1…1 per axis of
     /// ManualTuning.translateShare × the summed thrust): the same projected-gradient NNLS as allocateRCS with the force
     /// target instead of zero. Manual flight only.
-    private func allocateRCSWrench(_ b: FlightBody, _ tau: DVec3, translate: DVec3) {
+    /// Returns the torque the chosen duties give (the caller hands the rest to the reaction-torque trim).
+    @discardableResult
+    private func allocateRCSWrench(_ b: FlightBody, _ tau: DVec3, translate: DVec3) -> DVec3 {
         let ths = thrusters.filter { b.contains($0.segment) }
-        let act = ths.filter { $0.enabled && $0.segment.n2 > 0.1 }
+        let act = ths.filter { $0.enabled && rcsGas(for: $0) > 0.1 }
         for t in ths where !act.contains(where: { $0 === t }) { t.duty = 0 }
-        if act.isEmpty { return }
+        if act.isEmpty { return .zero }
         let com = b.com
         var tq: [DVec3] = [], fv: [DVec3] = [], fm: [Double] = []
         var auth = 0.0, fsum = 0.0
@@ -451,11 +474,14 @@ extension FlightSim {
                 }
             }
         }
+        var got = DVec3.zero
         for j in 0..<n {
             var v: Double = solved ? u[j] : 0
             act[j].warm = v
             if v < 0.02 { v = 0 }
             act[j].duty = v
+            got += tq[j] * (v * fm[j])
         }
+        return got
     }
 }

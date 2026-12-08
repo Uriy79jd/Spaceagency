@@ -26,7 +26,7 @@ extension Builder {
             return
         }
         // match the selected / root diameter for stack parts
-        if let s = selected.flatMap({ craft.part($0) }) ?? craft.root, kind.resizableDiameter && kind != .payload && s.kind != .engine && s.kind != .rcs {
+        if let s = selected.flatMap({ craft.part($0) }) ?? craft.root, kind.resizableDiameter && kind != .payload && kind != .rcsTank && s.kind != .engine && s.kind != .rcs {
             p.diameter = s.diameter
         }
         switch kind {
@@ -46,6 +46,11 @@ extension Builder {
             guard let tank = selectedOr(.tank) else { say("Add a tank first"); undoStack.removeLast(); return }
             let t = craft.part(tank)!
             attachNew(p, parent: tank, attach: .surface(theta: Double.pi / 4, y: t.topY - 1.2), symmetryN: max(symmetry, 4))
+        case .rcsTank:
+            // on the skin of the selected (or topmost) tank, upright, like Juno's radial tanks; its stage's RCS draws on it
+            guard let tank = selectedOr(.tank) else { say("Add a tank first"); undoStack.removeLast(); return }
+            let t = craft.part(tank)!
+            attachNew(p, parent: tank, attach: .surface(theta: 0, y: max(t.topY - 3.0, t.topY * 0.5)), symmetryN: max(symmetry, 1))
         default:
             guard let node = freeTopNode() else { say("No free node: select a part with an open top"); undoStack.removeLast(); return }
             attachNew(p, parent: node, attach: .stackTop, symmetryN: 1)
@@ -110,7 +115,7 @@ extension Builder {
     func beginTrayDrag(_ kind: CraftPartKind, engine: EngineModel = .raptor3) {
         var c = Craft()
         var p = Craft.template(kind, engine: engine)
-        if let s = selected.flatMap({ craft.part($0) }) ?? craft.root, kind.resizableDiameter && kind != .payload {
+        if let s = selected.flatMap({ craft.part($0) }) ?? craft.root, kind.resizableDiameter && kind != .payload && kind != .rcsTank {
             p.diameter = s.kind == .engine || s.kind == .rcs ? p.diameter : s.diameter
         }
         if kind == .engine, let t = engineTarget().flatMap({ craft.part($0) }) {

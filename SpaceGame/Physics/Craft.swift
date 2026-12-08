@@ -195,7 +195,7 @@ enum EngineModel: String, Codable, CaseIterable, Identifiable {
 // MARK: parts
 
 enum CraftPartKind: String, Codable, CaseIterable, Identifiable {
-    case tank, engine, noseCone, fairing, payload, decoupler, interstage, rcs
+    case tank, engine, noseCone, fairing, payload, decoupler, interstage, rcs, rcsTank
 
     var id: String { rawValue }
     var name: String {
@@ -208,11 +208,12 @@ enum CraftPartKind: String, Codable, CaseIterable, Identifiable {
         case .decoupler: return "Decoupler"
         case .interstage: return "Interstage"
         case .rcs: return "RCS pod"
+        case .rcsTank: return "RCS tank (N₂)"
         }
     }
     /// Parts that split the craft into stages (the part stays with the stage below it).
     var separates: Bool { self == .decoupler || self == .interstage }
-    var resizableHeight: Bool { self == .tank || self == .noseCone || self == .fairing || self == .interstage || self == .payload }
+    var resizableHeight: Bool { self == .tank || self == .noseCone || self == .fairing || self == .interstage || self == .payload || self == .rcsTank }
     var resizableDiameter: Bool { self != .engine && self != .rcs }
 }
 
@@ -256,6 +257,12 @@ struct CraftPart: Codable, Identifiable, Equatable {
 
     var radius: Double { diameter / 2 }
 
+    // MARK: RCS tank (N₂ cold gas, a COPV like Starship's): the gas the stage's RCS thrusters draw (CraftFlightPlan)
+    /// Inner volume (m³) of the capsule: barrel + two hemispherical ends (height is the overall length).
+    var gasVolume: Double { kind == .rcsTank ? RCSGas.capsuleVolume(diameter: diameter, length: height) : 0 }
+    var gasCapacity: Double { gasVolume * RCSGas.density }
+    var gasMass: Double { gasCapacity * fill }
+
     /// Local extent along +Y: [bottom, top] (engines hang below their mount plane at y = 0).
     var bottomY: Double {
         switch kind {
@@ -275,14 +282,14 @@ struct CraftPart: Codable, Identifiable, Equatable {
     /// Stack node heights (nil = no such node). The fairing's "top" node is its inner payload deck.
     var topNode: Double? {
         switch kind {
-        case .engine, .noseCone, .rcs: return nil
+        case .engine, .noseCone, .rcs, .rcsTank: return nil
         case .fairing: return CraftPart.fairingDeck
         default: return topY
         }
     }
     var bottomNode: Double? {
         switch kind {
-        case .rcs: return nil
+        case .rcs, .rcsTank: return nil
         case .engine: return 0.35
         default: return 0
         }
@@ -361,10 +368,12 @@ struct CraftPart: Codable, Identifiable, Equatable {
             return 2 * Double.pi * r * height * 0.005 * rho * 1.2
         case .rcs:
             return 95                                                           // pod, valves, 4 cold-gas thrusters
+        case .rcsTank:
+            return RCSGas.copvDryMass(volume: gasVolume)
         }
     }
     var fairingNoseLength: Double { min(height * 0.62, diameter * 1.4) }
-    var wetMass: Double { dryMass + propellantMass }
+    var wetMass: Double { dryMass + propellantMass + gasMass }
 }
 
 /// Rigid pose in the craft frame (craft frame: origin on the axis at the root's base, +Y up).
@@ -789,7 +798,7 @@ struct Craft: Codable, Equatable {
         s.height = ext.hi - ext.lo
         s.maxDiameter = 2 * ext.radius
         for p in parts {
-            s.dryMass += p.dryMass
+            s.dryMass += p.dryMass + p.gasMass                 // RCS gas counts with the dry mass (not burnt by the engines)
             s.propellant += p.propellantMass
         }
         s.totalMass = s.dryMass + s.propellant
@@ -802,7 +811,7 @@ struct Craft: Codable, Equatable {
             var lo = Double.greatestFiniteMagnitude, hi = -Double.greatestFiniteMagnitude
             for id in g {
                 guard let p = part(id) else { continue }
-                dry += p.dryMass
+                dry += p.dryMass + p.gasMass
                 prop += p.propellantMass
                 if p.kind == .tank { type = type ?? p.propellant }
                 if let pose = poses[id] {
@@ -893,6 +902,9 @@ struct Craft: Codable, Equatable {
             c.add(CraftPart(id: 0, kind: .rcs, parent: booster, attach: .surface(theta: th, y: A.boosterSkirt + bH - 1.5),
                             diameter: 0.7, height: 0.9, symmetryGroup: rs))
         }
+        // the booster's RCS gas: one N₂ COPV on the skin between two RCS pods, below them (RCSGas: Ø1.0 × 1.6 m, ≈ 300 kg)
+        c.add(CraftPart(id: 0, kind: .rcsTank, parent: booster, attach: .surface(theta: 0, y: A.boosterSkirt + bH - 4.0),
+                        diameter: RCSGas.defaultDiameter, height: RCSGas.defaultLength))
         let inter = c.add(CraftPart(id: 0, kind: .interstage, parent: booster, attach: .stackTop, diameter: 5.8, height: A.interstageHeight))
         let upper = c.add(CraftPart(id: 0, kind: .tank, parent: inter, attach: .stackTop, diameter: 5.8, height: uH,
                                     aftSkirt: A.upperSkirt, forwardSkirt: A.forwardSkirt, propellant: .methalox))
@@ -903,6 +915,8 @@ struct Craft: Codable, Equatable {
             c.add(CraftPart(id: 0, kind: .rcs, parent: upper, attach: .surface(theta: th, y: A.upperSkirt + uH + 0.9),
                             diameter: 0.7, height: 0.9, symmetryGroup: us))
         }
+        c.add(CraftPart(id: 0, kind: .rcsTank, parent: upper, attach: .surface(theta: 0, y: A.upperSkirt + uH - 1.6),
+                        diameter: RCSGas.defaultDiameter, height: RCSGas.defaultLength))
         let fairing = c.add(CraftPart(id: 0, kind: .fairing, parent: upper, attach: .stackTop, diameter: 5.8, height: A.fairingLength))
         c.add(CraftPart(id: 0, kind: .payload, parent: fairing, attach: .stackTop, diameter: 2.0, height: 2.4, payloadMass: A.payloadMass))
         return c
@@ -920,6 +934,7 @@ struct Craft: Codable, Equatable {
         case .decoupler: return CraftPart(id: 0, kind: .decoupler, diameter: 5.8, height: 0.6)
         case .interstage: return CraftPart(id: 0, kind: .interstage, diameter: 5.8, height: 6.5)
         case .rcs: return CraftPart(id: 0, kind: .rcs, diameter: 0.7, height: 0.9)
+        case .rcsTank: return CraftPart(id: 0, kind: .rcsTank, diameter: RCSGas.defaultDiameter, height: RCSGas.defaultLength)
         }
     }
 }

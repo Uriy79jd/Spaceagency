@@ -213,6 +213,9 @@ struct TSRUIState: Equatable {
     var throttleCmd: Double = 0
     var throttleActual: Double = 0
     var rcsOn = true
+    var rcsGasPct: Double = 100        // RCS N₂ left in the flown vehicle's RCS tanks (% of their capacity)
+    var rcsGasKg: Double = 0
+    var rcsAlert = ""                  // "", "RCS LOW", "RCS EMPTY", "NO RCS TANK" (shown while flying manually)
     var lock = ""                      // "PROGRADE" / "RETROGRADE" hold, "" = target
     var targetRollDeg: Double = 0
     var targetPitchDeg: Double = 90

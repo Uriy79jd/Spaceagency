@@ -29,7 +29,7 @@ final class FlightSegment {
         self.offset = offset
         self.rotation = rotation
         tanks = FlightSegment.makeTanks(spec).map { FlightTank(spec: $0, fresh: fresh) }
-        n2 = fresh ? spec.n2Capacity : 0
+        n2 = fresh ? min(spec.n2Initial ?? spec.n2Capacity, spec.n2Capacity) : 0
     }
     var name: String { spec.name }
     func toBody(_ p: DVec3) -> DVec3 { offset + simd_act(rotation, p) }
@@ -70,7 +70,7 @@ final class FlightSegment {
             let li: InertiaTensor = p.liquidInertia
             out.append(MassItem(p.mass, toBody(p.com), flat ? li : li.rotated(rotation)))
         }
-        if n2 > 0.1 { out.append(MassItem(n2, toBody(DVec3(0, spec.n2Y, 0)))) }
+        if n2 > 0.1 { out.append(MassItem(n2, toBody(spec.n2Point))) }
     }
 
     /// Mass distribution for the structural model, body frame (dry stations as points, propellant as columns).
@@ -112,7 +112,7 @@ final class FlightSegment {
             out.append(StructuralMass(mass: p.mass, center: c, bottomY: offset.y + p.bottomY, topY: offset.y + p.topY)); tags.append(segmentIndex)
         }
         if n2 > 0.1 {
-            let c: DVec3 = toBody(DVec3(0, spec.n2Y, 0))
+            let c: DVec3 = toBody(spec.n2Point)
             out.append(StructuralMass(mass: n2, center: c, bottomY: c.y, topY: c.y)); tags.append(segmentIndex)
         }
     }

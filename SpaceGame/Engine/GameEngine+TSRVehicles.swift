@@ -276,6 +276,14 @@ extension GameEngine {
         u.throttleCmd = f.manual?.throttle ?? f.stageThrottleCommand
         u.throttleActual = f.engines.filter { f.controlledBody.contains($0.segment) && $0.running }.map { $0.sim.throttleActualValue }.max() ?? 0
         u.rcsOn = f.manual?.rcs ?? f.thrusters.contains { $0.enabled }
+        let gas = f.rcsGasState(f.controlledBody)
+        u.rcsGasKg = gas.gas.rounded()
+        u.rcsGasPct = gas.capacity > 0 ? (gas.gas / gas.capacity * 100).rounded() : 0
+        if !gas.thrusters { u.rcsAlert = "" }
+        else if gas.capacity <= 0 { u.rcsAlert = "NO RCS TANK" }
+        else if gas.gas < 0.1 { u.rcsAlert = "RCS EMPTY" }
+        else if gas.gas < 0.1 * gas.capacity { u.rcsAlert = "RCS LOW" }
+        else { u.rcsAlert = "" }
         u.lock = f.manual.map { $0.lock == .prograde ? "PROGRADE" : ($0.lock == .retrograde ? "RETROGRADE" : "") } ?? ""
         u.targetRollDeg = f.manual?.targetRollDeg ?? 0
         u.targetPitchDeg = f.manual?.targetPitchDeg ?? f.noseAngles.pitchDeg
@@ -326,6 +334,8 @@ extension GameEngine {
                 q.name = (names[info.id] ?? (info.kind == "rcs" ? "RCS thruster" : "Engine")) + " · " + stageName
             case "skirt":
                 q.name = stageName + " engines"
+            case "rcsTank":
+                q.name = stageName + " RCS tank (N₂)"
             case "tank":
                 q.name = stageName + (info.id.hasSuffix(".lox") ? " LOX tank" : " " + fuel(stage) + " tank")
             case "interstage":

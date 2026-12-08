@@ -43,23 +43,25 @@ enum ManualTuning {
     static let maxAccelAir = 0.006             // rad/s² angular-acceleration cap at q ≥ 15 kPa (inertial bending of a 1e9 kg·m² stack)
     static let rateGain = 2.5                  // 1/s, rate error → angular acceleration
     static let brakeShare = 0.5                // plan the stop with half the available angular acceleration
-    static let wheelAccel = 0.02               // rad/s² reaction-torque authority per axis (a little help, engines off)
+    static let wheelAccel = 0.002              // rad/s² reaction-torque trim per axis, after the RCS (was 0.02: it did
+                                               // every turn and made the RCS toggle meaningless)
     static let rcsAssist = 0.5                 // engines firing: share of the turn torque the RCS takes while turning
     static let rcsAssistAngle = 1.5 * Double.pi / 180   // … when the error is above this
+    static let rcsAssistMinShare = 0.1         // … and the RCS can add at least this share of the gimbal's authority
     static let stickRateDeg = 25.0             // °/s target motion at full stick
     static let rollRateDeg = 20.0              // °/s target roll at full roll input
     static let stageSepDelay = 1.0             // s from the player's MECO to the separation pushers
     static let upperLightDelay = 2.0           // s after separation before the upper stage may light (clear of the booster)
     static let surfaceFrameAltitude = 30_000.0 // m: below, prograde = air-relative velocity; above, orbital
     static let translateShare = 0.5            // share of the summed RCS force a full translation asks for
-}
-
     // manual gimbal shaping (FlightSim+Manual.manualAttitude → allocateGimbal)
     static let gimbalHold = 0.35               // share of the gimbal travel used to hold attitude (stick released)
     static let gimbalFullErr = 10 * Double.pi / 180   // attitude error that asks for the full travel (ring drags)
     static let gimbalAirCut = 0.5              // travel cut at q ≥ 15 kPa (blended from 2 kPa)
     static let gimbalSlewShare = 0.5           // command slew as a share of the actuator's rate
     static let gimbalLag = 0.12                // s, command low-pass
+}
+
 /// Where a launch happens (sim-side hook for the queued launch-site picker: Earth sites first, other bodies later).
 /// OrbitFrames still flies from Starbase only; this is the type the picker and a future configurable frame will share.
 struct LaunchLocation: Equatable, Identifiable {

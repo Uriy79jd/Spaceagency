@@ -87,7 +87,7 @@ struct FlightPartInfo: Equatable {
         case crossfeedOn, crossfeedOff, headerFeedOn, headerFeedOff        // propulsion round
     }
     var id: String
-    var kind: String                           // "engine", "skirt", "rcs", "tank", "interstage", "fairing", "payload"
+    var kind: String                           // "engine", "skirt", "rcs", "rcsTank", "tank", "interstage", "fairing", "payload"
     var name: String
     var state: String                          // "running", "off", "disabled", "attached", "separated", …
     var enabled: Bool

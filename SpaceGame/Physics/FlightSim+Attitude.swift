@@ -153,12 +153,30 @@ extension FlightSim {
         return (out[0], out[1], out[2])
     }
 
+    /// Cold gas a thruster can draw: its own stage's RCS tank (FlightSegment.n2; no tank = 0).
+    func rcsGas(for t: FlightThruster) -> Double { t.segment.n2 }
+
+    /// RCS gas of body b's stages that carry thrusters: kg left, kg capacity, and whether it has thrusters at all
+    /// (HUD: quantity, "NO RCS TANK" / "RCS EMPTY" warnings).
+    func rcsGasState(_ b: FlightBody) -> (gas: Double, capacity: Double, thrusters: Bool) {
+        var gas = 0.0, cap = 0.0, any = false
+        for s in b.segments where thrusters.contains(where: { $0.segment === s }) {
+            any = true
+            gas += s.n2
+            cap += s.spec.n2Capacity
+        }
+        return (gas, cap, any)
+    }
+
+    /// Body b has RCS it can fire now: an open thruster valve on a stage with gas in its RCS tank.
+    func rcsAvailable(_ b: FlightBody) -> Bool { thrusters.contains { $0.enabled && b.contains($0.segment) && rcsGas(for: $0) > 0.1 } }
+
     /// Angular acceleration (body x, y, z) the RCS of body b gives in either direction: 0.35 × the one-sided torque
     /// capacity, so a request on the pitch/yaw diagonal fits without saturating every port.
     func rcsAngularAuthority(_ b: FlightBody) -> DVec3 {
         let com = b.com
         var pos = DVec3.zero, neg = DVec3.zero
-        for t in thrusters where t.enabled && t.segment.n2 > 0.1 && b.contains(t.segment) {
+        for t in thrusters where t.enabled && rcsGas(for: t) > 0.1 && b.contains(t.segment) {
             let f: DVec3 = t.segment.vecToBody(-t.spec.exhaust)
             let arm: DVec3 = t.segment.toBody(t.spec.position) - com
             let tq: DVec3 = simd_cross(arm, f) * t.spec.force
@@ -246,12 +264,14 @@ extension FlightSim {
     /// Fuel-lean RCS allocation (spent booster): fire the ports whose torque points along the wanted torque (≥
     /// boosterRCSSelect of the best one), all at the one duty that gives |tau|; the small net side force and the
     /// cross-axis leakage are corrected next step. Mirror: tsr_model.py allocate_rcs_direct.
-    private func allocateRCSDirect(_ b: FlightBody, _ tau: DVec3) {
+    /// Returns the torque the fired ports give (manual flight hands the rest to the reaction-torque trim).
+    @discardableResult
+    func allocateRCSDirect(_ b: FlightBody, _ tau: DVec3) -> DVec3 {
         let ths = thrusters.filter { b.contains($0.segment) }
         for t in ths { t.duty = 0 }
-        let act = ths.filter { $0.enabled && $0.segment.n2 > 0.1 }
+        let act = ths.filter { $0.enabled && rcsGas(for: $0) > 0.1 }
         let tn = simd_length(tau)
-        if act.isEmpty || tn < 1 { return }
+        if act.isEmpty || tn < 1 { return .zero }
         let that: DVec3 = tau / tn
         let com = b.com
         var proj: [Double] = []
@@ -261,22 +281,27 @@ extension FlightSim {
             proj.append(simd_dot(simd_cross(arm, f), that) * t.spec.force)
         }
         let best = proj.max() ?? 0
-        if best <= 0 { return }
+        if best <= 0 { return .zero }
         var sum = 0.0
         for p in proj where p >= GuidanceTuning.boosterRCSSelect * best { sum += p }
         let u: Double = min(1, tn / sum)
-        if u < GuidanceTuning.boosterRCSMinDuty { return }
+        if u < GuidanceTuning.boosterRCSMinDuty { return .zero }
+        var got = DVec3.zero
         for (j, t) in act.enumerated() where proj[j] >= GuidanceTuning.boosterRCSSelect * best {
             t.duty = u
             t.warm = 0
+            let f: DVec3 = t.segment.vecToBody(-t.spec.exhaust)
+            let arm: DVec3 = t.segment.toBody(t.spec.position) - com
+            got += simd_cross(arm, f) * (t.spec.force * u)
         }
+        return got
     }
 
     /// Cold-gas RCS: projected-gradient NNLS over the enabled thrusters of this body for the wanted torque, with a
     /// net-force penalty so rotation does not push the vehicle. A disabled thruster simply drops out (re-allocation).
     private func allocateRCS(_ b: FlightBody, _ tau: DVec3, ullage: Bool) {
         let ths = thrusters.filter { b.contains($0.segment) }
-        let act = ths.filter { $0.enabled && $0.segment.n2 > 0.1 }
+        let act = ths.filter { $0.enabled && rcsGas(for: $0) > 0.1 }
         for t in ths where !act.contains(where: { $0 === t }) { t.duty = 0 }
         if act.isEmpty { return }
         let com = b.com

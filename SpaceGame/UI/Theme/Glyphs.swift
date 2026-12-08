@@ -65,6 +65,12 @@ struct PartGlyph: View {
                         Rectangle().fill(Theme.glyphMid).frame(width: w * 0.08, height: h * 0.16)
                     }
                     .offset(y: -h * 0.12)
+                case .rcsTank:
+                    Capsule().fill(Theme.glyphDeep).frame(width: w * 0.34, height: h * 0.66)
+                    Capsule().fill(Theme.glyphMid).frame(width: w * 0.36, height: h * 0.3)
+                    Rectangle().fill(steel).frame(width: w * 0.4, height: 2).offset(y: -h * 0.12)
+                    Rectangle().fill(steel).frame(width: w * 0.4, height: 2).offset(y: h * 0.12)
+                    RoundedRectangle(cornerRadius: 1).fill(Theme.glyphLight).frame(width: w * 0.1, height: h * 0.08).offset(y: -h * 0.37)
                 case .rcs:
                     RoundedRectangle(cornerRadius: 3).fill(Theme.glyphLight).frame(width: w * 0.34, height: h * 0.4)
                     Circle().fill(Theme.glyphDeep).frame(width: w * 0.12).offset(x: w * 0.24)

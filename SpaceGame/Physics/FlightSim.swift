@@ -277,6 +277,14 @@ final class FlightSim {
             out.append(FlightPartInfo(id: t.id, kind: "rcs", name: "RCS " + t.id, state: t.enabled ? (t.duty > 0 ? "firing" : "ready") : "valve closed",
                                   enabled: t.enabled, actions: t.enabled ? [.disable, .closeValve] : [.enable]))
         }
+        // RCS tanks (N₂ COPVs, RCSGas): the gas the stage's thrusters fire; no tank → its RCS cannot fire
+        for (seg, pre) in [(segB, "booster"), (segU, "upper")] where seg.spec.n2Capacity > 0 {
+            let cap: Double = seg.spec.n2Capacity
+            let pct: Double = seg.n2 / cap * 100
+            let note: String = seg.n2 < 0.1 ? " · EMPTY: no RCS" : (pct < 10 ? " · LOW" : "")
+            out.append(FlightPartInfo(id: pre + ".n2", kind: "rcsTank", name: (pre == "booster" ? "Booster" : "Upper-stage") + " RCS tank (N₂)",
+                                      state: String(format: "%.0f / %.0f kg · %.0f%%", seg.n2, cap, pct) + note, enabled: seg.n2 > 0.1, actions: []))
+        }
         for (seg, pre) in [(segB, "booster"), (segU, "upper")] {
             for ox in [true, false] {
                 let mass = ox ? seg.lox : seg.ch4

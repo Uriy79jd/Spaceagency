@@ -36,9 +36,17 @@ enum StackAssembly {
     static let upperEnginePivotY = 0.4
     static let boosterRCSForce = 2_000.0
     static let upperRCSForce = 1_500.0
-    static let boosterN2 = 300.0
-    static let upperN2 = 300.0
-    static let rcsIsp = 70.0
+    // RCS gas: one N₂ COPV per stage on the skin at +X (between two RCS pods), RCSGas default size (≈ 300 kg)
+    static let copvDiameter = RCSGas.defaultDiameter
+    static let copvLength = RCSGas.defaultLength
+    static var copvCapacity: Double { RCSGas.capsuleVolume(diameter: copvDiameter, length: copvLength) * RCSGas.density }
+    static var copvDryMass: Double { RCSGas.copvDryMass(volume: RCSGas.capsuleVolume(diameter: copvDiameter, length: copvLength)) }
+    /// COPV centres (segment frame): booster on the interstage below the RCS pods, upper on the CH4 barrel's top.
+    static var boosterCOPV: DVec3 { DVec3(radius + copvDiameter / 2, boosterTankTop + 2.0, 0) }
+    static var upperCOPV: DVec3 { DVec3(radius + copvDiameter / 2, upperTankTop - 1.0, 0) }
+    static var boosterN2: Double { copvCapacity }
+    static var upperN2: Double { copvCapacity }
+    static let rcsIsp = RCSGas.isp
 
     static func tankHeight(_ mass: Double, _ rho: Double) -> Double { mass / rho / (Double.pi * liquidRadius * liquidRadius) * ullage }
     static let boosterLOXHeight = tankHeight(boosterPropellant * mixtureRatio / (1 + mixtureRatio), loxDensity)
@@ -70,8 +78,13 @@ enum StackAssembly {
         var rcs: [Thruster] = []
         var lox: Tank? = nil
         var ch4: Tank? = nil
+        /// RCS cold gas (N₂ COPVs, RCSGas): capacity, load at launch (nil = full), gas centre (segment frame: n2Y on the
+        /// axis, n2Offset = x / z of an off-axis tank). 0 capacity = no RCS tank: the stage's thrusters cannot fire.
         var n2Capacity: Double = 0
+        var n2Initial: Double? = nil
         var n2Y: Double = 0
+        var n2Offset = SIMD2<Double>(0, 0)
+        var n2Point: DVec3 { DVec3(n2Offset.x, n2Y, n2Offset.y) }
         var length: Double
         var side: Double = 0          // fairing halves: +1 / −1
         var radius: Double = StackAssembly.radius           // hull radius (aero reference, ground contact, fairing hinge)
@@ -236,7 +249,9 @@ enum StackAssembly {
               PartTransform(translation: DVec3(0, boosterSkirt + boosterLOXHeight, 0)))
         a.add("forwardDome", L.dome(radius: liquidRadius, height: 1.2), PartTransform(translation: DVec3(0, boosterTankTop, 0)))
         a.add("interstage", L.interstage(radius: radius, height: interstageHeight, wall: 0.005), PartTransform(translation: DVec3(0, boosterTankTop, 0)))
-        a.add("avionics", L.equipment(mass: 4_000, radius: 2.5), PartTransform(translation: DVec3(0, boosterTankTop + 1.0, 0)))
+        a.add("avionics", L.equipment(mass: 4_000 - copvDryMass, radius: 2.5), PartTransform(translation: DVec3(0, boosterTankTop + 1.0, 0)))
+        a.add("rcsTank", L.copvTank(diameter: copvDiameter, length: copvLength),
+              PartTransform(translation: boosterCOPV - DVec3(0, copvLength / 2, 0)))
         let rcs = addRCS(a, y: boosterRCSY, force: boosterRCSForce, prefix: "booster")
         var s = finish(a, name: "booster", length: boosterTop)
         s.engines = engines
@@ -244,7 +259,8 @@ enum StackAssembly {
         s.lox = Tank(capacity: boosterPropellant * mixtureRatio / (1 + mixtureRatio), baseY: boosterSkirt, density: loxDensity)
         s.ch4 = Tank(capacity: boosterPropellant / (1 + mixtureRatio), baseY: boosterSkirt + boosterLOXHeight, density: ch4Density)
         s.n2Capacity = boosterN2
-        s.n2Y = boosterTankTop + 3.0
+        s.n2Y = boosterCOPV.y
+        s.n2Offset = SIMD2(boosterCOPV.x, boosterCOPV.z)
         s.aeroSurfaces = gridFins(y: boosterTop - gridFinDrop, radius: radius, prefix: "booster")
         let J = Structure.self
         s.joints = [J.joint("thrust structure", y: 0.3, radius: radius, kind: .thrustStructure),
@@ -274,7 +290,9 @@ enum StackAssembly {
         a.add("forwardDome", L.dome(radius: liquidRadius, height: 1.2), PartTransform(translation: DVec3(0, upperTankTop, 0)))
         a.add("forwardSkirt", L.aftSkirt(bottomRadius: radius, topRadius: radius, height: forwardSkirt, wall: 0.005),
               PartTransform(translation: DVec3(0, upperTankTop, 0)))
-        a.add("avionics", L.equipment(mass: 2_500, radius: 2.4), PartTransform(translation: DVec3(0, upperTankTop + 0.6, 0)))
+        a.add("avionics", L.equipment(mass: 2_500 - copvDryMass, radius: 2.4), PartTransform(translation: DVec3(0, upperTankTop + 0.6, 0)))
+        a.add("rcsTank", L.copvTank(diameter: copvDiameter, length: copvLength),
+              PartTransform(translation: upperCOPV - DVec3(0, copvLength / 2, 0)))
         a.add("payloadAdapter", L.payloadAdapter(mass: 400, radius: 1.0, height: adapterHeight), PartTransform(translation: DVec3(0, upperTop, 0)))
         let rcs = addRCS(a, y: upperRCSY, force: upperRCSForce, prefix: "upper")
         var s = finish(a, name: "upper", length: upperTop + adapterHeight)
@@ -283,7 +301,8 @@ enum StackAssembly {
         s.lox = Tank(capacity: upperPropellant * mixtureRatio / (1 + mixtureRatio), baseY: upperSkirt, density: loxDensity)
         s.ch4 = Tank(capacity: upperPropellant / (1 + mixtureRatio), baseY: upperSkirt + upperLOXHeight, density: ch4Density)
         s.n2Capacity = upperN2
-        s.n2Y = upperTankTop + 0.6
+        s.n2Y = upperCOPV.y
+        s.n2Offset = SIMD2(upperCOPV.x, upperCOPV.z)
         s.aeroProfile = [SIMD2(0, radius), SIMD2(upperTop, radius), SIMD2(upperTop, 1.0), SIMD2(upperTop + adapterHeight, 1.0)]
         let J = Structure.self
         s.joints = [J.joint("stage separation", y: 0, radius: radius, kind: .separation),

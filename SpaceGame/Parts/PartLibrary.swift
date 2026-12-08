@@ -474,6 +474,17 @@ enum PartLibrary {
                      inertia: InertiaTensor.diagonal(DVec3(mass * radius * radius / 3, mass * radius * radius / 2, mass * radius * radius / 3)))
     }
 
+    /// RCS N₂ COPV (RCSGas): carbon-overwrapped capsule, Ø d × length l, part frame origin at its base, +Y along it.
+    /// Dry mass only; the gas is the segment's n2 (FlightSegment), carried at the tank's centre.
+    static func copvTank(diameter d: Double, length l: Double) -> PartTemplate {
+        let v: Double = RCSGas.capsuleVolume(diameter: d, length: l)
+        let m: Double = RCSGas.copvDryMass(volume: v)
+        let r: Double = d / 2
+        let I = InertiaTensor.diagonal(DVec3(m * (r * r / 2 + l * l / 12), m * r * r, m * (r * r / 2 + l * l / 12)))
+        return PartTemplate(id: "copv", name: "RCS Tank (N₂ COPV)", kind: .equipment, mesh: "copv", params: ["diameter": d, "length": l],
+                            massKg: m, com: DVec3(0, l / 2, 0), inertia: I)
+    }
+
     /// Steel ballast ring (test article). Part frame: ring centre, +Y up.
     static func ballastRing(mass: Double, radius: Double, height: Double = 0.5) -> PartTemplate {
         PartTemplate(id: "ballast", name: "Ballast Ring", kind: .ballast, mesh: "ballast", params: ["radius": radius, "height": height],
