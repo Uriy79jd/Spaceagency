@@ -255,7 +255,7 @@ extension FlightSim {
         for b in bodies where !(b.landed || b.resting || b.held || b.orbit.surfaceContact) {
             if b.orbit.reference == .earth && b.altitude < CelestialBody.earth.atmosphereTop { return false }
         }
-        if let mx = maneuver, phase == "nodeCoast", mx.node.startTime - time < OrbitTuning.railsNodeMargin { return false }
+        if let mx = maneuver, phase == "nodeCoast", mx.node.startTime - time < nodeRailsMargin(mx) { return false }
         return true
     }
 
@@ -265,7 +265,7 @@ extension FlightSim {
         guard canWarpOnRails else { return 0 }
         var w = OrbitTuning.railsMaxWarp
         if let mx = maneuver, phase == "nodeCoast" {
-            let left: Double = mx.node.startTime - OrbitTuning.railsNodeMargin - time
+            let left: Double = mx.node.startTime - nodeRailsMargin(mx) - time
             w = min(w, max(left, 1))
         }
         return w
@@ -283,7 +283,7 @@ extension FlightSim {
                 h = min(h, OrbitTuning.railsStepNearMoon)
             }
             if let mx = maneuver, phase == "nodeCoast" {
-                let stop: Double = mx.node.startTime - OrbitTuning.railsNodeMargin - time
+                let stop: Double = mx.node.startTime - nodeRailsMargin(mx) - time
                 if stop <= 0 { return }
                 h = min(h, stop)
             }
@@ -390,6 +390,10 @@ enum OrbitTuning {
     static let ignitionAlign = 0.087
     static let ignitionRate = 0.02
     static let ignitionSlip = 20.0
+    /// Nose further than this (rad) off the burn direction while burning: minimum throttle (degraded-pointing start).
+    static let degradedAlign = 10.0 * Double.pi / 180
+    /// Longest a node burn waits for a held start (propellant settle by RCS ullage or by the ullage-gas vent), s.
+    static let settleWaitMax = 120.0
     /// Equivalent full-impulse time (s at minimum throttle) of one engine start + shutdown: the minimum impulse bit
     /// (measured on the RVac stage: ≈ 1.7 m/s on 92 t; this gives ≈ 2 m/s).
     static let impulseBitTime = 0.15

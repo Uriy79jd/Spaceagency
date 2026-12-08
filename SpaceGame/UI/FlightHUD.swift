@@ -230,6 +230,10 @@ struct FlightHUD: View {
                     stripDivider
                     rcsChip
                 }
+                if !t.burnAlert.isEmpty {
+                    stripDivider
+                    burnChip
+                }
                 if t.orbit {
                     stripDivider
                     Text("ORBIT").font(Theme.label(8 * s)).tracking(1.2).foregroundColor(Theme.good).padding(.horizontal, 8 * s)
@@ -291,6 +295,18 @@ struct FlightHUD: View {
     /// RCS gas: red when the vehicle has thrusters but no RCS tank or an empty one, amber below 10 %.
     private var rcsTint: Color {
         t.rcsAlert == "RCS LOW" ? Theme.warn : (t.rcsAlert.isEmpty ? Theme.ink : Theme.danger)
+    }
+
+    /// Burn blocker chip: why a commanded burn cannot start (red), or an ullage-gas vent settle in progress (amber).
+    private var burnChip: some View {
+        let parts = t.burnAlert.components(separatedBy: ": ")
+        let tint: Color = t.burnAlert.hasPrefix("VENT") ? Theme.warn : Theme.danger
+        return VStack(spacing: 0) {
+            Text(parts.first ?? "").font(Theme.label(5.8 * s)).tracking(0.9).foregroundColor(tint).lineLimit(1)
+            Text(parts.count > 1 ? parts[1] : "").font(Theme.label(7 * s)).foregroundColor(tint).lineLimit(1).minimumScaleFactor(0.6)
+        }
+        .padding(.horizontal, 8 * s)
+        .frame(minWidth: 58 * s, maxWidth: 150 * s)
     }
 
     /// RCS warning chip in the main strip (no tank / empty / low) with the gas left.

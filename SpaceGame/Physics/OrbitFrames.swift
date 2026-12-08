@@ -168,6 +168,18 @@ enum GuidanceTuning {
     static let rcsDeadband = 0.02
     static let rcsIters = 16
     static let rcsForceWeight = 6.0
+    // engines-off coast attitude (FlightSim.coastAttitude): bang-coast-bang on cold gas, fuel-lean ports
+    static let coastRate = 0.0105              // rad/s turn-rate cap (~0.6°/s): the gas a turn costs is ∝ its peak rate
+    static let coastBrakeShare = 0.5           // plan the stop with half the RCS angular acceleration
+    static let coastRateDeadband = 0.0008      // rad/s: rate error that starts a pulse (hysteresis: stops at 30 %)
+    static let coastAttDeadband = 0.4 * Double.pi / 180   // rad: pointing error held without firing
+    static let coastRollDeadband = 45.0 * Double.pi / 180 // rad: roll is held loosely (no engine cares on a coast)
+    static let coastQMax = 1_000.0             // Pa: above this the air matters, the stiff controller flies
+    static let ullageDuty = 0.5                // duty of the +Y ports while an ullage settle is needed
+    // ullage-gas vent settle (FlightSim.ventSettle): the start interlock's fallback when no RCS ullage comes
+    static let ventSettleDelay = 1.5           // s a start waits on the RCS before venting
+    static let ventSettleAccel = 0.02          // m/s² vent push (≈ 2 kN on a 100 t stage)
+    static let ventSettleMaxHold = 150.0       // s a held start may wait while settling
     // spent booster after staging: RCS flip to engines-first and entry attitude hold (FlightSim.boosterAttitude)
     static let boosterFlipDelay = 3.0          // s after separation before the flip (upper stage clears)
     static let boosterWMax = 0.025             // rad/s flip rate cap (~1.4°/s: 2 kN cold gas on a ~6e7 kg·m² booster)

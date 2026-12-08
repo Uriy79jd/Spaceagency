@@ -17,7 +17,16 @@ extension FlightSim {
         attitudeControl(b, cmdDir ?? DVec3(0, 1, 0), FlightSim.dt, ullage: ullage)
     }
 
-    func attitudeControl(_ b: FlightBody, _ dIn: DVec3, _ dt: Double, ullage: Bool = false) {
+    /// `looseRoll` (maneuver burns): roll is only held to within GuidanceTuning.coastRollDeadband of the local-vertical
+    /// reference — a single engine has no roll authority, so a tight roll hold is all cold gas.
+    func attitudeControl(_ b: FlightBody, _ dIn: DVec3, _ dt: Double, ullage: Bool = false, looseRoll: Bool = false) {
+        // engines off in (near) vacuum: cold gas only — slow fuel-lean turns, deadbanded hold (coastAttitude)
+        if b.dynamicPressure < GuidanceTuning.coastQMax && !enginesThrusting(b) {
+            cmdDir = dIn
+            coastAttitude(b, dIn, ullage: ullage)
+            return
+        }
+        coastLatch = SIMD3<Double>(0, 0, 0)
         // structural load relief in the air: the commanded direction slews at most slewRate (a step in the guidance
         // command would otherwise kick the stack round at up to 0.16 rad/s², bending it like a hard pitch)
         var d: DVec3 = dIn
@@ -45,6 +54,10 @@ extension FlightSim {
             zt = simd_normalize(zt)
             roll = atan2(simd_dot(simd_cross(zw, zt), yw), simd_dot(zw, zt))
         }
+        if looseRoll {
+            let band: Double = GuidanceTuning.coastRollDeadband
+            roll = abs(roll) <= band ? 0 : (roll > 0 ? roll - band : roll + band)
+        }
         let E = DVec3(clampd(eb.x, -0.2, 0.2), clampd(roll, -0.3, 0.3), clampd(eb.z, -0.2, 0.2))
         let wn = GuidanceTuning.wnAttitude, z = 0.9, wr = GuidanceTuning.wnRoll
         let alpha = DVec3(wn * wn * E.x - 2 * z * wn * b.omega.x,
@@ -61,6 +74,98 @@ extension FlightSim {
         let tau: DVec3 = tauR + simd_cross(b.omega, Iw) - b.aeroTorque
         let rem = allocateGimbal(b, tau)
         allocateRCS(b, rem, ullage: ullage)
+    }
+
+    /// Some engine of body b is producing real thrust (the gimbal can steer).
+    func enginesThrusting(_ b: FlightBody) -> Bool {
+        engines.contains { b.contains($0.segment) && $0.running && $0.sim.thrust > 0.05 * $0.sim.def.thrustSeaLevelN }
+    }
+
+    /// Engines-off coast attitude (autopilot, any craft): bang-coast-bang on cold gas. The turn is a rate command —
+    /// at most GuidanceTuning.coastRate, braked on half the RCS authority — and the thrusters pulse only when the rate
+    /// error leaves a deadband (latched per axis, released at 30 % of it), on the fuel-lean ports that turn the right
+    /// way (allocateRCSDirect). Inside coastAttDeadband (roll: coastRollDeadband) the command is zero rate, so a
+    /// held attitude drifts in a slow limit cycle instead of chattering; slosh is not fought (no compensation).
+    /// `ullage`: the +Y ports add an ullage settle while the feed propellant is actually unsettled (ullageNeeded).
+    /// Gas a turn costs ≈ 2·I·ω / (arm·Isp·g₀): the low rate is what makes a 135° turn affordable.
+    func coastAttitude(_ b: FlightBody, _ d: DVec3, ullage: Bool) {
+        let yw: DVec3 = simd_act(b.orientation, DVec3(0, 1, 0))
+        let zw: DVec3 = simd_act(b.orientation, DVec3(0, 0, 1))
+        let e: DVec3 = simd_cross(yw, d)
+        let sn: Double = simd_length(e)
+        let c: Double = simd_dot(yw, d)
+        let ang: Double = atan2(sn, c)
+        var ew = DVec3.zero
+        if sn >= 1e-9 {
+            ew = e * (ang / sn)
+        } else if c < 0 {
+            ew = simd_act(b.orientation, DVec3(1, 0, 0)) * Double.pi
+        }
+        let eb: DVec3 = simd_act(b.orientation.inverse, ew)
+        let zref: DVec3 = -nHat
+        var zt: DVec3 = zref - yw * simd_dot(zref, yw)
+        var roll = 0.0
+        if simd_length(zt) > 1e-6 {
+            zt = simd_normalize(zt)
+            roll = atan2(simd_dot(simd_cross(zw, zt), yw), simd_dot(zw, zt))
+        }
+        let aR: DVec3 = rcsAngularAuthority(b)
+        let wMax: Double = GuidanceTuning.coastRate
+        let share: Double = GuidanceTuning.coastBrakeShare
+        func rateCmd(_ ei: Double, _ ai: Double, _ band: Double) -> Double {
+            let m: Double = abs(ei)
+            if m <= band { return 0 }
+            let brake: Double = (2 * share * ai * (m - band)).squareRoot()
+            let mag: Double = min(wMax, min(brake, 0.5 * (m - band)))
+            return ei < 0 ? -mag : mag
+        }
+        let pyBand: Double = ang > GuidanceTuning.coastAttDeadband ? 0 : GuidanceTuning.coastAttDeadband
+        // roll: the local-vertical reference turns with the orbit (one turn per revolution), so chasing it costs gas all
+        // coast long for nothing an engine-off vehicle needs — only a roll beyond coastRollDeadband is turned back
+        var wc = DVec3(rateCmd(eb.x, aR.x, pyBand), rateCmd(roll, aR.y, GuidanceTuning.coastRollDeadband), rateCmd(eb.z, aR.z, pyBand))
+        let wpy: Double = (wc.x * wc.x + wc.z * wc.z).squareRoot()
+        if wpy > wMax { wc.x *= wMax / wpy; wc.z *= wMax / wpy }
+        // per-axis deadband latch on the rate error
+        let we: DVec3 = wc - b.omega
+        let db: Double = GuidanceTuning.coastRateDeadband
+        var latch: SIMD3<Double> = coastLatch
+        for i in 0..<3 {
+            let m: Double = abs(we[i])
+            if m > db { latch[i] = 1 } else if m < 0.3 * db { latch[i] = 0 }
+        }
+        coastLatch = latch
+        let tauC: Double = 0.6                                  // s: rate error → angular acceleration
+        let ax: Double = latch.x > 0 ? clampd(we.x / tauC, -aR.x, aR.x) : 0
+        let ay: Double = latch.y > 0 ? clampd(we.y / tauC, -aR.y, aR.y) : 0
+        let az: Double = latch.z > 0 ? clampd(we.z / tauC, -aR.z, aR.z) : 0
+        var tau: DVec3 = b.inertiaTensor.apply(DVec3(ax, ay, az))
+        if latch.x + latch.y + latch.z > 0 {
+            let Iw: DVec3 = b.inertiaTensor.apply(b.omega)
+            tau += simd_cross(b.omega, Iw) - b.aeroTorque
+        }
+        allocateRCSDirect(b, tau)
+        if ullage && ullageNeeded(b) { fireUllage(b) }
+    }
+
+    /// The propellant at body b's burn feed is (or is drifting) off the outlets: an ullage settle is worth the gas.
+    func ullageNeeded(_ b: FlightBody) -> Bool {
+        if !propulsion.ullage { return false }
+        for seg in b.segments where engines.contains(where: { $0.segment === seg && $0.enabled }) {
+            let f = feed(segment: seg)
+            for t in [f.ox, f.fuel] {
+                guard let t = t else { continue }
+                if t.settled < 0.999 || t.slosh.u > 0.02 || t.slosh.uDot > 0.002 { return true }
+            }
+        }
+        return false
+    }
+
+    /// Ullage settle on body b's +Y (aft-pushing) ports at GuidanceTuning.ullageDuty, on top of any turn pulse.
+    func fireUllage(_ b: FlightBody) {
+        for t in thrusters where b.contains(t.segment) && t.enabled && rcsGas(for: t) > 0.1 {
+            let f: DVec3 = t.segment.vecToBody(-t.spec.exhaust)
+            if f.y > 0.9 { t.duty = max(t.duty, GuidanceTuning.ullageDuty) }
+        }
     }
 
     /// Small-angle solve for a common pitch / yaw on every running engine plus a roll twist (ring engines deflect
@@ -338,11 +443,12 @@ extension FlightSim {
                 }
             }
         }
+        let settle: Bool = ullage && ullageNeeded(b)
         for j in 0..<n {
             var v = solved ? u[j] : 0
             act[j].warm = v
             if v < 0.02 { v = 0 }
-            if ullage && fv[j].y > 0.9 { v = 1 }
+            if settle && fv[j].y > 0.9 { v = max(v, GuidanceTuning.ullageDuty) }
             act[j].duty = v
         }
     }
