@@ -269,11 +269,31 @@ private func moonCrossing() {
 
 // MARK: - full-sim missions
 
+/// N₂ ledger: upper-stage RCS gas at every autopilot phase change (MOON_TRACE=1 also prints every 10 s off rails).
+private var n2Phase = ""
+private var n2Mark = 0.0
+private var n2LastT = -1e9
+private func n2Track(_ f: FlightSim) {
+    let u: Double = f.segU.n2
+    if f.phase != n2Phase {
+        if !n2Phase.isEmpty { print(String(format: "    N2 %-12@ used %6.1f kg → upper %6.1f kg  (T+%.0f)", n2Phase, n2Mark - u, u, f.time)) }
+        n2Phase = f.phase
+        n2Mark = u
+    }
+    if ProcessInfo.processInfo.environment["MOON_TRACE"] != nil && f.time - n2LastT >= 10 {
+        n2LastT = f.time
+        let b = f.activeBody
+        print(String(format: "      t %.1f %@ N2 %.1f  w %.4f", f.time, f.phase, u, simd_length(b.omega)))
+    }
+}
+
 private func flyToOrbit(_ f: FlightSim) -> Bool {
     f.launch()
     var paySep: Double? = nil
+    n2Phase = ""
     while f.time < 4000 {
         f.step()
+        n2Track(f)
         if f.phase == "done" && paySep == nil { paySep = f.time }
         if let p = paySep, f.time - p > 5 { return true }
         if let u = f.body(of: f.segU), u.landed { return false }
@@ -288,6 +308,7 @@ private func describe(_ label: String, _ f: FlightSim) {
                  label, t.referenceBody, o.apoapsisAltitude.map { String(format: "%.2f", $0 / 1000) } ?? "—",
                  o.periapsisAltitude / 1000, o.eccentricity, o.inclinationDeg,
                  o.period.map { String(format: "%.2f min", $0 / 60) } ?? "—", o.speed, t.stageDeltaV))
+    print(String(format: "    N2 upper %.1f / %.1f kg", f.segU.n2, f.segU.spec.n2Capacity))
 }
 
 /// Run until the planned node (and follow-ups) are flown; on rails while coasting far from the node.
@@ -299,18 +320,20 @@ private func flyNode(_ f: FlightSim, limit: Double) {
         } else {
             f.step()
         }
+        n2Track(f)
     }
 }
 
 private func printEvents(_ f: FlightSim, from: Int) {
-    for e in f.events.dropFirst(from) where ["maneuver", "burn", "soi", "impact", "replan", "SECO"].contains(e.kind) {
+    for e in f.events.dropFirst(from) where ["maneuver", "burn", "soi", "impact", "replan", "SECO", "ullage", "feed"].contains(e.kind) {
         print(String(format: "  [T+%9.1f] %-9@ %@", e.tPlus ?? -1, e.kind, e.text))
     }
 }
 
 func runOrbitMissions() {
+    let onlyLunar: Bool = CommandLine.arguments.contains("lunar")
     print("== insertion_200x400_i51.6")
-    do {
+    if !onlyLunar {
         let f = FlightSim()
         f.setOrbitTarget(periapsisAlt: 200_000, apoapsisAlt: 400_000, inclinationDeg: 51.6)
         let ok = flyToOrbit(f)
@@ -318,7 +341,7 @@ func runOrbitMissions() {
         describe(ok ? "orbit" : "FAILED", f)
     }
     print("== hohmann_275_to_400 + plane_change_to_30")
-    do {
+    if !onlyLunar {
         let f = FlightSim()
         _ = flyToOrbit(f)
         describe("parking", f)

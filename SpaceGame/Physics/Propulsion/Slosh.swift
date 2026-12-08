@@ -39,6 +39,15 @@ struct SloshState: Equatable {
 
     /// Liquid covers the outlet: 1 settled … 0 gas at the outlet (bulk lifted > 0.15 m).
     var settled: Double { clampd(1 - (u - 0.05) / 0.10, 0, 1) }
+
+    /// Fuel slosh off: drop the lateral mode (offset, rate, forces, riding mass); the axial settling state stays.
+    mutating func clearLateral() {
+        q = .zero
+        qDot = .zero
+        force = .zero
+        springForce = .zero
+        massFraction = 0
+    }
 }
 
 /// What the tank feels this step (tank frame).

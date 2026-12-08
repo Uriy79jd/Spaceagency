@@ -288,6 +288,7 @@ do {
 }
 do {
     let f = FlightSim()
+    f.sloshEnabled = true                                             // Settings → Fuel slosh is off by default
     f.launch()
     var steady = (0.0, 0.0), ses = (0.0, 0.0), coast = (0.0, 0.0), flip = (0.0, 0.0)
     while f.time < 900 && f.phase != "done" {

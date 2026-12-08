@@ -64,6 +64,7 @@ extension GameEngine {
         let f = tsrPlan.map { FlightSim(design: $0.design) } ?? FlightSim()
         f.waveOrigin = LaunchPadSite.center
         f.applyStructuralBreakups(GameSettings.structuralBreakups)
+        f.sloshEnabled = GameSettings.fuelSlosh
         tsr = f
         resetPadSequence()
         sim = f.engines[0].sim
@@ -82,8 +83,11 @@ extension GameEngine {
     /// engine-start lead before T−0; a second tap during the count skips to T−6.
     func tsrLaunch() { if let f = tsr { padLaunchPressed(f) } }
 
-    /// Settings → Structural breakups changed: applied to the live flight at once (and to every new one, resetTSR).
-    func applyFlightSettings() { tsr?.applyStructuralBreakups(GameSettings.structuralBreakups) }
+    /// Settings → Structural breakups / Fuel slosh changed: applied to the live flight at once (and to every new one, resetTSR).
+    func applyFlightSettings() {
+        tsr?.applyStructuralBreakups(GameSettings.structuralBreakups)
+        tsr?.sloshEnabled = GameSettings.fuelSlosh
+    }
 
     func tsrPerform(_ action: FlightPartInfo.Action, on id: String) {
         guard let f = tsr else { return }
