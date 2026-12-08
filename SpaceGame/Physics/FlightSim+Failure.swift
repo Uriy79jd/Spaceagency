@@ -1,6 +1,6 @@
 // FlightSim+Failure.swift — the ONE entry point for a part giving way in flight: `partFailed(_:section:cause:)`.
 // Callers: entry heating (overheat, ablator burn-through, FlightSim+Heating), water (slamming breach / break-up,
-// FlightWater via FlightSim+Dynamics). MERGE HOOK: the structure / joint-failure system (phys-rigid-aero) should call
+// FlightWater via FlightSim+Dynamics), ground impact (FlightSim+Crash: .impact; an impact / slam break-up → crashBreakup). MERGE HOOK: the structure / joint-failure system (phys-rigid-aero) should call
 // this same function for structural overload so every failure takes one path (events, engine loss, wreck state,
 // separation through the existing staging code).
 // What a failure does:
@@ -24,6 +24,7 @@ enum PartFailureCause: Equatable {
     case slam(pascal: Double)                  // water impact pressure past 2 × the section's limit: broken up
     case breach(pascal: Double)                // water impact past the limit: holed, floods
     case structural(String)                    // reserved for the structure system (joint / load failure)
+    case impact(speed: Double)                 // ground impact past the section's limit (FlightSim+Crash, CrashTuning)
 
     var label: String {
         switch self {
@@ -32,6 +33,7 @@ enum PartFailureCause: Equatable {
         case .slam(let p): return String(format: "broke up on water impact (%.1f MPa)", p / 1e6)
         case .breach(let p): return String(format: "holed on water impact (%.1f MPa)", p / 1e6)
         case .structural(let why): return why
+        case .impact(let v): return String(format: "destroyed on ground impact (%.0f m/s)", v)
         }
     }
 }
@@ -76,6 +78,7 @@ extension FlightSim {
             }
             if case .overheat = cause { env.massLoss += burnt }
             event("partFailed", "\(sec.name) \(cause.label)" + (lost > 0 ? ": \(lost) engine\(lost == 1 ? "" : "s") lost" : ""))
+            if case .impact(let v) = cause { crashCrushed(seg, section: k, speed: v) }      // CRASH HOOK (FlightSim+Crash)
             return
         }
         guard sec.structural else {
@@ -86,6 +89,14 @@ extension FlightSim {
         env.destroyed = true
         event("partFailed", "\(sec.name) \(cause.label)" + (first ? ": \(seg.name) breaks up" : ""))
         guard first else { return }
+        // CRASH HOOK (FlightSim+Crash): an impact / slamming break-up explodes (fireball from the propellant left,
+        // debris); the segment is shattered (not drawn, its body parked). Heat / structural failures do not.
+        switch cause {
+        case .impact, .slam:
+            crashBreakup(seg, cause: cause)
+            return
+        default: break
+        }
         // leave through the existing separation paths where the sequence already knows how to split
         if seg.name.hasPrefix("fairing") && fairing == "attached" && body(of: segU) != nil {
             separateFairing(by: "breakup")

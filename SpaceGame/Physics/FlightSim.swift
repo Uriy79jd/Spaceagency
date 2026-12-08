@@ -166,6 +166,8 @@ final class FlightSim {
     /// Peak absorbed heat flux on any part of any body this flight (W/m²) and where.
     var peakPartFlux: Double = 0
     var peakPartFluxSection = ""
+    /// Crashes (FlightSim+Crash.swift, CrashModel.swift): debris rigid bodies, crash events, exploded segments.
+    let crash = CrashState()
 
     // PEG state
     struct PEG {
@@ -468,6 +470,7 @@ final class FlightSim {
         propulsionPostStep(dt)                          // PROPULSION HOOK: slosh / settling, feed inputs (measured on
                                                         // the bodies just integrated, before any breakup splits them)
         applyBreakups()
+        stepCrash(dt)                                   // shattered bodies parked, debris stepped (FlightSim+Crash)
         updateOrbits()                                  // SOI reference + elements (FlightSim+Orbit)
         fairingStep(dt)
         postStep()
@@ -596,7 +599,7 @@ final class FlightSim {
             let q = OrbitFrames.padOrientation(b.orientation, time: time)
             let p = OrbitFrames.padPosition(b.position, time: time)
             for s in b.segments {
-                if let env = segEnv[s.name], env.burnedUp { continue }      // burnt up: nothing left to draw
+                if let env = segEnv[s.name], env.burnedUp || env.shattered { continue }   // burnt up / exploded: nothing left to draw
                 var off = s.offset
                 var rot = s.rotation
                 if fairing == "opening" && (s === segFp || s === segFm) {

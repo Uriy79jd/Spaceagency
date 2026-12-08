@@ -52,7 +52,12 @@ func entryReport(_ f: FlightSim) {
                          env.destroyed ? "wrecked" : "intact"))
         }
     }
-    for e in f.events where ["splashdown", "partFailed", "burnUp", "sinking"].contains(e.kind) && !e.text.contains("upper") {
+    let dv = f.crash.debris
+    if !dv.isEmpty {
+        print(String(format: "  crash debris: %d pieces (asleep %d, afloat %d, sunk %d, awake %d)", dv.count, dv.filter { $0.sleeping }.count,
+                     dv.filter { $0.floating }.count, dv.filter { $0.sunk }.count, dv.filter { !$0.settled }.count))
+    }
+    for e in f.events where ["splashdown", "partFailed", "burnUp", "sinking", "crash"].contains(e.kind) && !e.text.contains("upper") {
         print(String(format: "  [T+%7.2f] %-12@ %@", e.tPlus ?? -1, e.kind, e.text))
     }
 }
@@ -340,6 +345,8 @@ let arg = CommandLine.arguments.dropFirst().first
 if arg == "checks" {
     runChecks()
     rigidChecks()
+} else if arg == "crash" {
+    runCrashTests()             // crash / explosion checks (tools/tsr_harness/crash_tests.swift)
 } else if arg != "orbit" && arg != "missions" {
     runCases(arg)
     if arg == nil { runChecks(); rigidChecks() }
