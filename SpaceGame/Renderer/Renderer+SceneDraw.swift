@@ -42,7 +42,7 @@ extension Renderer {
     func drawMesh(_ enc: MTLRenderCommandEncoder, _ m: GPUMesh, model: float4x4, highlight: Float = 0, ghost: Bool = false,
                           wallTemp: Float = 293, materialOverride: Material? = nil, combustion: Float = 0,
                           extraZW: SIMD2<Float> = .zero, site: Bool = false, propellant: Propellant = .methalox,
-                          frost: FrostDraw? = nil) {
+                          frost: FrostDraw? = nil, xray: Float = 0, xrayBack: Bool = false) {
         let mat = materialOverride ?? m.material
         var du = DrawUniforms()
         du.model = model
@@ -52,7 +52,9 @@ extension Renderer {
         du.params = Vec4(mat.metallic, mat.roughness, mat.kind.rawValue, highlight)
         du.emissive = Vec4(mat.emissive, wallTemp)
         // extra.x: 1 = ghost, −1 = flat-site mesh (dithered out with altitude on the round Earth, PBR.metal)
-        du.extra = Vec4(ghost ? 1 : (site ? -1 : 0), combustion, extraZW.x, extraZW.y)
+        // x-ray hull (builder tanks, PBR.metal): 2 + fade on front faces, 4 + fade on the back-face sub-pass
+        let xr: Float = xray > 0 ? (xrayBack ? 4 : 2) + min(xray, 1) : 0
+        du.extra = Vec4(xray > 0 ? xr : (ghost ? 1 : (site ? -1 : 0)), combustion, extraZW.x, extraZW.y)
         enc.setVertexBuffer(m.vertexBuffer, offset: 0, index: 0)
         enc.setVertexBytes(&du, length: MemoryLayout<DrawUniforms>.stride, index: 2)
         enc.setFragmentBytes(&du, length: MemoryLayout<DrawUniforms>.stride, index: 2)
@@ -196,25 +198,57 @@ extension Renderer {
         }
     }
 
+    /// GPU meshes of a builder part (cached by CraftMesh.key; second value = draw two-sided).
+    func craftMeshList(_ d: CraftDraw) -> [(GPUMesh, Bool)]? {
+        let key = CraftMesh.key(d.part, half: d.half)
+        var list = craftMeshes[key]
+        if list == nil {
+            var built: [(GPUMesh, Bool)] = []
+            for part in CraftMesh.build(d.part, half: d.half) {
+                guard let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) else { continue }
+                m.frostable = part.name == "tankSkin" || part.name == "tankWelds"
+                let twoSided = part.name.contains("Inner") || part.name.contains("Liner") || part.name.contains("fairing")
+                built.append((m, twoSided))
+            }
+            craftMeshes[key] = built
+            list = built
+        }
+        craftMeshLastUse[key] = frameIndex
+        return list
+    }
+
+    /// Builder tanks fading to the x-ray shell (Builder+Interior: the camera inside, or an interior part selected /
+    /// placed): premultiplied-alpha PBR over everything opaque, depth-tested, no depth write. Each mesh twice: back
+    /// faces first (the far wall, faint, fading in), then front faces (the near wall: solid at fade 0 → glass at 1),
+    /// so the shell needs no sorting. Parts inside were drawn in the opaque pass and show through.
+    func drawCraftXray(_ enc: MTLRenderCommandEncoder, fs: FrameState, fu: inout FrameUniforms, samples: Int) {
+        guard let pso = pbrXrayPipeline(samples: samples) else { return }
+        enc.setRenderPipelineState(pso)
+        enc.setDepthStencilState(depthLine)
+        enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+        enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+        enc.setFragmentTexture(shadowMap, index: 0)
+        enc.setFragmentTexture(envSpec, index: 1)
+        enc.setFragmentTexture(materialDetailTex, index: 2)
+        bindPadTextures(enc)
+        for d in fs.craftDraws where d.xray > 0.002 {
+            guard let list = craftMeshList(d) else { continue }
+            let hl: Float = d.pulse > 0 ? 2 + d.pulse : 0
+            for back in [true, false] {
+                enc.setCullMode(back ? .front : .back)
+                for (m, _) in list { drawMesh(enc, m, model: d.model, highlight: hl, xray: d.xray, xrayBack: back) }
+            }
+        }
+        enc.setCullMode(.back)
+    }
+
     /// Builder parts (in the bay, or a builder craft in flight) + the weld flash rings.
     private func drawCraft(_ enc: MTLRenderCommandEncoder, fs: FrameState, shadowPass: Bool) {
         guard !fs.craftDraws.isEmpty || !fs.welds.isEmpty else { return }
         for d in fs.craftDraws {
             if shadowPass && d.ghost { continue }
-            let key = CraftMesh.key(d.part, half: d.half)
-            var list = craftMeshes[key]
-            if list == nil {
-                var built: [(GPUMesh, Bool)] = []
-                for part in CraftMesh.build(d.part, half: d.half) {
-                    guard let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) else { continue }
-                    m.frostable = part.name == "tankSkin" || part.name == "tankWelds"
-                    let twoSided = part.name.contains("Inner") || part.name.contains("Liner") || part.name.contains("fairing")
-                    built.append((m, twoSided))
-                }
-                craftMeshes[key] = built
-                list = built
-            }
-            craftMeshLastUse[key] = frameIndex
+            if !shadowPass && d.xray > 0.002 { continue }          // see-through tanks: drawCraftXray, after the sky
+            let list = craftMeshList(d)
             let em: EngineModel = d.part.engine ?? .raptor3
             let liner: SIMD2<Float> = d.part.kind == .engine ? EngineLook.bell(em).liner : .zero
             let hl: Float = d.pulse > 0 ? 2 + d.pulse : 0

@@ -135,6 +135,21 @@ extension Renderer {
         return p
     }
 
+    /// Builder x-ray hulls (Renderer+SceneDraw.drawCraftXray): the PBR shaders with premultiplied-alpha blending
+    /// (PBR.metal returns colour × alpha, alpha for DrawUniforms.extra.x ≥ 2), depth-tested, no depth write.
+    func pbrXrayPipeline(samples: Int) -> MTLRenderPipelineState? {
+        if let p = pbrXrayPipelines[samples] { return p }
+        let p = makeRender("pbrVertex", "pbrFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true) { d in
+            guard let c = d.colorAttachments[0] else { return }
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        }
+        pbrXrayPipelines[samples] = p
+        return p
+    }
+
     /// Reentry heating on the vehicle's own meshes (ReentryHeat.metal): same vertex layout as the PBR pass, additive
     /// HDR (rgb only), depth-tested ≥ against the opaque pass (depthLine), no depth write.
     func heatPipeline(samples: Int) -> MTLRenderPipelineState? {

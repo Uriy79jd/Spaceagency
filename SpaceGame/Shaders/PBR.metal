@@ -232,6 +232,7 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
     }
     float3 V = normalize(-in.worldPos);
     float3 Ng = normalize(in.normal);
+    if (d.extra.x > 3.5) Ng = -Ng;      // x-ray back-face sub-pass (the far wall seen from inside): face the viewer
     float3 wpAbs = in.worldPos + f.cameraWorld.xyz;
     int kind = int(d.params.z + 0.5);
 
@@ -700,7 +701,7 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         float rim = pow(1.0 - NoV, 3.0);
         color += float3(0.25, 0.55, 1.0) * rim * d.params.w * 1.2;
     }
-    if (d.extra.x > 0.5) {
+    if (d.extra.x > 0.5 && d.extra.x < 1.5) {
         // dragged part not attached yet: cyan ghost
         float rimG = pow(1.0 - NoV, 2.0);
         color = mix(color, float3(0.094, 0.706, 0.910) * (0.45 + 0.8 * rimG), 0.45);
@@ -730,6 +731,35 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
     } else {
         float fog = 1.0 - exp(-dist * 0.004);
         color = mix(color, float3(0.55, 0.6, 0.68) * f.sky.w, fog * 0.6);
+    }
+    // builder x-ray hull (interior mounting, Builder+Interior): a tank the camera is in, or whose inside part is
+    // selected / being placed, fades to a glassy shell in the accent cyan (StyleTokens accent #18B4E8, as the
+    // selection shell): clear in the middle, bright at the silhouette, a fine edge line, faint frame rings every
+    // 1.8 m so it still reads as a tank. extra.x = 2 + fade (front faces) or 4 + fade (back faces, drawn first,
+    // fading in from nothing). Premultiplied alpha (pbrXray pipeline); fade 0 = the opaque hull exactly.
+    if (d.extra.x > 1.5) {
+        bool backX = d.extra.x > 3.5;
+        float xr = clamp(d.extra.x - (backX ? 4.0 : 2.0), 0.0, 1.0);
+        float rimX = pow(1.0 - NoV, 2.2);
+        float edgeX = smoothstep(0.86, 0.985, 1.0 - NoV);
+        float3 cyanX = float3(0.094, 0.706, 0.910);
+        float litX = max(f.sky.w, 0.35);
+        float ringY = in.localPos.y / 1.8;
+        float ringD = abs(fract(ringY + 0.5) - 0.5);
+        float ringW = max(fwidth(ringY) * 1.2, 0.004);
+        float lineX = 1.0 - smoothstep(ringW * 0.5, ringW * 1.5, ringD);
+        float3 glass = cyanX * (0.08 + 0.85 * rimX + 1.1 * edgeX + 0.45 * lineX) * litX + color * 0.10;
+        float aGlass = clamp(0.05 + 0.40 * rimX + 0.45 * edgeX + 0.22 * lineX, 0.0, 1.0);
+        float aX;
+        float3 cX;
+        if (backX) {
+            aX = aGlass * 0.55 * xr;
+            cX = glass * 0.6;
+        } else {
+            aX = mix(1.0, aGlass, xr);
+            cX = mix(color, glass, xr);
+        }
+        return float4(cX * aX, aX);
     }
     return float4(color, 1.0);
 }

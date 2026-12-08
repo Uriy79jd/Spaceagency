@@ -17,7 +17,8 @@ extension GameEngine {
     private func builderZoomLimits() -> (lo: Double, hi: Double, frame: Double) {
         let b = builder.worldBounds()
         let size: Double = max(b.hi - b.lo, 2 * b.radius, 6)
-        let lo: Double = min(max(size * 0.03, 1.6), 5)
+        // the eye may go right up to (and into) a tank: interior mounting (Builder+Interior) is unlocked from inside
+        let lo: Double = 0.35
         let hi: Double = min(max(size * 3.2, 60), 420)
         let frame: Double = min(max(size * 1.15, 12), hi)
         return (lo, hi, frame)
@@ -60,7 +61,10 @@ extension GameEngine {
         let z = builderZoomLimits()
         if let id = id, let (c, size) = builder.focusPoint(id) {
             builderFocusGoal = c
-            camera.distanceGoal = min(max(size * 2.6, 6, z.lo), z.hi)
+            // a part inside a tank: close in (its tank stays see-through while it is selected)
+            let interior: Bool = builder.craft.part(id)?.isInterior ?? false
+            let d: Double = interior ? max(size * 1.8, 2.2) : max(size * 2.6, 6, z.lo)
+            camera.distanceGoal = min(d, z.hi)
         } else {
             let (c, _) = builder.craftFocus()
             builderFocusGoal = c
@@ -132,6 +136,12 @@ extension GameEngine {
         if builderFocusGoal == nil { clampBuilderFocus() }
         camera.animate(dt: dt)
         camera.follow(builderFocus)
+        // inside a tank (or the near plane cutting its hull): x-ray fade + interior placement (Builder+Interior)
+        let nearM: Double = max(Double(camera.near), camera.distance * 0.004)
+        let tf: Double = tan(Double(camera.fovY) / 2)
+        let aspect: Double = Double(viewSize.width / max(viewSize.height, 1))
+        let reach: Double = nearM * (1 + tf * tf * (1 + aspect * aspect)).squareRoot()
+        builder.updateInteriorCamera(eye: camera.eye, nearReach: reach, dt: dt)
         // new welds: spark burst around the seam + the click / clunk + haptic (UI watches attachCount)
         if builder.attachCount != lastAttachSeen {
             lastAttachSeen = builder.attachCount

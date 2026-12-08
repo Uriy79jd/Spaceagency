@@ -18,6 +18,7 @@ struct CraftDraw {
     var glow = SIMD2<Float>(293, 0)   // engines: wall temperature, combustion
     var frost: Float = 0              // legacy (unused by the shader since the frost round): frost amount
     var frostDraw: FrostDraw? = nil   // cryo tanks in flight: per-tank liquid levels / frost lines (GameEngine+Frost)
+    var xray: Float = 0               // builder tanks: x-ray fade 0…1 (> 0: drawn in the see-through pass, Renderer)
 }
 
 /// Mega Bay draw state (renderer).
@@ -93,6 +94,16 @@ struct BuilderUIState: Equatable {
     var toast: String? = nil
     var attachCount = 0               // bumps on every attach (haptic + click in the UI)
     var preflight: CraftFlightPlan.Preflight? = nil
+    /// Camera inside a tank (interior placement unlocked): its name, for the INSIDE TANK chip.
+    var insideTank: String? = nil
+    /// Selected interior-mountable part: where it sits ("LOX tank", "CH4 tank"; nil = on the outside) and how much
+    /// propellant its envelope displaces (kg).
+    var interiorSide: String? = nil
+    var interiorOnAxis = false
+    var interiorDisplacedKg: Double = 0
+    /// Selected tank: parts mounted inside it and the propellant they displace (kg).
+    var tankInteriorCount = 0
+    var tankDisplacedKg: Double = 0
 }
 
 struct BuilderActionRow: Equatable, Identifiable {
