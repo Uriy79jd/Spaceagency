@@ -7,7 +7,7 @@ on:
         description: CFBundleVersion (defaults to BUILD_NUMBER, then run number)
         required: false
   push:
-    branches: [space-game]
+    branches: [space-game, graphics-upgrade]
 
 # CFBundleVersion: dispatch input, else BUILD_NUMBER below, else run number.
 env:

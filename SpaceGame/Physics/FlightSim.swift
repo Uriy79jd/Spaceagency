@@ -123,6 +123,18 @@ final class FlightSim {
     /// Test hooks: (T+ seconds, action) run inside step() once T+ passes.
     var scheduled: [(Double, (FlightSim) -> Void)] = []
     private var accumulator = 0.0
+    /// Render interpolation: every body's ECI pose at the START of the most recent 50 Hz step (see
+    /// `withRenderInterpolation`). nil until the first step; stale (and ignored) after a rails warp or a direct `step()`.
+    private struct BodySnapshot {
+        var position: DVec3
+        var orientation: simd_quatd
+        var signature: Int                     // which segments the body carried: a split / merge changes it
+    }
+    private struct RenderSnapshot {
+        var time: Double
+        var bodies: [ObjectIdentifier: BodySnapshot]
+    }
+    private var previousSnapshot: RenderSnapshot? = nil
     /// Propellant system state: slosh / ullage / crossfeed / header feed switches (FlightSim+Propulsion). PROPULSION HOOK.
     let propulsion = FlightPropulsionState()
     /// Renderer position of the pad-frame origin (GameEngine sets LaunchPadSite.center): the swell is phased in world
@@ -438,10 +450,68 @@ final class FlightSim {
         accumulator += dt
         var n = 0
         while accumulator >= FlightSim.dt && n < 2000 {
+            if accumulator < 2 * FlightSim.dt { capturePreviousSnapshot() }   // the last step of this call: what the display blends from
             step()
             accumulator -= FlightSim.dt
             n += 1
         }
+    }
+
+    // MARK: render interpolation
+
+    private func renderSignature(_ b: FlightBody) -> Int {
+        var h = Hasher()
+        for s in b.segments { h.combine(ObjectIdentifier(s)) }
+        return h.finalize()
+    }
+
+    private func capturePreviousSnapshot() {
+        var map: [ObjectIdentifier: BodySnapshot] = [:]
+        for b in bodies {
+            map[ObjectIdentifier(b)] = BodySnapshot(position: b.position, orientation: b.orientation, signature: renderSignature(b))
+        }
+        previousSnapshot = RenderSnapshot(time: time, bodies: map)
+    }
+
+    /// Normalised linear blend of two unit quaternions along the shorter arc (a 20 ms step turns the body by a tiny angle,
+    /// so this is indistinguishable from slerp). Only quaternion components are used: the headless harness builds this file
+    /// without Apple's full simd.
+    private static func blendQuat(_ a: simd_quatd, _ b: simd_quatd, _ t: Double) -> simd_quatd {
+        var bi = b.imag
+        var br = b.real
+        if a.real * br + simd_dot(a.imag, bi) < 0 { bi = -bi; br = -br }
+        let i = a.imag + (bi - a.imag) * t
+        let r = a.real + (br - a.real) * t
+        return simd_normalize(simd_quatd(ix: i.x, iy: i.y, iz: i.z, r: r))
+    }
+
+    /// Runs `body` with the sim showing the instant the display is at: the state `accumulator / dt` of the way from the
+    /// previous 50 Hz step to the current one. The sim steps in fixed 20 ms jumps while the screen refreshes at 60 / 120 Hz,
+    /// so without this the world moves in uneven jumps (a frame with no sim step shows the same picture twice). While
+    /// `body` runs, every body's position and orientation and the clock are the blended values, so every reader in that
+    /// call (camera follow, meshes, plumes, plasma, orbit lines, the swell clock) sees ONE consistent moment, and the pad-frame
+    /// conversion (Earth rotation, which moves a pad-resting vehicle 9 m per step in ECI) uses the matching time. The real
+    /// state is put back before returning; nothing here changes the simulation. Shows the plain current state when no
+    /// usable previous step exists (first frame, rails warp, or `step()` called directly), and leaves a body alone whose
+    /// segments changed this step (staging / breakup), where blending would slide it across the separation.
+    func withRenderInterpolation<T>(_ body: () -> T) -> T {
+        guard let prev = previousSnapshot, abs((time - prev.time) - FlightSim.dt) < 1e-9 else { return body() }
+        let t = min(max(accumulator / FlightSim.dt, 0), 1)
+        if t >= 1 { return body() }
+        let savedTime = time
+        var saved: [(FlightBody, DVec3, simd_quatd)] = []
+        for b in bodies {
+            guard let p = prev.bodies[ObjectIdentifier(b)], p.signature == renderSignature(b) else { continue }
+            saved.append((b, b.position, b.orientation))
+            b.position = p.position + (b.position - p.position) * t
+            b.orientation = FlightSim.blendQuat(p.orientation, b.orientation, t)
+        }
+        time = prev.time + FlightSim.dt * t
+        defer {
+            time = savedTime
+            for (b, pos, q) in saved { b.position = pos; b.orientation = q }
+        }
+        return body()
     }
 
     func step() {

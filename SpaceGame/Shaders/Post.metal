@@ -342,6 +342,44 @@ inline float3 linearToSRGB(float3 c) {
     return select(hi, lo, c <= 0.0031308);
 }
 
+// The scene is rendered at ~0.5-0.6x the display's pixel count (QualityLevel.renderScale) and stretched to the drawable
+// here. Plain bilinear blurs every edge by about a render pixel; Catmull-Rom keeps edges steeper. 5 bilinear fetches
+// (the 3x3 kernel folded onto the hardware filter, corners dropped and the weights renormalised), then clamped to the
+// min / max of the 4 nearest texels so a bright HDR value (sun, plume core) can never ring or go negative. When the
+// sample lands exactly on a texel centre (render res == display res) the weights collapse to that texel: no blur.
+inline float3 sampleHDRBicubic(texture2d<float> tex, sampler s, float2 uv) {
+    float2 size = float2(tex.get_width(), tex.get_height());
+    float2 pos = uv * size;
+    float2 tp1 = floor(pos - 0.5) + 0.5;
+    float2 f = pos - tp1;
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    float2 w3 = f * f * (-0.5 + 0.5 * f);
+    float2 w12 = w1 + w2;
+    float2 t12 = (tp1 + w2 / w12) / size;
+    float2 t0 = (tp1 - 1.0) / size;
+    float2 t3 = (tp1 + 2.0) / size;
+    float wUp = w12.x * w0.y, wLeft = w0.x * w12.y, wMid = w12.x * w12.y, wRight = w3.x * w12.y, wDown = w12.x * w3.y;
+    float3 r = tex.sample(s, float2(t12.x, t0.y)).rgb * wUp
+             + tex.sample(s, float2(t0.x, t12.y)).rgb * wLeft
+             + tex.sample(s, t12).rgb * wMid
+             + tex.sample(s, float2(t3.x, t12.y)).rgb * wRight
+             + tex.sample(s, float2(t12.x, t3.y)).rgb * wDown;
+    r /= (wUp + wLeft + wMid + wRight + wDown);
+    int2 maxTexel = int2(size) - 1;
+    int2 c0 = int2(tp1 - 0.5);
+    uint2 a = uint2(clamp(c0, int2(0), maxTexel));
+    uint2 b = uint2(clamp(c0 + 1, int2(0), maxTexel));
+    float3 n00 = tex.read(a).rgb;
+    float3 n10 = tex.read(uint2(b.x, a.y)).rgb;
+    float3 n01 = tex.read(uint2(a.x, b.y)).rgb;
+    float3 n11 = tex.read(b).rgb;
+    float3 nLo = min(min(n00, n10), min(n01, n11));
+    float3 nHi = max(max(n00, n10), max(n01, n11));
+    return clamp(r, nLo, nHi);
+}
+
 fragment float4 compositeFragment(FSQOut in [[stage_in]],
                                   texture2d<float> hdr [[texture(0)]],
                                   texture2d<float> bloom [[texture(1)]],
@@ -357,7 +395,7 @@ fragment float4 compositeFragment(FSQOut in [[stage_in]],
         float2 n = float2(vnoise2(uv * float2(90.0, 50.0) + float2(0.0, t * 6.0)), vnoise2(uv * float2(80.0, 60.0) + float2(t * 5.0, 3.7))) - 0.5;
         uv += n * hz * 0.012;
     }
-    float3 col = hdr.sample(s, uv).rgb * c.p.x;
+    float3 col = sampleHDRBicubic(hdr, s, uv) * c.p.x;
     col += bloom.sample(s, uv).rgb * (c.p.y / max(c.q.x, 1.0));
     col += min(sunFlare(hdr, s, in.uv, c), float3(8.0));
     float2 vc = in.uv - 0.5;

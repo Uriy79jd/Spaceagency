@@ -240,7 +240,7 @@ struct QualityLevel {
         QualityLevel(name: "Medium", renderScale: 1.50, msaa: 2, shadowSize: 1536, shadowTaps: 1, ssao: false, bloomLevels: 5,
                      plumeSteps: 24, groundSteps: 14, particleCap: 1536, particleRate: 0.75, fxaa: false, cloudSteps: 20, cloudLightSteps: 2, grassCells: 220, grassCell: 0.32,
                      treeNear: 26, treeFar: 100, treeDensity: 0.8, coreSteps: 24, plasmaSteps: 16, trailPoints: 96),
-        QualityLevel(name: "High", renderScale: 1.75, msaa: 2, shadowSize: 2048, shadowTaps: 1, ssao: true, bloomLevels: 5,
+        QualityLevel(name: "High", renderScale: 1.75, msaa: 2, shadowSize: 2048, shadowTaps: 2, ssao: true, bloomLevels: 5,
                      plumeSteps: 30, groundSteps: 18, particleCap: 2048, particleRate: 1.0, fxaa: false, cloudSteps: 28, cloudLightSteps: 3, grassCells: 290, grassCell: 0.26,
                      treeNear: 34, treeFar: 130, treeDensity: 1.0, coreSteps: 32, plasmaSteps: 24, trailPoints: 160),
     ]

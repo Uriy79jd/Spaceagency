@@ -345,6 +345,9 @@ final class GameEngine {
 
         fpsAccum += adv.frameDt; fpsFrames += 1
         if now - lastUIPush > 0.1 { pushUI(now: now) }
+        // TSR flight: the vehicle sim steps at a fixed 50 Hz, the screen at 60 / 120 Hz. Draw the instant between its last
+        // two steps (FlightSim.withRenderInterpolation) so the vehicle, camera, plumes and swell move evenly.
+        if tsrMode, let f = tsr { return f.withRenderInterpolation { buildFrameState() } }
         return buildFrameState()
     }
 
