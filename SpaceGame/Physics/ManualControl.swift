@@ -39,8 +39,9 @@ enum ManualTuning {
     static let maxRate = 0.12                  // rad/s turn-rate cap (~7°/s)
     static let maxRateRCS = 0.06               // rad/s, engines off (RCS / reaction torque only, ~3.4°/s)
     static let maxRateAir = 0.035              // rad/s turn-rate cap at q ≥ 15 kPa (~2°/s; blended from 2 kPa)
-    static let maxAccel = 0.06                 // rad/s² angular-acceleration cap anywhere (handling: no rate overshoot)
-    static let maxAccelAir = 0.006             // rad/s² angular-acceleration cap at q ≥ 15 kPa (inertial bending of a 1e9 kg·m² stack)
+    static let maxAccel = 0.15                 // rad/s² handling cap (was 0.06: "I move it and it takes forever"); in the air
+                                               // and on a big stack the structural turn budget (structuralAlphaLimit)
+                                               // is the real limit — the old flat 0.006 rad/s² q cap is gone
     static let rateGain = 2.5                  // 1/s, rate error → angular acceleration
     static let brakeShare = 0.5                // plan the stop with half the available angular acceleration
     static let wheelAccel = 0.002              // rad/s² reaction-torque trim per axis, after the RCS (was 0.02: it did

@@ -356,11 +356,10 @@ extension FlightSim {
         let stickMag: Double = min(1, max(abs(m.stick.x), abs(m.stick.y)))
         let ask: Double = max(stickMag, min(1, ang / ManualTuning.gimbalFullErr))
         let gLimit: Double = (ManualTuning.gimbalHold + (1 - ManualTuning.gimbalHold) * ask) * (1 - ManualTuning.gimbalAirCut * airK)
-        let authFull = manualAuthority(b, rcs: m.rcs, gimbalLimit: gLimit)
-        let authAir: DVec3 = simd_min(authFull, DVec3(repeating: ManualTuning.maxAccelAir))
-        let authQ: DVec3 = authFull + (authAir - authFull) * airK
+        // angular acceleration: what the actuators give, inside the structural turn budget (which tightens with q and
+        // with the stack's own loads — it replaced a flat in-air cap that made every stick input crawl), and a handling cap
+        let authQ = manualAuthority(b, rcs: m.rcs, gimbalLimit: gLimit)
         let lim: DVec3 = structuralAlphaLimit(b)
-        // handling cap: the bells + actuators lag ~0.3 s, so a stack asked for 0.2 rad/s² overshot its rate cap by 40 %
         let capA: Double = ManualTuning.maxAccel
         let auth = DVec3(min(authQ.x, lim.x, capA), min(authQ.y, capA), min(authQ.z, lim.z, capA))
         func rateCmd(_ ei: Double, _ ai: Double) -> Double {
