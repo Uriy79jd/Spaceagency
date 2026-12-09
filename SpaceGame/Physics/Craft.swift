@@ -225,6 +225,10 @@ enum CraftAttach: Codable, Equatable {
     case surface(theta: Double, y: Double)                 // on the parent's skin: angle around +Y, height (parent frame)
     case mount(radius: Double, theta: Double)              // engine on the parent's thrust plane (tank / skirt base)
     case free(position: DVec3, rotation: SIMD4<Double>)    // anywhere in the parent frame (free-move mode)
+    /// Inside a propellant tank (Physics/CraftInterior.swift), upright like the tank: `y` = the part's centre height,
+    /// `offset` = its axis' distance from the tank axis (0 = on the axis, max = against the inner wall), `theta` the
+    /// angle around +Y. Added build 194: older saves never contain it and decode unchanged.
+    case interior(y: Double, offset: Double, theta: Double)
 }
 
 struct CraftPart: Codable, Identifiable, Equatable {
@@ -254,6 +258,10 @@ struct CraftPart: Codable, Identifiable, Equatable {
     /// Tanks: a landing header tank (propulsion round). Kept settled by its propellant-management screen and used last:
     /// the engines switch to it for a landing burn, or when the main tanks are dry / unsettled. nil = an ordinary tank.
     var headerTank: Bool? = nil
+    /// Tanks: volume (m³) the parts mounted inside take out of the oxidiser / fuel tank (CraftInterior). Derived:
+    /// Craft.syncInterior() rewrites it after every edit and on decode; nil = nothing inside (older saves).
+    var displacedOx: Double? = nil
+    var displacedFuel: Double? = nil
 
     var radius: Double { diameter / 2 }
 
@@ -320,15 +328,35 @@ struct CraftPart: Codable, Identifiable, Equatable {
     /// 304L stainless wall: 4 mm on the Ø5.8 m TSR barrel (as StackAssembly), scales with diameter (hoop stress), ≥ 2 mm.
     var wall: Double { max(0.002, 0.0007 * diameter) }
 
-    /// Propellant volume (m³): barrel minus ullage and the domes' unused crowns (≈ 90 % usable).
-    var propellantVolume: Double {
+    /// Propellant volume (m³) of the empty barrel: minus ullage and the domes' unused crowns (≈ 90 % usable).
+    var grossPropellantVolume: Double {
         guard kind == .tank else { return 0 }
         let r: Double = radius - 0.02
         let area: Double = Double.pi * r * r
         return area * height * 0.90
     }
-    var propellantCapacity: Double { propellantVolume * propellant.bulkDensity }
+    /// Propellant volume (m³) left after the parts mounted inside the tank (COPVs) take their room.
+    var propellantVolume: Double {
+        let d: Double = (displacedOx ?? 0) + (displacedFuel ?? 0)
+        return max(grossPropellantVolume - d, 0)
+    }
+    /// Oxidiser / fuel capacity (kg): the barrel split at the mixture ratio, minus what interior parts displace.
+    var oxCapacity: Double {
+        let c = split(grossPropellantVolume * propellant.bulkDensity)
+        let d: Double = (displacedOx ?? 0) * propellant.oxDensity
+        return max(c.ox - d, 0)
+    }
+    var fuelCapacity: Double {
+        let c = split(grossPropellantVolume * propellant.bulkDensity)
+        let d: Double = (displacedFuel ?? 0) * propellant.fuelDensity
+        return max(c.fuel - d, 0)
+    }
+    var propellantCapacity: Double { oxCapacity + fuelCapacity }
     var propellantMass: Double { propellantCapacity * fill }
+    /// Oxidiser / fuel of the current load (follows the per-side capacities, so a COPV in the LOX tank leaves fuel).
+    var loadSplit: (ox: Double, fuel: Double) { (oxCapacity * fill, fuelCapacity * fill) }
+    /// Mounted inside a tank (hidden in flight, no aero / heat / impact exposure).
+    var isInterior: Bool { if case .interior = attach { return true }; return false }
     /// Oxidiser / fuel split of a load.
     func split(_ mass: Double) -> (ox: Double, fuel: Double) {
         let mr = propellant.mixtureRatio
@@ -348,7 +376,7 @@ struct CraftPart: Codable, Identifiable, Equatable {
             // thrust structure in an aft skirt (TSR octaweb 9 t at Ø5.8 m), avionics + plumbing ~ 0.35 kg per m³
             let dScale: Double = diameter * diameter / (5.8 * 5.8)
             let thrust: Double = 9_000 * dScale * min(aftSkirt / 4, 1)
-            let systems: Double = 400 + 35 * propellantVolume / 100
+            let systems: Double = 400 + 35 * grossPropellantVolume / 100
             return (shell + domes + stringers) * rho + foam + thrust + systems
         case .engine:
             return engine?.def.massKg ?? 1_525
@@ -463,6 +491,7 @@ struct Craft: Codable, Equatable {
         nextSymmetry = try c.decodeIfPresent(Int.self, forKey: .nextSymmetry) ?? 1
         actions = try c.decodeIfPresent([CraftAction].self, forKey: .actions) ?? []
         nextActionID = try c.decodeIfPresent(Int.self, forKey: .nextActionID) ?? (actions.map { $0.id }.max() ?? 0) + 1
+        syncInterior()
     }
 
     // MARK: action groups
@@ -533,6 +562,7 @@ struct Craft: Codable, Equatable {
         nextID += 1
         if parts.isEmpty { q.parent = nil; q.attach = .root }
         parts.append(q)
+        if q.isInterior { syncInterior() }
         return q.id
     }
 
@@ -545,6 +575,7 @@ struct Craft: Codable, Equatable {
         // removing the root: promote nothing (the craft is cleared)
         parts.removeAll { ids.contains($0.id) }
         pruneActions()
+        syncInterior()
     }
 
     /// Copy `id` and everything below it; the copy hangs on `parent` with `attach`. Returns the copy's id.
@@ -569,6 +600,7 @@ struct Craft: Codable, Equatable {
             copies.append(p)
         }
         parts += copies
+        syncInterior()
         return map[id]
     }
 
@@ -577,6 +609,7 @@ struct Craft: Codable, Equatable {
         switch a {
         case .surface(let th, let y): return .surface(theta: th + angle, y: y)
         case .mount(let r, let th): return .mount(radius: r, theta: th + angle)
+        case .interior(let y, let off, let th): return .interior(y: y, offset: off, theta: th + angle)
         case .free(let p, let q):
             let rq = simd_quatd(angle: -angle, axis: DVec3(0, 1, 0))
             return .free(position: simd_act(rq, p), rotation: CraftPose.vec(rq * CraftPose.quat(q)))
@@ -618,6 +651,12 @@ struct Craft: Codable, Equatable {
             return CraftPose(position: pos, rotation: rollQ)
         case .free(let position, let rotation):
             return CraftPose(position: position, rotation: CraftPose.quat(rotation))
+        case .interior(let y, let offset, let theta):
+            // upright inside the parent tank, centred at y, its +X facing out toward the wall it stands by
+            let face = simd_quatd(angle: -theta, axis: DVec3(0, 1, 0))
+            let mid: Double = (p.bottomY + p.topY) / 2
+            let pos = DVec3(offset * cos(theta), y - mid, offset * sin(theta))
+            return CraftPose(position: pos, rotation: face * rollQ)
         }
     }
 
@@ -697,6 +736,7 @@ struct Craft: Codable, Equatable {
         // the root moved under another part: its old children stay with it (subtree moves together)
         parts[i].parent = parent
         parts[i].attach = parent == nil ? .root : attach
+        syncInterior()
         return true
     }
 
@@ -726,6 +766,7 @@ struct Craft: Codable, Equatable {
         for i in parts.indices where parts[i].id == id || (g != nil && parts[i].symmetryGroup == g) {
             f(&parts[i])
         }
+        syncInterior()
     }
 
     /// Resize a part. Stack neighbours that had the same diameter follow (a uniform stack stays uniform).
@@ -902,9 +943,9 @@ struct Craft: Codable, Equatable {
             c.add(CraftPart(id: 0, kind: .rcs, parent: booster, attach: .surface(theta: th, y: A.boosterSkirt + bH - 1.5),
                             diameter: 0.7, height: 0.9, symmetryGroup: rs))
         }
-        // the booster's RCS gas: one N₂ COPV on the skin between two RCS pods, below them (RCSGas: Ø1.0 × 1.6 m, ≈ 300 kg)
-        c.add(CraftPart(id: 0, kind: .rcsTank, parent: booster, attach: .surface(theta: 0, y: A.boosterSkirt + bH - 4.0),
-                        diameter: RCSGas.defaultDiameter, height: RCSGas.defaultLength))
+        // the booster's RCS gas: one N₂ COPV (RCSGas: Ø1.0 × 1.6 m, ≈ 300 kg) INSIDE the LOX tank, against the wall
+        // under the common dome, like Falcon 9's (build 194; was on the skin)
+        c.addInteriorCOPV(host: booster)
         let inter = c.add(CraftPart(id: 0, kind: .interstage, parent: booster, attach: .stackTop, diameter: 5.8, height: A.interstageHeight))
         let upper = c.add(CraftPart(id: 0, kind: .tank, parent: inter, attach: .stackTop, diameter: 5.8, height: uH,
                                     aftSkirt: A.upperSkirt, forwardSkirt: A.forwardSkirt, propellant: .methalox))
@@ -915,8 +956,7 @@ struct Craft: Codable, Equatable {
             c.add(CraftPart(id: 0, kind: .rcs, parent: upper, attach: .surface(theta: th, y: A.upperSkirt + uH + 0.9),
                             diameter: 0.7, height: 0.9, symmetryGroup: us))
         }
-        c.add(CraftPart(id: 0, kind: .rcsTank, parent: upper, attach: .surface(theta: 0, y: A.upperSkirt + uH - 1.6),
-                        diameter: RCSGas.defaultDiameter, height: RCSGas.defaultLength))
+        c.addInteriorCOPV(host: upper)
         let fairing = c.add(CraftPart(id: 0, kind: .fairing, parent: upper, attach: .stackTop, diameter: 5.8, height: A.fairingLength))
         c.add(CraftPart(id: 0, kind: .payload, parent: fairing, attach: .stackTop, diameter: 2.0, height: 2.4, payloadMass: A.payloadMass))
         return c

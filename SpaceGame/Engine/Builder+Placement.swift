@@ -47,6 +47,12 @@ extension Builder {
             let t = craft.part(tank)!
             attachNew(p, parent: tank, attach: .surface(theta: Double.pi / 4, y: t.topY - 1.2), symmetryN: max(symmetry, 4))
         case .rcsTank:
+            // camera inside a tank: mount it in there (on the wall the camera looks at), like Falcon 9's COPVs
+            if interiorTank != nil {
+                guard quickAddInterior(p) else { undoStack.removeLast(); return }
+                commit("\(kind.name) mounted inside the tank")
+                return
+            }
             // on the skin of the selected (or topmost) tank, upright, like Juno's radial tanks; its stage's RCS draws on it
             guard let tank = selectedOr(.tank) else { say("Add a tank first"); undoStack.removeLast(); return }
             let t = craft.part(tank)!
@@ -88,7 +94,7 @@ extension Builder {
 
     /// Add a new part with optional radial symmetry (n copies around the parent's axis).
     @discardableResult
-    private func attachNew(_ p: CraftPart, parent: Int, attach: CraftAttach, symmetryN n: Int) -> Int {
+    func attachNew(_ p: CraftPart, parent: Int, attach: CraftAttach, symmetryN n: Int) -> Int {
         var q = p
         q.parent = parent
         q.attach = attach
@@ -184,6 +190,9 @@ extension Builder {
             }
             return best
         }
+        // 0. inside a tank (camera in the tank, or moving a part that sits in one): the wall or the axis
+        let inner = interiorTarget(dr, ray: ray, part: hp)
+        if inner.applies { return inner.target }
         // 1. stack nodes (grid mode and free mode alike: nodes are what makes a rocket)
         if hp.kind != .rcs && hp.kind != .engine {
             var best: (Int, CraftAttach, Double)? = nil
@@ -321,6 +330,11 @@ extension Builder {
         pushUndo()
         let n: Int = {
             switch t.attach {
+            case .interior(let y, let off, let th):
+                let src = dr.isNew ? (carried ?? craft) : craft
+                guard let head = dr.ids.first, let hp = src.part(head) else { return 1 }
+                let ex: Set<Int> = dr.isNew ? [] : Set(dr.ids)
+                return interiorSymmetry(hp, host: t.parent, spot: CraftInterior.Spot(y: y, offset: off, theta: th), want: symmetry, excluding: ex)
             case .surface, .free: return symmetry
             case .mount(let r, _): return r < 0.01 ? 1 : symmetry
             default: return 1
@@ -370,6 +384,7 @@ extension Builder {
         let excluded: Set<Int> = dr.isNew ? [] : Set(dr.ids)
         let o = origin
         var out: [(String, DVec3, Bool)] = []
+        if let im = interiorMarkers(dr, part: hp) { return im }
         if hp.kind == .engine {
             for p in craft.parts where !excluded.contains(p.id) {
                 guard let my = p.mountY, let pose = poses[p.id] else { continue }

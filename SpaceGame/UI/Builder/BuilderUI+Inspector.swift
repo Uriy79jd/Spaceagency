@@ -67,6 +67,7 @@ extension BuilderUI {
             }
         }
         if p.kind == .tank { tankSection(p) }
+        if p.kind.mountsInside { mountingSection(p) }
         if p.kind == .engine, let e = p.engine { engineSection(p, e) }
         if p.kind == .payload {
             PropSection("Payload") {
@@ -135,11 +136,43 @@ extension BuilderUI {
             PropRow(k: "Propellant", v: GameSettings.mass(b.selectedProp), tint: Theme.fuel(p.propellant.name),
                     tip: "Mixed tank, common bulkhead, O/F \(String(format: "%.2f", p.propellant.mixtureRatio))")
             PropRow(k: "Dry mass", v: GameSettings.mass(p.dryMass))
+            if b.tankInteriorCount > 0 {
+                PropRow(k: "Mounted inside", v: "\(b.tankInteriorCount) · −" + GameSettings.mass(b.tankDisplacedKg), tint: Theme.accent,
+                        tip: "Parts inside this tank (COPVs) and the propellant room they take")
+            }
             PropToggle(title: "Header tank", isOn: p.headerTank ?? false,
                        tip: "Landing header tank: kept settled, used last — the engines switch to it for a landing burn") { on in
                 engine.builderEdit { $0.setHeaderTank(on) }
             }
         }
+    }
+
+    /// Parts that can go inside a tank (RCS tank / COPV): where it sits, axis / wall, height, displaced propellant.
+    @ViewBuilder private func mountingSection(_ p: CraftPart) -> some View {
+        PropSection("Mounting") {
+            if let side = b.interiorSide {
+                PropRow(k: "Mounted", v: "Inside · " + side, tint: Theme.accent,
+                        tip: "Inside the propellant tank, like Falcon 9's COPVs: no drag, shielded from heat and impacts")
+                PropStepper(title: "Position", value: b.interiorOnAxis ? "On axis" : "On wall",
+                            tip: "Stand it on the tank's centre line or against its inner wall") { _ in
+                    let axis: Bool = !b.interiorOnAxis
+                    engine.builderEdit { $0.setInteriorAxis(axis) }
+                }
+                PropStepper(title: "Height", value: GameSettings.length(interiorY(p)), tip: "Move it up or down inside the tank (0.25 m steps)") { d in
+                    engine.builderEdit { $0.nudgeInterior(0.25 * Double(d)) }
+                }
+                PropRow(k: "Displaces", v: GameSettings.mass(b.interiorDisplacedKg), tint: Theme.inkSoft,
+                        tip: "Propellant the tank no longer holds: the part takes its room")
+            } else {
+                Text("On the skin. Zoom the camera into a tank to mount it inside.").font(Theme.body(7.5 * s))
+                    .foregroundColor(Theme.inkSoft).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func interiorY(_ p: CraftPart) -> Double {
+        if case .interior(let y, _, _) = p.attach { return y }
+        return 0
     }
 
     @ViewBuilder private func engineSection(_ p: CraftPart, _ e: EngineModel) -> some View {

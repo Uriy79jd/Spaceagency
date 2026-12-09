@@ -121,10 +121,17 @@ extension Builder {
         guard let s = selected else { return }
         pushUndo()
         let step: Double = gridSnap ? (a / (Double.pi / 12)).rounded() * (Double.pi / 12) : a
+        // inside a tank: walk around the wall, sliding past other interior parts (no room: stays put)
+        if craft.part(s)?.isInterior == true, craft.part(s)?.symmetryGroup == nil {
+            if !moveInterior(s, turn: step) { undoStack.removeLast(); say("No room there inside the tank") }
+            commit()
+            return
+        }
         craft.edit(s) { p in
             switch p.attach {
             case .surface(let th, let y): p.attach = .surface(theta: th + step, y: y)
             case .mount(let r, let th): p.attach = .mount(radius: r, theta: th + step)
+            case .interior(let y, let off, let th): p.attach = .interior(y: y, offset: off, theta: th + step)
             default: p.roll += step
             }
         }
@@ -144,6 +151,8 @@ extension Builder {
         guard let s = selected, let p = craft.part(s) else { return }
         pushUndo()
         switch p.attach {
+        case .interior:
+            guard duplicateInterior(s) else { undoStack.removeLast(); return }
         case .surface, .mount, .free:
             guard let par = p.parent else { break }
             let a = Craft.rotated(p.attach, by: Double.pi / 2)

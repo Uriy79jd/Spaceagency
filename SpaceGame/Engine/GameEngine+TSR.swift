@@ -138,11 +138,7 @@ extension GameEngine {
         axial("interstage", f.segB, A.boosterTankTop, A.boosterTop)
         axial("upper.lox", f.segU, A.upperSkirt, uLoxTop)
         axial("upper.ch4", f.segU, uLoxTop, A.upperTankTop)
-        // the stages' N₂ COPVs on the skin (StackAssembly.boosterCOPV / upperCOPV)
-        for (id, seg, c) in [("booster.n2", f.segB, A.boosterCOPV), ("upper.n2", f.segU, A.upperCOPV)] {
-            let h: Double = A.copvLength / 2
-            v.append(TSRPartVolume(id: id, segment: seg, a: c - DVec3(0, h, 0), b: c + DVec3(0, h, 0), r: A.copvDiameter / 2))
-        }
+        // the stages' N₂ COPVs sit inside the LOX tanks (StackAssembly.boosterCOPV / upperCOPV): hidden, not tappable
         for t in f.thrusters {
             guard let port = tsrRCSPort(t, f) else { continue }
             let out = simd_normalize(DVec3(port.position.x, 0, port.position.z))
@@ -232,6 +228,7 @@ extension GameEngine {
         defer { tsrCraftSegs = segs }
         for (id, pl) in plan.placements {
             guard let part = plan.craft.part(id) else { continue }
+            if part.isInterior { continue }                   // inside a tank: hidden in flight (no cutaway view)
             if part.kind == .fairing {
                 for (h, name) in [(1, "fairing.plusX"), (2, "fairing.minusX")] {
                     guard let m = segMatrix(name) else { continue }
@@ -280,7 +277,9 @@ extension GameEngine {
             case .interstage, .decoupler: pid = pl.segment == "booster" ? "interstage" : nil
             case .fairing: pid = f.fairing == "attached" ? "fairing" : nil
             case .payload: pid = (f.fairing == "separated" || plan.fairingPart == nil) && !f.payloadSep ? "payload" : nil
-            case .rcsTank: pid = pl.segment == "booster" || pl.segment == "upper" ? pl.segment + ".n2" : nil
+            case .rcsTank:
+                if part.isInterior { continue }                      // inside a tank: hidden in flight, not tappable
+                pid = pl.segment == "booster" || pl.segment == "upper" ? pl.segment + ".n2" : nil
             case .rcs:
                 let prefix = pl.segment
                 let n = podIndex[prefix, default: 0]

@@ -44,6 +44,14 @@ final class Builder {
     /// The part being carried in from the tray (not in the craft until it attaches).
     var carried: Craft? = nil
 
+    // interior mounting (Builder+Interior.swift)
+    /// Tank the camera is inside (or whose hull the near plane cuts): interior placement is unlocked there.
+    var interiorTank: Int? = nil
+    /// The camera eye in that tank's frame (quick-add aims at the wall it looks at).
+    var interiorEye: DVec3? = nil
+    /// X-ray fade per tank part id (0 = solid hull, 1 = see-through shell), eased every frame.
+    var xray: [Int: Double] = [:]
+
     /// Saved design the working craft came from (file key; nil = never saved / a preset). Save defaults to it.
     private(set) var sourceKey: String? = nil
     /// The craft as last saved / loaded (unsaved-changes dot in the top bar).
@@ -72,6 +80,7 @@ final class Builder {
 
     func refresh() {
         revision += 1
+        craft.syncInterior()                       // interior parts fitted, tanks' displaced volume current
         poses = craft.layout()
         stats = craft.stats()
         let ext = craft.extent(poses)
@@ -234,6 +243,10 @@ final class Builder {
             }
             var d = CraftDraw(part: p, model: m)
             let isSel = (p.id == selected || multi.contains(p.id)) && drag == nil
+            // x-ray hull: a tank the camera is in (or whose interior part is selected / placed) fades to a glass shell
+            if p.kind.hostsInterior, let x = xray[p.id], x > 0.002 { d.xray = Float(x) }
+            // parts inside a see-through tank read through it with a faint accent shell
+            if let h = p.isInterior ? p.parent : nil, let x = xray[h], x > 0.002 { d.pulse = Float(0.22 * x) }
             // Juno selection shell: a steady translucent cyan fresnel shell with a slow, subtle breath (PBR.metal)
             if isSel { d.pulse = 0.55 + 0.25 * pulse }
             out.append(d)
@@ -270,6 +283,8 @@ final class Builder {
 
     /// Part under a world ray (capped cylinders), nearest first.
     func pick(_ ray: Ray, excluding ex: Set<Int> = []) -> (id: Int, t: Double, point: DVec3)? {
+        // parts inside a see-through tank come first (the glass shell doesn't catch the tap)
+        if let h = pickInterior(ray, excluding: ex) { return h }
         var best: (Int, Double)? = nil
         for p in craft.parts where !ex.contains(p.id) {
             guard let w = worldPose(p.id) else { continue }

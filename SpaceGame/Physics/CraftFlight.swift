@@ -59,7 +59,9 @@ struct CraftFlightPlan {
         return pf
     }
 
-    static func make(_ c: Craft) -> CraftFlightPlan? {
+    static func make(_ craft: Craft) -> CraftFlightPlan? {
+        var c = craft
+        c.syncInterior()                                  // interior parts' displaced propellant volume up to date
         guard problem(c) == nil else { return nil }
         let poses = c.layout()
         let groups = c.stageGroups(poses)
@@ -242,7 +244,7 @@ struct CraftFlightPlan {
             if let h = hullSection(p, pose, origin: origin, segment: name) { hull.append(h) }
             switch p.kind {
             case .tank:
-                let s = p.split(p.propellantMass)
+                let s = p.loadSplit                          // interior parts (COPVs) displace their side's volume
                 ox += s.ox; fuel += s.fuel
                 layout += tankPair(p, pose, origin: origin, prefix: prefix, partID: id)
                 if mainTank == nil || p.propellantCapacity > mainTank!.propellantCapacity {
@@ -329,7 +331,7 @@ struct CraftFlightPlan {
         let y0: Double = base.y - origin
         let vf: Double = prop.oxVolumeFraction
         let hOx: Double = p.height * vf
-        let cap = p.split(p.propellantCapacity)
+        let cap: (ox: Double, fuel: Double) = (p.oxCapacity, p.fuelCapacity)
         let header: Bool = p.headerTank ?? false
         let axis = SIMD2<Double>(base.x, base.z)
         let baffles = BaffleSpec(spacing: max(0.6, 0.41 * p.diameter), widthRatio: 0.15)
@@ -348,6 +350,8 @@ struct CraftFlightPlan {
     /// aluminium. RCS pods are too small to matter. MERGE NOTE (builder-parts): a heat-shield part maps to
     /// kind .shield, material .ablator (or .tile), ablator = its thickness, noseBottom ≈ 1.2 × diameter.
     private static func hullSection(_ p: CraftPart, _ pose: CraftPose, origin: Double, segment: String) -> HullSection? {
+        // a part inside a tank has no skin of its own: no entry heat, no water slam, no ground impact
+        if p.isInterior { return nil }
         let a: DVec3 = pose.point(DVec3(0, p.bottomY, 0))
         let b: DVec3 = pose.point(DVec3(0, p.topY, 0))
         let y0: Double = min(a.y, b.y) - origin
@@ -430,7 +434,7 @@ struct CraftFlightPlan {
                                 joints: inout [StructuralJoint], surfaces: inout [AeroSurface]) {
         let off: Double = simd_length(SIMD2<Double>(pose.position.x, pose.position.z))
         let axial: Bool = off < 0.2 && abs(pose.vector(DVec3(0, 1, 0)).y) > 0.99
-        guard axial, p.kind != .rcs, p.kind != .engine, p.kind != .rcsTank else { return }
+        guard axial, !p.isInterior, p.kind != .rcs, p.kind != .engine, p.kind != .rcsTank else { return }
         let y0: Double = pose.position.y - origin + p.bottomY
         let y1: Double = pose.position.y - origin + p.topY
         let r: Double = p.radius

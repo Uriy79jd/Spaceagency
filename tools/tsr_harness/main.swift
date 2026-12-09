@@ -354,7 +354,9 @@ if arg == "checks" {
     turnTrace(Double(a.count > 2 ? a[2] : "20") ?? 20, steps: Int(a.count > 3 ? a[3] : "12") ?? 12, stick: DVec3(a.count > 4 ? Double(a[4]) ?? 0 : 0, 0, 0), rcs: a.count > 5 ? a[5] == "1" : true)
 } else if arg == "crash" {
     runCrashTests()
-} else if arg != "orbit" && arg != "missions" && arg != "turn" && arg != "trace" && arg != "crash" {
+} else if arg == "interior" {
+    runInteriorChecks()
+} else if arg != "orbit" && arg != "missions" && arg != "turn" && arg != "trace" && arg != "crash" && arg != "interior" {
     runCases(arg)
     if arg == nil { runChecks(); rigidChecks() }
 }

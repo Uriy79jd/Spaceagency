@@ -232,7 +232,24 @@ struct BuilderUI: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            if let t = b.insideTank { insideChip(t) }
             if let t = b.toast { Toast(text: t).allowsHitTesting(false) }
         }
+        .animation(Theme.spring, value: b.insideTank)
+    }
+
+    /// The camera is inside a tank: interior mounting is on (Builder+Interior). Accent outline chip, no hit testing.
+    private func insideChip(_ tank: String) -> some View {
+        HStack(spacing: 4 * s) {
+            Image(systemName: "cube.transparent").font(Theme.icon(8 * s, .light))
+            Text("Inside · " + tank).font(Theme.label(8 * s)).lineLimit(1)
+        }
+        .foregroundColor(Theme.accent)
+        .padding(.horizontal, 9 * s).frame(height: 18 * s)
+        .background(Capsule().fill(Theme.accentWash))
+        .overlay(Capsule().stroke(Theme.accent.opacity(0.55), lineWidth: 1))
+        .shadow(color: Theme.sceneShadow, radius: 2)
+        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+        .allowsHitTesting(false)
     }
 }

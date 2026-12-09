@@ -79,6 +79,7 @@ extension Builder {
             }
             u.selectedStage = (stats.stages.firstIndex { $0.parts.contains(s) } ?? 0) + 1
         }
+        fillInteriorUI(&u)                    // Builder+Interior: inside-tank chip, interior part / tank readouts
         return u
     }
 }

@@ -109,6 +109,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     var orbitLinePipelines: [Int: MTLRenderPipelineState?] = [:]
     private var orbitLineBuffers: [MTLBuffer] = []
     var ringPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var pbrXrayPipelines: [Int: MTLRenderPipelineState?] = [:]   // builder x-ray tank hulls (premultiplied alpha)
     private var ringBuffers: [MTLBuffer] = []
     private var ringUniforms = RingUniforms.fromTokens()
     var depthNone: MTLDepthStencilState?
@@ -683,6 +684,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentBytes(&op, length: MemoryLayout<OceanParams>.stride, index: 3)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3, instanceCount: 4)
             }
+            // builder tanks gone see-through (interior mounting): glass shells over the opaque scene and the sky
+            if fs.craftDraws.contains(where: { $0.xray > 0.002 }) { drawCraftXray(enc, fs: fs, fu: &fu, samples: msaa) }
             // manual-flight steering rings: over everything (no depth test), additive glow
             if !fs.steeringRings.isEmpty, let rp = ringPipeline(samples: msaa) {
                 let maxPts = 2048

@@ -58,7 +58,7 @@ extension BuilderUI {
                     TrayItem(id: "interstage", kind: .interstage, name: "Interstage", tip: "Interstage: separates stages and houses the upper engine")]
         case .control:
             return [TrayItem(id: "rcs", kind: .rcs, name: "RCS", tip: "RCS thrusters: turn the craft when the engines are off. Need an RCS tank on the same stage"),
-                    TrayItem(id: "rcsTank", kind: .rcsTank, name: "RCS tank", tip: "RCS tank (N₂ at 300 bar): the gas its stage's RCS thrusters fire. Drag the handles to resize")]
+                    TrayItem(id: "rcsTank", kind: .rcsTank, name: "RCS tank", tip: "RCS tank (N₂ at 300 bar): the gas its stage's RCS thrusters fire. Fits on the skin, or zoom into a tank to mount it inside, like Falcon 9's COPVs")]
         case .payload:
             return [TrayItem(id: "payload", kind: .payload, name: "Payload", tip: "Payload: what you deliver to orbit. Set its mass in properties")]
         }
