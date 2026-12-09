@@ -5,7 +5,9 @@
 // Moved verbatim from Renderer.swift (organize pass); no behaviour change.
 
 import Metal
+#if !targetEnvironment(simulator)
 import MetalFX
+#endif
 import MetalKit
 import simd
 import QuartzCore
@@ -121,6 +123,7 @@ extension Renderer {
         // thin structure: tower lattice, grid fins). Input is the tone-mapped sRGB LDR image, so `.perceptual`.
         spatialScaler = nil
         ldrLow = nil
+        #if !targetEnvironment(simulator)
         let outW = Int(drawableSize.width), outH = Int(drawableSize.height)
         if !isSimulator, w > 0, h > 0, w < outW, h < outH, MTLFXSpatialScalerDescriptor.supportsDevice(device) {
             let d = MTLFXSpatialScalerDescriptor()
@@ -146,6 +149,7 @@ extension Renderer {
                 disable("metalfx", "spatial scaler could not be created; using the bicubic upscale")
             }
         }
+        #endif
         bloomDown = []
         bloomUp = []
         var bw = w / 2, bh = h / 2

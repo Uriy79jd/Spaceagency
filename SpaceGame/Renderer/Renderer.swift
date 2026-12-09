@@ -7,7 +7,9 @@
 //   Renderer+Quality.swift    thermal cap + adaptive quality
 // Depends on: GameEngine.frame() → FrameState (Engine/), Shaders.metal, Metal-shared structs, Parts/ mesh builders.
 import Metal
+#if !targetEnvironment(simulator)
 import MetalFX
+#endif
 import MetalKit
 import simd
 import QuartzCore
@@ -180,7 +182,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// MetalFX spatial upscaling: the composite is drawn at RENDER resolution into `ldrLow`, the scaler reconstructs the
     /// drawable-sized `ldr` from it, and a passthrough pass presents that. nil → the old path (composite at drawable size).
     var ldrLow: MTLTexture?
+    #if !targetEnvironment(simulator)
     var spatialScaler: MTLFXSpatialScaler?
+    #else
+    var spatialScaler: AnyObject? = nil     // MetalFX is not used on the simulator
+    #endif
     var bloomDown: [MTLTexture] = []
     var bloomUp: [MTLTexture] = []
     var shadowMap: MTLTexture?
@@ -1014,7 +1020,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 enc.endEncoding()
             }
+            #if !targetEnvironment(simulator)
             if useMetalFX { spatialScaler?.encode(commandBuffer: cb) }
+            #endif
         }
         if let rpd = view.currentRenderPassDescriptor, let drawable = view.currentDrawable {
             rpd.colorAttachments[0].loadAction = .dontCare
