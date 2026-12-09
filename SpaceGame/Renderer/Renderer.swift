@@ -7,6 +7,7 @@
 //   Renderer+Quality.swift    thermal cap + adaptive quality
 // Depends on: GameEngine.frame() → FrameState (Engine/), Shaders.metal, Metal-shared structs, Parts/ mesh builders.
 import Metal
+import MetalFX
 import MetalKit
 import simd
 import QuartzCore
@@ -176,6 +177,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     var materialDetailTex: MTLTexture?       // 512² tileable procedural PBR detail map (mipmapped)
     var aoTex: MTLTexture?
     var ldr: MTLTexture?
+    /// MetalFX spatial upscaling: the composite is drawn at RENDER resolution into `ldrLow`, the scaler reconstructs the
+    /// drawable-sized `ldr` from it, and a passthrough pass presents that. nil → the old path (composite at drawable size).
+    var ldrLow: MTLTexture?
+    var spatialScaler: MTLFXSpatialScaler?
     var bloomDown: [MTLTexture] = []
     var bloomUp: [MTLTexture] = []
     var shadowMap: MTLTexture?
@@ -992,10 +997,12 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
         }
         // FXAA needs both the LDR composite and the FXAA pass; without either, composite straight to the drawable
-        let useFXAA = (q.fxaa || isSimulator) && compositePipeline != nil && fxaaPipeline != nil
-        if useFXAA {
+        // MetalFX: composite at render resolution, upscale to the drawable size, present through the (disabled) FXAA pass
+        let useMetalFX = spatialScaler != nil && ldrLow != nil && compositePipeline != nil && fxaaPipeline != nil
+        let useFXAA = !useMetalFX && (q.fxaa || isSimulator) && compositePipeline != nil && fxaaPipeline != nil
+        if useMetalFX || useFXAA {
             let cp = MTLRenderPassDescriptor()
-            cp.colorAttachments[0].texture = ldr
+            cp.colorAttachments[0].texture = useMetalFX ? ldrLow : ldr
             cp.colorAttachments[0].loadAction = .dontCare
             cp.colorAttachments[0].storeAction = .store
             if let pso = compositePipeline, let enc = cb.makeRenderCommandEncoder(descriptor: cp) {
@@ -1007,13 +1014,14 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 enc.endEncoding()
             }
+            if useMetalFX { spatialScaler?.encode(commandBuffer: cb) }
         }
         if let rpd = view.currentRenderPassDescriptor, let drawable = view.currentDrawable {
             rpd.colorAttachments[0].loadAction = .dontCare
             rpd.colorAttachments[0].storeAction = .store
             if let enc = cb.makeRenderCommandEncoder(descriptor: rpd) {
-                if useFXAA, let pso = fxaaPipeline {
-                    var p = Vec4(1, 0, 0, 0)
+                if (useFXAA || useMetalFX), let pso = fxaaPipeline {
+                    var p = Vec4(useMetalFX ? 0 : 1, 0, 0, 0)               // x = FXAA on (0: plain copy of the upscaled image)
                     enc.setRenderPipelineState(pso)
                     enc.setFragmentTexture(ldr, index: 0)
                     enc.setFragmentBytes(&p, length: MemoryLayout<Vec4>.stride, index: 0)

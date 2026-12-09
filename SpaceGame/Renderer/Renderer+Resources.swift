@@ -5,6 +5,7 @@
 // Moved verbatim from Renderer.swift (organize pass); no behaviour change.
 
 import Metal
+import MetalFX
 import MetalKit
 import simd
 import QuartzCore
@@ -115,6 +116,36 @@ extension Renderer {
         transHistoryValid = false
         aoTex = makeTex(.r16Float, max(w / 2, 1), max(h / 2, 1), usage: [.shaderRead, .shaderWrite])
         ldr = makeTex(.rgba8Unorm, Int(drawableSize.width), Int(drawableSize.height), usage: [.renderTarget, .shaderRead])
+        // MetalFX spatial upscaler: the scene is rendered at `scale` x the drawable; instead of stretching it with a
+        // filter, composite at render resolution and let MetalFX reconstruct the full-resolution image (sharper edges and
+        // thin structure: tower lattice, grid fins). Input is the tone-mapped sRGB LDR image, so `.perceptual`.
+        spatialScaler = nil
+        ldrLow = nil
+        let outW = Int(drawableSize.width), outH = Int(drawableSize.height)
+        if !isSimulator, w > 0, h > 0, w < outW, h < outH, MTLFXSpatialScalerDescriptor.supportsDevice(device) {
+            let d = MTLFXSpatialScalerDescriptor()
+            d.inputWidth = w
+            d.inputHeight = h
+            d.outputWidth = outW
+            d.outputHeight = outH
+            d.colorTextureFormat = .rgba8Unorm
+            d.outputTextureFormat = .rgba8Unorm
+            d.colorProcessingMode = .perceptual
+            let baseUsage: MTLTextureUsage = [.renderTarget, .shaderRead]
+            if let sc = d.makeSpatialScaler(device: device),
+               let lo = makeTex(.rgba8Unorm, w, h, usage: baseUsage.union(sc.colorTextureUsage)),
+               let full = makeTex(.rgba8Unorm, outW, outH, usage: baseUsage.union(sc.outputTextureUsage)) {
+                sc.inputContentWidth = w
+                sc.inputContentHeight = h
+                sc.colorTexture = lo
+                sc.outputTexture = full
+                ldrLow = lo
+                ldr = full
+                spatialScaler = sc
+            } else {
+                disable("metalfx", "spatial scaler could not be created; using the bicubic upscale")
+            }
+        }
         bloomDown = []
         bloomUp = []
         var bw = w / 2, bh = h / 2
