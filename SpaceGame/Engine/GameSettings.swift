@@ -14,7 +14,8 @@ enum GameSettings {
         static let cameraSensitivity = "set.camSens"  // 0.5…2
         static let showFPS = "set.showFPS"            // Bool
         static let joysticks = "set.joysticks"        // Bool: on-screen flight sticks (manual flight), off by default
-        static let breakups = "set.breakups"          // Bool: structural breakups + fuel slosh (on by default)
+        static let breakups = "set.breakups"          // Bool: structural breakups (on by default)
+        static let fuelSlosh = "set.fuelSlosh"        // Bool: lateral fuel slosh (off by default)
         static let panelPrefix = "panel."             // + panel id → "x,y" (moved panels)
     }
 
@@ -48,9 +49,11 @@ enum GameSettings {
     }
     static var showFPS: Bool { d.object(forKey: Key.showFPS) as? Bool ?? false }
     static var joysticks: Bool { d.object(forKey: Key.joysticks) as? Bool ?? false }
-    /// Structural breakups (Settings → Flight physics). Off: the structure never fails and the propellant is rigid with
-    /// its tank (no slosh forces, torques or state) — FlightSim.applyStructuralBreakups.
+    /// Structural breakups (Settings → Flight physics). Off: the structure never fails — FlightSim.applyStructuralBreakups.
     static var structuralBreakups: Bool { d.object(forKey: Key.breakups) as? Bool ?? true }
+    /// Fuel slosh (Settings → Flight physics), off by default — also for installs that saved settings before the
+    /// toggle existed (new key). Off: propellant rides rigidly sideways; ullage settling for engine starts stays.
+    static var fuelSlosh: Bool { d.object(forKey: Key.fuelSlosh) as? Bool ?? false }
 
     /// Forget every moved panel position (Settings → Reset panel layout).
     static func resetPanels() {

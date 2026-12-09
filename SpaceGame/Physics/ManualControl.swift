@@ -39,8 +39,9 @@ enum ManualTuning {
     static let maxRate = 0.12                  // rad/s turn-rate cap (~7°/s)
     static let maxRateRCS = 0.06               // rad/s, engines off (RCS / reaction torque only, ~3.4°/s)
     static let maxRateAir = 0.035              // rad/s turn-rate cap at q ≥ 15 kPa (~2°/s; blended from 2 kPa)
-    static let maxAccel = 0.06                 // rad/s² angular-acceleration cap anywhere (handling: no rate overshoot)
-    static let maxAccelAir = 0.006             // rad/s² angular-acceleration cap at q ≥ 15 kPa (inertial bending of a 1e9 kg·m² stack)
+    static let maxAccel = 0.15                 // rad/s² handling cap (was 0.06: "I move it and it takes forever"); in the air
+                                               // and on a big stack the structural turn budget (structuralAlphaLimit)
+                                               // is the real limit — the old flat 0.006 rad/s² q cap is gone
     static let rateGain = 2.5                  // 1/s, rate error → angular acceleration
     static let brakeShare = 0.5                // plan the stop with half the available angular acceleration
     static let wheelAccel = 0.002              // rad/s² reaction-torque trim per axis, after the RCS (was 0.02: it did
@@ -55,11 +56,12 @@ enum ManualTuning {
     static let surfaceFrameAltitude = 30_000.0 // m: below, prograde = air-relative velocity; above, orbital
     static let translateShare = 0.5            // share of the summed RCS force a full translation asks for
     // manual gimbal shaping (FlightSim+Manual.manualAttitude → allocateGimbal)
-    static let gimbalHold = 0.35               // share of the gimbal travel used to hold attitude (stick released)
+    // (Ren 2026-12-08 "too slow" after b193: middle ground between b192's 25°/s slam and b193's crawl)
+    static let gimbalHold = 0.5                // share of the gimbal travel used to hold attitude (stick released)
     static let gimbalFullErr = 10 * Double.pi / 180   // attitude error that asks for the full travel (ring drags)
-    static let gimbalAirCut = 0.5              // travel cut at q ≥ 15 kPa (blended from 2 kPa)
-    static let gimbalSlewShare = 0.5           // command slew as a share of the actuator's rate
-    static let gimbalLag = 0.12                // s, command low-pass
+    static let gimbalAirCut = 0.3              // travel cut at q ≥ 15 kPa (blended from 2 kPa): 70 % of it left
+    static let gimbalSlew = 11 * Double.pi / 180      // rad/s command slew (capped by the actuator's own rate)
+    static let gimbalLag = 0.06                // s, command low-pass
 }
 
 /// Where a launch happens (sim-side hook for the queued launch-site picker: Earth sites first, other bodies later).

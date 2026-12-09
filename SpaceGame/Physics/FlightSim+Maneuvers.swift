@@ -36,6 +36,11 @@ struct ManeuverExecution: Equatable {
     var returnPhase = "done"
     /// What the player asked for (re-planned from it when a tumble makes the vehicle miss the window; nil: follow-up).
     var request: ManeuverRequest? = nil
+    /// The coast has started turning to the burn attitude (no more on-rails warp until the burn: rails freezes
+    /// the attitude and would stall the turn).
+    var turnLatched = false
+    /// Ignited off the burn attitude (no RCS gas to point): minimum throttle on the gimbal until aligned.
+    var degraded = false
 }
 
 extension FlightSim {
@@ -90,6 +95,7 @@ extension FlightSim {
         switch res {
         case .success(let n):
             if phase == "nodeCoast" { finishManeuverPhase() }
+            burnBlocker = ""
             let avail: Double = ctx.vehicle.deltaVAvailable
             var exec = ManeuverExecution(node: n)
             exec.request = req
@@ -186,19 +192,29 @@ extension FlightSim {
                 return
             }
             let ullage: Bool = time >= tIgn - OrbitTuning.ullageWindow
+            if !mx.turnLatched && mx.node.startTime - time < nodeRailsMargin(mx) { mx.turnLatched = true }
             // detumble first: above detumbleRate only damp the rates (RCS; the PD toward the current nose is pure rate
-            // damping), then slew. Ignition waits for the burn attitude; never fire off-axis.
+            // damping), then turn. Engines off the coast controller (FlightSim.coastAttitude) shapes a slow fuel-lean
+            // turn itself; otherwise the stiff PD gets a slew target just ahead of the nose.
             let rate: Double = simd_length(b.omega)
             let nose: DVec3 = simd_act(b.orientation, DVec3(0, 1, 0))
             let cosErr: Double = clampd(simd_dot(nose, mx.direction), -1, 1)
             let alignErr: Double = acos(cosErr)
+            let coasting: Bool = b.dynamicPressure < GuidanceTuning.coastQMax && !enginesThrusting(b)
             if rate > OrbitTuning.detumbleRate {
                 attitudeControl(b, nose, dt, ullage: false)
             } else {
-                attitudeControl(b, slewTarget(b, toward: mx.direction), dt, ullage: ullage)
+                attitudeControl(b, coasting ? mx.direction : slewTarget(b, toward: mx.direction), dt, ullage: ullage)
             }
             let ready: Bool = alignErr < OrbitTuning.ignitionAlign && rate < OrbitTuning.ignitionRate
-            if time >= tIgn && !ready && !lead.isEmpty && time > tIgn + OrbitTuning.ignitionSlip {
+            // safety net: no cold gas left to point (or none on board) — ignite where the nose is and steer on the
+            // gimbal at minimum throttle until aligned, rather than sit at the node forever
+            let noGas: Bool = !rcsAvailable(b)
+            if time >= tIgn && !ready && !lead.isEmpty && noGas && !mx.degraded {
+                mx.degraded = true
+                event("burn", mx.node.kind.title + String(format: ": no RCS gas to point — igniting %.0f° off the burn attitude, steering on the gimbal", alignErr * 180 / Double.pi))
+            }
+            if time >= tIgn && !ready && !lead.isEmpty && !mx.degraded && time > tIgn + OrbitTuning.ignitionSlip {
                 // the window went by while the vehicle was still turning / tumbling: plan it again
                 maneuver = nil
                 if let req = mx.request {
@@ -212,9 +228,9 @@ extension FlightSim {
                 finishManeuverPhase()
                 return
             }
-            if time >= tIgn && ready && !lead.isEmpty {
+            if time >= tIgn && (ready || mx.degraded) && !lead.isEmpty {
                 for e in lead {
-                    e.sim.throttleCmd = max(mx.node.throttle, e.sim.def.minThrottle)
+                    e.sim.throttleCmd = mx.degraded ? e.sim.def.minThrottle : max(mx.node.throttle, e.sim.def.minThrottle)
                     if e.sim.phase == .safed || e.sim.phase == .purge || e.sim.phase == .shutdown { e.sim.requestRelight() }
                 }
                 mx.ignited = true
@@ -256,12 +272,17 @@ extension FlightSim {
         let aPlan: Double = full.thrust * mx.node.throttle / max(b.mass, 1)
         let tLeft: Double = g / max(aPlan, 1e-3)
         if tLeft > 1.0 && g > 1e-3 { mx.direction = vg / g }
+        // off the burn attitude (a degraded-pointing ignition, or a big steering change): minimum throttle while the
+        // gimbal swings the nose round, so little Δv goes the wrong way
+        let noseB: DVec3 = simd_act(b.orientation, DVec3(0, 1, 0))
+        let offAxis: Bool = simd_dot(noseB, mx.direction) < cos(OrbitTuning.degradedAlign)
         for e in lead {
             let fine: Bool = tLeft < OrbitTuning.fineWindow
-            let cmd: Double = fine ? e.sim.def.minThrottle : mx.node.throttle
+            let cmd: Double = (fine || offAxis) ? e.sim.def.minThrottle : mx.node.throttle
             e.sim.throttleCmd = max(cmd, e.sim.def.minThrottle)
         }
-        attitudeControl(b, mx.direction, dt, ullage: !running)
+        attitudeControl(b, mx.direction, dt, ullage: !running, looseRoll: true)
+        if running { burnBlocker = "" }
         let since: Double = time - (mx.burnStart ?? time)
         let passed: Bool = simd_dot(vg, mx.initialDirection) <= 0
         var done: Bool = running && (passed || g <= aNow * GuidanceTuning.secoTail || g < OrbitTuning.negligibleDeltaV)
@@ -275,11 +296,25 @@ extension FlightSim {
             if raising ? (eps + tail >= eT) : (eps - tail <= eT) { done = true }
         }
         let fuel: Bool = full.propellant > 0
-        let dead: Bool = since > 8 && !running
+        // a start held for a propellant settle (RCS ullage, or the ullage-gas vent when the RCS is dry) is waited
+        // for; only a start that is not coming at all ends the burn — and the HUD says why
+        let pending: Bool = lead.contains { $0.sim.startPending || ($0.sim.phase.isStarting && !$0.sim.phase.isRunning) }
+        let dead: Bool = !running && ((since > 8 && !pending) || since > OrbitTuning.settleWaitMax)
         maneuver = mx
+        if dead {
+            let gasLeft: Bool = rcsAvailable(b)
+            let unsettled: Bool = lead.contains { $0.sim.startHolds > 0 } && ullageNeeded(b)
+            if lead.allSatisfy({ !$0.enabled || $0.sim.phase == .failure }) {
+                burnBlocker = "ENGINE FAILED: burn not possible"
+            } else if unsettled {
+                burnBlocker = gasLeft ? "PROPELLANT UNSETTLED: engine could not start" : "NO RCS GAS: can't settle propellant"
+            } else {
+                burnBlocker = "ENGINE DID NOT START"
+            }
+        }
         if done || !fuel || dead {
             for e in lead { e.sim.requestShutdown() }
-            let what: String = done ? "complete" : (fuel ? "engine did not run" : "propellant depleted")
+            let what: String = done ? "complete" : (fuel ? "engine did not run (" + burnBlocker.lowercased() + ")" : "propellant depleted")
             event("burn", mx.node.kind.title + String(format: " %@: %.1f m/s left", what, g))
             if done, let fu = mx.node.followUp {
                 planFollowUp(fu, previous: mx)
@@ -288,6 +323,24 @@ extension FlightSim {
                 finishManeuverPhase()
             }
         }
+    }
+
+    /// How long before a node's burn start the coast must stop warping on rails: OrbitTuning.railsNodeMargin plus
+    /// the time the coast controller needs to turn to the burn attitude (bang-coast-bang at GuidanceTuning.coastRate
+    /// on half the RCS authority, ×1.3) — rails freezes the attitude, so the turn has to happen before it.
+    func nodeRailsMargin(_ mx: ManeuverExecution) -> Double {
+        let base: Double = OrbitTuning.railsNodeMargin
+        if mx.turnLatched { return Double.greatestFiniteMagnitude }
+        let b = controlledBody
+        if !rcsAvailable(b) { return base }
+        let nose: DVec3 = simd_act(b.orientation, DVec3(0, 1, 0))
+        let ang: Double = acos(clampd(simd_dot(nose, mx.direction), -1, 1))
+        if ang < OrbitTuning.ignitionAlign { return base }
+        let aR: DVec3 = rcsAngularAuthority(b)
+        let a: Double = max(min(aR.x, aR.z) * GuidanceTuning.coastBrakeShare, 1e-5)
+        let w: Double = min(GuidanceTuning.coastRate, (a * ang).squareRoot())
+        let turn: Double = ang / w + w / a
+        return base + min(turn * 1.3, 1800)
     }
 
     /// Gentle slew: the attitude controller is a stiff PD (ω_n 0.9 rad/s) that would empty a cold-gas budget on a

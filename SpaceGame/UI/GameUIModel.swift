@@ -216,6 +216,7 @@ struct TSRUIState: Equatable {
     var rcsGasPct: Double = 100        // RCS N₂ left in the flown vehicle's RCS tanks (% of their capacity)
     var rcsGasKg: Double = 0
     var rcsAlert = ""                  // "", "RCS LOW", "RCS EMPTY", "NO RCS TANK" (shown while flying manually)
+    var burnAlert = ""                 // why a commanded burn cannot start ("NO RCS GAS: can't settle propellant"), or a vent settle
     var lock = ""                      // "PROGRADE" / "RETROGRADE" hold, "" = target
     var targetRollDeg: Double = 0
     var targetPitchDeg: Double = 90

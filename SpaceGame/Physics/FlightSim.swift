@@ -90,6 +90,10 @@ final class FlightSim {
     var engineOutHandled = Set<String>()
     var cmdDir: DVec3? = nil
     var boosterCmd: DVec3? = nil
+    /// Engines-off coast attitude control (FlightSim+Attitude.coastAttitude): per-axis rate-deadband latch (x, y, z).
+    var coastLatch = SIMD3<Double>(0, 0, 0)
+    /// Why a commanded burn cannot start ("" = nothing in the way): HUD alert (e.g. "NO RCS GAS: can't settle propellant").
+    var burnBlocker = ""
     /// Spent booster attitude mode after staging: "none" → "flip" (RCS turning engines-first) → "entry" (holding it).
     var boosterMode = "none"
     var ignited = false

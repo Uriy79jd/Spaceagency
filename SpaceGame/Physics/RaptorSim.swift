@@ -120,7 +120,8 @@ final class RaptorSim {
     private(set) var depletionCutoffs: Int = 0
     private(set) var gasIngestionFailures: Int = 0
     private var gasTime: Double = 0
-    let maxStartHold: Double = 30
+    /// Longest a held start waits for settled propellant (s); the vehicle raises it while a settle is under way.
+    var maxStartHold: Double = 30
     private(set) var timeSinceIgnition: Double = -1   // s since main ignition (−1 = not lit this run)
     var chillDuration: Double { fastStart ? spec.profile.chillFast : spec.profile.chill }
     /// Seconds until main-chamber ignition while starting (for the T− clock), nil otherwise.

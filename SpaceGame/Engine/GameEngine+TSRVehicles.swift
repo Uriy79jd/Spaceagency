@@ -292,6 +292,8 @@ extension GameEngine {
         else if gas.gas < 0.1 { u.rcsAlert = "RCS EMPTY" }
         else if gas.gas < 0.1 * gas.capacity { u.rcsAlert = "RCS LOW" }
         else { u.rcsAlert = "" }
+        // a commanded burn that cannot start says why (FlightSim.burnBlocker); a vent settle in progress is shown too
+        u.burnAlert = !f.burnBlocker.isEmpty ? f.burnBlocker : (f.ventSettling(f.controlledBody) ? "VENT SETTLE: no RCS ullage" : "")
         u.lock = f.manual.map { $0.lock == .prograde ? "PROGRADE" : ($0.lock == .retrograde ? "RETROGRADE" : "") } ?? ""
         u.targetRollDeg = f.manual?.targetRollDeg ?? 0
         u.targetPitchDeg = f.manual?.targetPitchDeg ?? f.noseAngles.pitchDeg

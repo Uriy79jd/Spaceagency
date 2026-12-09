@@ -269,11 +269,41 @@ private func moonCrossing() {
 
 // MARK: - full-sim missions
 
+/// N₂ ledger: upper-stage RCS gas at every autopilot phase change (MOON_TRACE=1 also prints every 10 s off rails).
+private var n2Phase = ""
+private var n2Mark = 0.0
+private var n2LastT = -1e9
+private func n2Track(_ f: FlightSim) {
+    let u: Double = f.segU.n2
+    if f.phase != n2Phase {
+        if !n2Phase.isEmpty { print(String(format: "    N2 %-12@ used %6.1f kg → upper %6.1f kg  (T+%.0f)", n2Phase, n2Mark - u, u, f.time)) }
+        n2Phase = f.phase
+        n2Mark = u
+    }
+    let fine: Double = Double(ProcessInfo.processInfo.environment["MOON_FINE"] ?? "") ?? -1
+    let step: Double = (fine > 0 && f.time >= fine && f.time < fine + 30) ? 0.25 : 10
+    if ProcessInfo.processInfo.environment["MOON_TRACE"] != nil && f.time - n2LastT >= step {
+        n2LastT = f.time
+        let b = f.activeBody
+        var off = -1.0
+        if let mx = f.maneuver { off = acos(max(-1, min(1, simd_dot(simd_act(b.orientation, DVec3(0, 1, 0)), mx.direction)))) * 180 / Double.pi }
+        var duty = 0.0
+        for t in f.thrusters where b.contains(t.segment) { duty += t.duty }
+        var thr = 0.0
+        for e in f.engines where b.contains(e.segment) { thr += e.sim.thrust }
+        let tk: String = f.segU.tanks.map { String(format: "%.3f", $0.slosh.u) }.joined(separator: "/")
+        print(String(format: "      t %.2f %@ N2 %.1f  w %.4f  off %.1f° duty %.2f thrust %.0f kN u %@", f.time, f.phase, u, simd_length(b.omega), off, duty, thr / 1000, tk))
+    }
+}
+
 private func flyToOrbit(_ f: FlightSim) -> Bool {
     f.launch()
     var paySep: Double? = nil
+    n2Phase = ""
+    n2LastT = -1e9
     while f.time < 4000 {
         f.step()
+        n2Track(f)
         if f.phase == "done" && paySep == nil { paySep = f.time }
         if let p = paySep, f.time - p > 5 { return true }
         if let u = f.body(of: f.segU), u.landed { return false }
@@ -288,6 +318,7 @@ private func describe(_ label: String, _ f: FlightSim) {
                  label, t.referenceBody, o.apoapsisAltitude.map { String(format: "%.2f", $0 / 1000) } ?? "—",
                  o.periapsisAltitude / 1000, o.eccentricity, o.inclinationDeg,
                  o.period.map { String(format: "%.2f min", $0 / 60) } ?? "—", o.speed, t.stageDeltaV))
+    print(String(format: "    N2 upper %.1f / %.1f kg", f.segU.n2, f.segU.spec.n2Capacity))
 }
 
 /// Run until the planned node (and follow-ups) are flown; on rails while coasting far from the node.
@@ -299,18 +330,20 @@ private func flyNode(_ f: FlightSim, limit: Double) {
         } else {
             f.step()
         }
+        n2Track(f)
     }
 }
 
 private func printEvents(_ f: FlightSim, from: Int) {
-    for e in f.events.dropFirst(from) where ["maneuver", "burn", "soi", "impact", "replan", "SECO"].contains(e.kind) {
+    for e in f.events.dropFirst(from) where ["maneuver", "burn", "soi", "impact", "replan", "SECO", "ullage", "feed"].contains(e.kind) {
         print(String(format: "  [T+%9.1f] %-9@ %@", e.tPlus ?? -1, e.kind, e.text))
     }
 }
 
 func runOrbitMissions() {
+    let onlyLunar: Bool = CommandLine.arguments.contains("lunar")
     print("== insertion_200x400_i51.6")
-    do {
+    if !onlyLunar {
         let f = FlightSim()
         f.setOrbitTarget(periapsisAlt: 200_000, apoapsisAlt: 400_000, inclinationDeg: 51.6)
         let ok = flyToOrbit(f)
@@ -318,7 +351,7 @@ func runOrbitMissions() {
         describe(ok ? "orbit" : "FAILED", f)
     }
     print("== hohmann_275_to_400 + plane_change_to_30")
-    do {
+    if !onlyLunar {
         let f = FlightSim()
         _ = flyToOrbit(f)
         describe("parking", f)
@@ -378,5 +411,55 @@ func runOrbitMissions() {
         describe("lunar orbit", f)
         let el = f.activeBody.orbit.elements
         print("  " + (f.activeBody.orbit.reference == .moon && el.isClosedOrbit ? "LUNAR ORBIT ACHIEVED" : "LUNAR ORBIT MISSED"))
+    }
+    // safety net: the upper stage's RCS is dry in the parking orbit — the TLI must still burn (degraded-pointing
+    // ignition on the gimbal, propellant settled by the ullage-gas vent), never sit at "burn"
+    print("== tli_with_dry_rcs")
+    do {
+        let f = FlightSim()
+        _ = flyToOrbit(f)
+        f.segU.n2 = 0
+        // and the stage is 60° off the burn attitude with its propellant floated off the outlets (worst case)
+        let ub = f.activeBody
+        ub.orientation = simd_normalize(simd_quatd(angle: 60 * Double.pi / 180, axis: DVec3(1, 0, 0)) * ub.orientation)
+        ub.omega = .zero
+        for t in f.segU.tanks { t.slosh.u = min(0.5, t.travel); t.slosh.uDot = 0 }
+        describe("parking (RCS drained, 60° off, propellant floating)", f)
+        let n0 = f.events.count
+        f.planManeuver(.moonTransfer(periseleneAlt: 300_000))
+        f.executeManeuver()
+        if let mx = f.maneuver {
+            let nose: DVec3 = simd_act(ub.orientation, DVec3(0, 1, 0))
+            print(String(format: "  nose %.0f° off the TLI direction", acos(max(-1, min(1, simd_dot(nose, mx.direction)))) * 180 / Double.pi))
+        }
+        flyNode(f, limit: 3 * 86_400)
+        for _ in 0..<500 { f.step() }
+        printEvents(f, from: n0)
+        describe("after TLI", f)
+        let ap: Double = f.snapshot().orbit.apoapsisAltitude ?? 1e12
+        print("  burnBlocker: \"\(f.burnBlocker)\"")
+        print("  " + (ap > 300_000_000 ? "DRY-RCS TLI BURNED" : "DRY-RCS TLI FAILED"))
+    }
+    // …and without the on-rails attitude snap (stepped all the way): the degraded-pointing ignition
+    print("== raise_with_dry_rcs_off_attitude (no rails)")
+    do {
+        let f = FlightSim()
+        _ = flyToOrbit(f)
+        f.segU.n2 = 0
+        let ub = f.activeBody
+        ub.orientation = simd_normalize(simd_quatd(angle: 70 * Double.pi / 180, axis: DVec3(1, 0, 0)) * ub.orientation)
+        ub.omega = .zero
+        for t in f.segU.tanks { t.slosh.u = min(0.3, t.travel); t.slosh.uDot = 0 }
+        let n0 = f.events.count
+        f.planManeuver(.orbitChange(apoapsisAlt: 400_000, periapsisAlt: 275_000))
+        f.executeManeuver()
+        let t0 = f.time
+        while f.time - t0 < 3 * 3600 && (f.phase == "nodeCoast" || f.phase == "nodeBurn") { f.step() }
+        for _ in 0..<300 { f.step() }
+        printEvents(f, from: n0)
+        describe("after raise", f)
+        let ap: Double = f.snapshot().orbit.apoapsisAltitude ?? 0
+        print("  burnBlocker: \"\(f.burnBlocker)\"")
+        print("  " + (ap > 380_000 ? "DRY-RCS DEGRADED BURN OK" : "DRY-RCS DEGRADED BURN FAILED"))
     }
 }

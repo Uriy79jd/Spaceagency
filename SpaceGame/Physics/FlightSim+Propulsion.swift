@@ -14,8 +14,10 @@ import simd
 
 /// Propellant-system state of one FlightSim (FlightSim.propulsion).
 final class FlightPropulsionState: PropellantMassSource {
-    /// Lateral slosh + axial settling dynamics (off: the liquid always sits at rest on the aft dome).
-    var slosh = true
+    /// Lateral fuel slosh (Settings → Fuel slosh, off by default): the first sloshing mode's spring–mass, its torque
+    /// on the structure and the controllers' slosh compensation. Off: the liquid rides rigidly with its tank sideways;
+    /// the axial settling (ullage: the bulk floating off the outlet in free fall) is still modelled while `ullage` is on.
+    var slosh = false
     /// Feed requirements: start interlock on unsettled propellant, gas ingestion (off: feed always ready).
     var ullage = true
     /// Cryogenic boil-off (off by default: modern stages top off to launch and burn within minutes).
@@ -33,6 +35,8 @@ final class FlightPropulsionState: PropellantMassSource {
     struct Kinematics { var velocity: DVec3; var com: DVec3; var omega: DVec3; var time: Double; var quiet: Int = 0 }
     var kinematics: [ObjectIdentifier: Kinematics] = [:]
     var held = Set<String>()                 // engines whose start is waiting for an ullage settle (event edges)
+    var heldTime: [String: Double] = [:]     // s each held start has waited
+    var venting = Set<ObjectIdentifier>()    // bodies settling their propellant on the ullage-gas vent (event edges)
     var cutoffs: [String: Int] = [:]         // depletion cutoffs / gas failures already reported, per engine
 
     /// PropellantMassSource (rigid body ← propulsion): every tank of the segment, slosh / ullage offsets in `com`.
@@ -157,11 +161,12 @@ extension FlightSim {
     /// PROPULSION HOOK (FlightSim.step, after the bodies were integrated).
     func propulsionPostStep(_ dt: Double) {
         let ps = propulsion
-        if ps.slosh {
+        if ps.slosh || ps.ullage {
             for b in bodies {
                 for seg in b.segments where !seg.tanks.isEmpty { updateLiquid(b, seg, dt) }
             }
         }
+        if ps.ullage { ventSettle(dt) }
         if ps.boilOff {
             for b in bodies {
                 for seg in b.segments { for t in seg.tanks where t.spec.substance.cryogenic && t.mass > 0 { boil(t, dt) } }
@@ -183,6 +188,7 @@ extension FlightSim {
                 s.feedReady = !f.depleted
                 s.feedGas = 0
             }
+            if s.startPending { ps.heldTime[e.id, default: 0] += dt } else { ps.heldTime[e.id] = nil }
             if s.startPending && !ps.held.contains(e.id) {
                 ps.held.insert(e.id)
                 event("ullage", e.id + (f.depleted ? " start held: no propellant at the feed" :
@@ -190,7 +196,12 @@ extension FlightSim {
             } else if !s.startPending && ps.held.contains(e.id) {
                 ps.held.remove(e.id)
                 event("ullage", e.id + (s.phase == .safed ? " start abandoned: propellant never settled" : " propellant settled: start proceeds"))
+                if s.phase == .safed, let b = body(of: e.segment) {
+                    burnBlocker = rcsAvailable(b) ? "PROPELLANT UNSETTLED: engine could not start" : "NO RCS GAS: can't settle propellant"
+                }
             }
+            s.maxStartHold = ps.ullage ? GuidanceTuning.ventSettleMaxHold : 30
+            if s.phase.isRunning && s.thrust > 0 && controlledBody.contains(e.segment) { burnBlocker = "" }
             let n: Int = s.depletionCutoffs + s.gasIngestionFailures
             if n > (ps.cutoffs[e.id] ?? 0) {
                 ps.cutoffs[e.id] = n
@@ -199,6 +210,40 @@ extension FlightSim {
             }
         }
     }
+
+    /// Safety net for a start held on unsettled propellant when nothing else settles it (RCS dry, valves closed, or a
+    /// craft without RCS): after GuidanceTuning.ventSettleDelay s the stage vents ullage gas aft through its vent
+    /// nozzles (propulsive venting, as the S-IVB did; Starship's own RCS runs on ullage gas) — a small +Y push of
+    /// GuidanceTuning.ventSettleAccel that settles the liquid over the outlets in some seconds. Only while the measured
+    /// settling acceleration is below half of it (an RCS ullage settle in progress takes precedence). Returns the
+    /// bodies venting this step. Generic: any craft, autopilot or manual.
+    private func ventSettle(_ dt: Double) {
+        let ps = propulsion
+        var now = Set<ObjectIdentifier>()
+        for b in bodies where !(b.landed || b.held || b.resting) {
+            var want = false
+            let was: Bool = ps.venting.contains(ObjectIdentifier(b))
+            for e in engines where b.contains(e.segment) && e.sim.startPending && (ps.heldTime[e.id] ?? 0) >= GuidanceTuning.ventSettleDelay {
+                let f = feed(e)
+                if f.depleted { continue }
+                if was { want = true; continue }            // once venting, keep on until the start goes ahead
+                var axial = 1e9
+                for t in [f.ox, f.fuel] { if let t = t, t.mass > 1 { axial = min(axial, t.slosh.axial) } }
+                if axial < 0.5 * GuidanceTuning.ventSettleAccel { want = true }
+            }
+            if !want { continue }
+            now.insert(ObjectIdentifier(b))
+            let yw: DVec3 = simd_act(b.orientation, DVec3(0, 1, 0))
+            b.velocity += yw * (GuidanceTuning.ventSettleAccel * dt)
+        }
+        for b in bodies where now.contains(ObjectIdentifier(b)) && !ps.venting.contains(ObjectIdentifier(b)) {
+            event("ullage", "Settling propellant on the ullage-gas vent (no RCS ullage)")
+        }
+        ps.venting = now
+    }
+
+    /// Venting ullage gas to settle propellant on body b now (HUD note).
+    func ventSettling(_ b: FlightBody) -> Bool { propulsion.venting.contains(ObjectIdentifier(b)) }
 
     /// Tank-wall accelerations from the body's measured motion (velocity change minus gravity, angular acceleration),
     /// then each tank's slosh / settling step.
@@ -242,6 +287,7 @@ extension FlightSim {
             let input = SloshInput(axial: aT.y, lateral: SIMD2<Double>(aT.x, aT.z), linearLateral: SIMD2<Double>(aL.x, aL.z), rate: wT)
             SloshModel.step(&t.slosh, input: input, liquid: t.mass, radius: t.spec.radius, height: h, travel: t.travel,
                             baffles: t.spec.baffles, dt: dt)
+            if !propulsion.slosh { t.slosh.clearLateral() }   // fuel slosh off: settling only, no sideways motion
         }
     }
 
@@ -326,10 +372,10 @@ extension FlightSim {
 
     // MARK: player API
 
-    /// Fuel slosh on / off (the one sim flag: Settings → Structural breakups drives it with structuralFailures).
-    /// Off: the liquid moves with its tank as a rigid mass — every tank's slosh / settling state is cleared at once
-    /// (no lateral offset, no floating bulk, no spring force or torque, settled at the outlet), propulsionPostStep
-    /// stops stepping it, and the rigid-body side reads plain tank masses.
+    /// Fuel slosh on / off (Settings → Fuel slosh, off by default; independent of Structural breakups).
+    /// Off: the liquid moves sideways with its tank as a rigid mass — every tank's lateral slosh state is cleared at
+    /// once (no lateral offset, no spring force or torque, no slosh compensation in the attitude controllers).
+    /// Propellant settling for engine starts (ullage) keeps running.
     var sloshEnabled: Bool {
         get { propulsion.slosh }
         set {
@@ -337,16 +383,15 @@ extension FlightSim {
             propulsion.slosh = newValue
             propulsion.kinematics.removeAll()
             if !newValue {
-                for b in bodies { for s in b.segments { for t in s.tanks { t.slosh = SloshState() } } }
+                for b in bodies { for s in b.segments { for t in s.tanks { t.slosh.clearLateral() } } }
                 for b in bodies { b.updateMass() }
             }
         }
     }
 
-    /// Settings → Structural breakups: on = joints can fail and the propellant sloshes; off = neither.
+    /// Settings → Structural breakups: on = overstressed joints can fail; off = the structure never fails.
     func applyStructuralBreakups(_ on: Bool) {
         structuralFailures = on
-        sloshEnabled = on
         if !on { pendingBreakups.removeAll() }
     }
 
