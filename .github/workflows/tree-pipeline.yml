@@ -26,11 +26,13 @@ jobs:
         run: python tools/tree/fetch.py "$RUNNER_TEMP/asset"
       - name: Inspect it
         run: python tools/tree/inspect_tree.py "$RUNNER_TEMP/asset" tools/tree/out
+      - name: Shrink it for phones
+        run: python tools/tree/shrink_tree.py "$RUNNER_TEMP/asset" tools/tree/lods
       - name: Save results to the branch
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add tools/tree/out
+          git add tools/tree/out tools/tree/lods
           git diff --cached --quiet && exit 0
           git commit -m "Tree pipeline results [skip ci]"
           git push
