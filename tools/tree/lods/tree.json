@@ -1,0 +1,100 @@
+{
+ "source": "Poly Haven tree_small_02 (CC0, Rico Cilliers)",
+ "original_triangles": 2062487,
+ "bounds": [
+  [
+   -1.310822606086731,
+   -0.02410384640097618,
+   -1.3801978826522827
+  ],
+  [
+   1.60587739944458,
+   4.532637119293213,
+   2.9122791290283203
+  ]
+ ],
+ "lods": {
+  "lod0": {
+   "vertices": 24779,
+   "triangles": 16979,
+   "vertex_layout": "float32 position3 normal3 uv2",
+   "index": "uint32",
+   "parts": [
+    {
+     "part": "trunk",
+     "texture": "bark_trunk.jpg",
+     "first_index": 0,
+     "index_count": 10797
+    },
+    {
+     "part": "branches",
+     "texture": "bark_branches.jpg",
+     "first_index": 10797,
+     "index_count": 11880
+    },
+    {
+     "part": "leaves",
+     "texture": "leaves_lod0.png",
+     "first_index": 22677,
+     "index_count": 28260
+    }
+   ],
+   "leaf_cards": 4710,
+   "card_scale": 0.913,
+   "silhouette_vs_original": 1.0,
+   "triangles_by_part": {
+    "trunk": 3599,
+    "branches": 3960,
+    "leaves": 9420
+   }
+  },
+  "lod1": {
+   "vertices": 4697,
+   "triangles": 2977,
+   "vertex_layout": "float32 position3 normal3 uv2",
+   "index": "uint32",
+   "parts": [
+    {
+     "part": "trunk",
+     "texture": "bark_trunk.jpg",
+     "first_index": 0,
+     "index_count": 1947
+    },
+    {
+     "part": "branches",
+     "texture": "bark_branches.jpg",
+     "first_index": 1947,
+     "index_count": 1620
+    },
+    {
+     "part": "leaves",
+     "texture": "leaves_lod1.png",
+     "first_index": 3567,
+     "index_count": 5364
+    }
+   ],
+   "leaf_cards": 894,
+   "card_scale": 0.936,
+   "silhouette_vs_original": 0.999,
+   "triangles_by_part": {
+    "trunk": 649,
+    "branches": 540,
+    "leaves": 1788
+   }
+  }
+ },
+ "far": {
+  "texture": "tree_far.png",
+  "views": 8,
+  "grid": [
+   4,
+   2
+  ],
+  "half_size_m": 2.4606401920318604,
+  "centre": [
+   0.14752739667892456,
+   2.2542667388916016,
+   0.7660406231880188
+  ]
+ }
+}
