@@ -296,6 +296,14 @@ extension Renderer {
     }
 
     func buildPipelines() {
+        // under water (Ocean.metal underwaterFragment): premultiplied over the resolved HDR image, reads the depth
+        underwaterPipeline = makeRender("fullscreenVertex", "underwaterFragment", colors: [Renderer.hdrFormat], depth: .invalid) { d in
+            guard let c = d.colorAttachments[0] else { return }
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        }
         shadowPipeline = makeRender("shadowVertex", nil, colors: [], depth: Renderer.depthFormat, vertexDesc: true)
         aoApplyPipeline = makeRender("fullscreenVertex", "aoApplyFragment", colors: [Renderer.hdrFormat], depth: .invalid) { d in
             guard let c = d.colorAttachments[0] else { return }

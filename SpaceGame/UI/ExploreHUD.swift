@@ -75,7 +75,8 @@ struct ExploreHUD: View {
                 let cols = [GridItem(.flexible(), spacing: 4 * s), GridItem(.flexible(), spacing: 4 * s),
                             GridItem(.flexible(), spacing: 4 * s), GridItem(.flexible(), spacing: 4 * s)]
                 LazyVGrid(columns: cols, spacing: 4 * s) {
-                    ForEach(SkyClock.presets, id: \.1) { p in
+                    ForEach(SkyClock.presets.indices, id: \.self) { i in
+                        let p = SkyClock.presets[i]
                         Button {
                             Haptics.tap()
                             engine.setTimeOfDay(p.0)

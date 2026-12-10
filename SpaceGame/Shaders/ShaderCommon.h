@@ -225,6 +225,30 @@ inline float ign(float2 px) { return fract(52.9829189 * fract(dot(px, float2(0.0
 /// dither pattern, no white-noise grain).
 inline float marchJitter(float2 px, float frameOffset) { return fract(ign(px) + frameOffset); }
 
+/// Caustics on a sea floor: the bright network sunlight focused by the moving wave surface forms — the edges of slowly
+/// wandering cells (F2 − F1 small), two scales. ~0..1, mean ≈ 0.3. `p` in metres × scale, `t` seconds.
+inline float causticPattern(float2 p, float t) {
+    float c = 0.0;
+    for (int k = 0; k < 2; k++) {
+        float2 q = p * (k == 0 ? 1.0 : 1.7) + float2(float(k) * 3.7, float(k) * 1.3);
+        float2 i = floor(q), fr = fract(q);
+        float f1 = 8.0, f2 = 8.0;
+        for (int y = -1; y <= 1; y++) {
+            for (int x = -1; x <= 1; x++) {
+                float2 g = float2(float(x), float(y));
+                float h1 = hash21(i + g), h2 = hash21(i + g + 17.3);
+                float2 o = 0.5 + 0.38 * float2(sin(t * (0.6 + 0.4 * h1) + 6.2832 * h2), cos(t * (0.5 + 0.5 * h2) + 6.2832 * h1));
+                float2 r = g + o - fr;
+                float dd = dot(r, r);
+                if (dd < f1) { f2 = f1; f1 = dd; } else if (dd < f2) { f2 = dd; }
+            }
+        }
+        float e = sqrt(f2) - sqrt(f1);
+        c += (1.0 - smoothstep(0.0, 0.16, e)) * (k == 0 ? 0.6 : 0.4);
+    }
+    return c;
+}
+
 inline float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
 // Approximate blackbody colour (linear sRGB, normalised) for 1000–12000 K.

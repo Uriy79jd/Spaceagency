@@ -243,6 +243,16 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
     N = normalize(N - bump * 2.2 * (gD - N * dot(gD, N)));
     float NoV = clamp(dot(N, V), 1e-4, 1.0);
     float a = rough * rough;
+    // sea floor: daylight reaching it through the water (red absorbed first), focused into moving caustics where shallow
+    float3 underSun = float3(1.0), underAmb = float3(1.0);
+    if (h < -0.1) {
+        float dep = -h;
+        const float3 kd = float3(0.42, 0.07, 0.05);
+        float shallow = exp(-dep / 12.0);
+        float cs = causticPattern(q.xz * 0.45, f.sky.z);
+        underSun = exp(-kd * dep) * max(1.0 + (cs * 2.6 - 0.75) * shallow, 0.0);
+        underAmb = exp(-kd * dep * 0.7);
+    }
     float3 f0 = float3(0.04);
     float3 color = float3(0.0);
     {
@@ -256,7 +266,7 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
             float3 F = F_Schlick(f0, VoH);
             float3 spec = D_GGX(NoH, a) * V_SmithGGXCorrelated(NoV, NoL, a) * F;
             float3 diff = alb * (1.0 / M_PI_F) * (1.0 - F);
-            color += (diff + spec) * f.lightColor.rgb * f.lightDir.w * NoL * sh;
+            color += (diff + spec) * f.lightColor.rgb * f.lightDir.w * NoL * sh * underSun;
         }
     }
     {
@@ -264,7 +274,7 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         float3 R = reflect(-V, N);
         float3 pre = envMap.sample(envS, R, level(rough * mips)).rgb;
         float3 irr = envMap.sample(envS, N, level(mips)).rgb;
-        color += (alb * irr + pre * envBRDFApprox(f0, rough, NoV)) * f.sky.w;
+        color += (alb * irr + pre * envBRDFApprox(f0, rough, NoV)) * f.sky.w * underAmb;
     }
 
     // aerial perspective (ShaderCommon.h): per-channel extinction by the air along the ray, the sky's horizon colour

@@ -250,3 +250,52 @@ fragment float4 oceanFogFragment(OceanFogOut in [[stage_in]],
     float a = alphas[min(int(in.layer), 3)];
     return float4(fogC * a, a);
 }
+
+// ---- under water, per pixel (after the main pass, reading its resolved depth) ----
+// Clear Gulf water: extinction σ ≈ (0.42, 0.07, 0.05) /m (red gone in a few metres, blue-green carries ~40 m),
+// scattering b ≈ 0.04 /m. Along the view ray to the scene point (or up to the surface, for rays that leave the water)
+// the scene keeps exp(−σL) and gains the water's own glow: b/σ × the daylight that reaches the camera's depth
+// (diffuse attenuation K_d ≈ σ), brighter toward the sun's refracted direction, crossed by light shafts from the
+// moving wave surface. Premultiplied blend: alpha = 1 − T(green).
+fragment float4 underwaterFragment(FSQOut in [[stage_in]],
+                                   constant FrameUniforms& f [[buffer(1)]],
+                                   constant OceanParams& op [[buffer(3)]],
+                                   depth2d<float> depthTex [[texture(0)]]) {
+    uint2 px = uint2(in.position.xy);
+    px = min(px, uint2(depthTex.get_width() - 1, depthTex.get_height() - 1));
+    float dz = depthTex.read(px);
+    float2 uv = (float2(px) + 0.5) / float2(depthTex.get_width(), depthTex.get_height());
+    float4 w = f.invViewProj * float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, max(dz, 1e-7), 1.0);
+    float3 p = w.xyz / w.w;
+    float3 d = normalize(p);
+    float sceneL = dz <= 0.0 ? 1e6 : length(p);
+    float3 up = f.earthUp.xyz;
+    float camDepth = max(op.misc.w, 0.0);
+    float mu = dot(d, up);
+    float surfL = mu > 1e-3 ? camDepth / mu : 1e6;              // where the ray leaves the water
+    float L = min(sceneL, surfL);
+    const float3 sigma = float3(0.42, 0.07, 0.05);
+    const float b = 0.04;
+    float3 T = exp(-sigma * L);
+    // daylight reaching the camera's depth (sun + sky through the surface), refracted sun direction in the water
+    float3 sunW = f.sunDir.xyz;
+    float muS = max(dot(sunW, up), 0.0);
+    float3 E = f.lightColor.rgb * f.lightDir.w * (0.25 + 0.75 * muS) + float3(0.25, 0.32, 0.40) * f.sky.w;
+    float3 Ed = E * exp(-sigma * camDepth);
+    float3 Lw = normalize(refract(-sunW, up, 1.0 / 1.333));     // light travelling down in the water
+    float toLight = max(dot(d, -Lw), 0.0);
+    float phase = 0.10 + 0.55 * pow(toLight, 6.0);
+    // light shafts: the wave surface focuses sunlight into moving bands aligned with the light
+    float3 q = d * 8.0;
+    q -= Lw * dot(q, Lw);
+    float3 a1 = normalize(cross(Lw, float3(1.0, 0.0, 0.0)) + float3(0.0, 1e-4, 0.0));
+    float3 a2 = cross(Lw, a1);
+    float tme = f.sky.z;
+    float2 sp = float2(dot(q, a1), dot(q, a2)) * 1.6 + float2(tme * 0.35, tme * 0.21);
+    float shafts = 0.55 + 0.9 * smoothstep(0.45, 0.85, vnoise2(sp) * 0.65 + vnoise2(sp * 2.7 - tme * 0.2) * 0.35);
+    shafts = mix(1.0, shafts, (0.35 + 0.65 * toLight) * exp(-camDepth / 30.0));
+    float3 Linf = (b / sigma) * Ed * phase * shafts;
+    float3 col = Linf * (float3(1.0) - T);
+    float alpha = 1.0 - T.g;
+    return float4(col, alpha);
+}

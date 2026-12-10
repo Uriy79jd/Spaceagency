@@ -65,6 +65,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     var treeImpostorPipelines: [Int: MTLRenderPipelineState?] = [:]
     var treeShadowPipelines: [Int: MTLRenderPipelineState?] = [:]
     var cloudShellPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var underwaterPipeline: MTLRenderPipelineState?
     var potMeshes: [GPUMesh?] = []                // Pot's parts (Parts/PotMesh.swift), built on first use
     var potTwoSided: [Bool] = []
     var pbrBlendPipelines: [Int: MTLRenderPipelineState?] = [:]
@@ -736,8 +737,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             if !fs.potParts.isEmpty {
                 drawPotBlended(enc, fs: fs, fu: &fu, samples: msaa)
             }
-            // camera under water (D1): stepped blue fog over everything already drawn, sky included
-            if var op = oceanFrame, op.misc.x > 0.5, let fp = oceanFogPipeline(samples: msaa) {
+            // camera under water (D1): stepped blue fog over everything already drawn, sky included — only when the
+            // per-pixel water pass (after this pass, below) is unavailable
+            if underwaterPipeline == nil, var op = oceanFrame, op.misc.x > 0.5, let fp = oceanFogPipeline(samples: msaa) {
                 enc.setRenderPipelineState(fp)
                 enc.setDepthStencilState(depthLine)
                 enc.setCullMode(.none)
@@ -771,6 +773,22 @@ final class Renderer: NSObject, MTKViewDelegate {
                 }
             }
             enc.endEncoding()
+        }
+
+        // ---------- under water: per-pixel absorption, glow and light shafts over the resolved image ----------
+        if var op = oceanFrame, op.misc.x > 0.5, let wp = underwaterPipeline {
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].texture = hdr
+            rp.colorAttachments[0].loadAction = .load
+            rp.colorAttachments[0].storeAction = .store
+            if let enc = cb.makeRenderCommandEncoder(descriptor: rp) {
+                enc.setRenderPipelineState(wp)
+                enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                enc.setFragmentBytes(&op, length: MemoryLayout<OceanParams>.stride, index: 3)
+                enc.setFragmentTexture(depth, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.endEncoding()
+            }
         }
 
         // ---------- SSAO ----------
