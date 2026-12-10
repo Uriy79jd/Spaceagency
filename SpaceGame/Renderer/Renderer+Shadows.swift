@@ -174,7 +174,11 @@ extension Renderer {
             let r = Renderer.quantisedRadius(sph.r)
             let c = Renderer.snapped(cam + fwd * sph.z, radius: r, res: res)
             var sl = shadowSlices[i + 1]
-            let changed = !sl.rendered || c != sl.centre || r != sl.radius || sceneKey != sl.sceneKey
+            // a moving subject (vehicle / engine: the scene key) only invalidates view slices its shadow can reach
+            let keyReaches = Renderer.castsInto((subj.centre - cam).float, Float(subj.extent),
+                                                centre: (c - cam).float, radius: Float(r))
+            let keyChanged = sceneKey != sl.sceneKey && (keyReaches || !sl.rendered)
+            let changed = !sl.rendered || c != sl.centre || r != sl.radius || keyChanged
             // staggered far cascades (Low / Medium): keep last frame's slice (its own matrix below) on off frames
             var offFrame = false
             if q.shadowFarHalfRate && sl.rendered && r == sl.radius {
