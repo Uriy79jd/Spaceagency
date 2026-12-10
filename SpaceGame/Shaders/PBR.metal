@@ -723,10 +723,8 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
     // light haze in the hangar air
     float dist = length(in.worldPos);
     if (f.scene.x > 0.5) {
-        // outdoor aerial perspective: hazy toward the horizon colour of the sky
-        float fogO = 1.0 - exp(-dist * 0.0015);
-        float3 hz = skyRadiance(normalize(float3(in.worldPos.x, 0.0, in.worldPos.z) + float3(0.0, 0.03, 0.0)), f.sky.x, f.sky.y, f.sky.z, f.sunDir.xyz);
-        color = mix(color, hz, fogO * 0.7);
+        // outdoor aerial perspective: the same haze as the terrain (ShaderCommon.h)
+        color = aerialPerspective(color, in.worldPos, 0.0, f);
     } else {
         float fog = 1.0 - exp(-dist * 0.004);
         color = mix(color, float3(0.55, 0.6, 0.68) * f.sky.w, fog * 0.6);

@@ -240,23 +240,55 @@ inline float glowIntensity(float tK) {
     return x * x * x * 2.5;
 }
 
+// ---------- analytic daylight sky: single-scattered Rayleigh + Mie ----------
+/// Kasten–Young relative air mass of a ray whose sine of elevation is s (1 at the zenith, ~38 at the horizon).
+inline float skyAirMass(float s) {
+    float c = clamp(s, 0.0, 1.0);
+    float elevDeg = asin(c) * 57.29578;
+    return 1.0 / (c + 0.50572 * pow(elevDeg + 6.07995, -1.6364));
+}
+
+/// Sky radiance for a ray at sine-of-elevation `elevSin` whose angle to the sun has cosine `mu`; `sunSin` = sine of the
+/// sun's elevation at the viewer; `altKm` = viewer altitude. Blue zenith (Rayleigh, λ⁻⁴), pale whitened horizon band,
+/// a forward-scattered Mie aureole round the sun, reddened sunlight when the sun is low, fading to black with altitude.
+inline float3 daylightSky(float elevSin, float mu, float sunSin, float altKm) {
+    const float3 betaR = float3(5.8e-6, 13.5e-6, 33.1e-6);     // Rayleigh scattering at sea level (1/m)
+    const float betaM = 18.0e-6;                                // light Gulf-coast haze (1/m)
+    const float Hr = 8000.0, Hm = 1500.0;                       // scale heights (m)
+    float s = max(elevSin, 0.0);
+    float am = min(skyAirMass(s), 7.0);                         // horizon column capped: curvature + ground haze
+    float lowAir = exp(-altKm / 7.0);                           // air above a high observer looking up
+    float horizAir = exp(-altKm / 20.0);                        // the horizon stays bright to great height
+    float dens = mix(horizAir, lowAir, smoothstep(0.0, 0.5, s));
+    float sR = Hr * am * dens;
+    float sM = Hm * am * dens;
+    float3 tauV = betaR * sR + float3(betaM * sM);
+    float3 selfAtt = (float3(1.0) - exp(-tauV)) / max(tauV, float3(1e-6));
+    // sunlight reaching the scattering air: the sun's slant column, weighted toward the thinner air higher up
+    float3 tauS = (betaR * Hr + float3(betaM * Hm)) * skyAirMass(max(sunSin, 0.0)) * 0.55 * lowAir;
+    float phR = 0.0596831 * (1.0 + mu * mu);
+    const float g = 0.74;
+    float den = max(1.0 + g * g - 2.0 * g * mu, 1e-3);
+    float phM = 0.0795775 * (1.0 - g * g) / (den * sqrt(den));
+    float3 scat = betaR * (phR * sR) + float3(betaM * phM * sM);
+    float3 L = scat * selfAtt * exp(-tauS) * 80.0;
+    // multiple scattering whitens and dims the horizon band
+    float hk = pow(1.0 - s, 4.0);
+    float3 grey = float3(luminance(L)) * float3(1.0, 0.98, 0.93);
+    L = mix(L, grey, 0.5 * hk) * mix(1.0, 0.72, hk);
+    return min(L, float3(40.0));
+}
+
 // Sky radiance seen from the given altitude (km). Sun fixed high in the sky.
 inline float3 skyRadiance(float3 d, float altKm, float vacuum, float time, float3 sunDir) {
     float a = vacuum > 0.5 ? 200.0 : altKm;
     float thin = clamp(a / 60.0, 0.0, 1.0);
     float up = clamp(d.y, -1.0, 1.0);
-    // hazy, pale grey-blue Texas sky at sea level; deep blue → black with altitude
-    float3 zenith = mix(float3(0.34, 0.45, 0.62), float3(0.002, 0.003, 0.010), pow(thin, 0.6));
-    float3 horizon = mix(float3(0.70, 0.74, 0.78), float3(0.05, 0.10, 0.25), pow(thin, 0.8));
-    horizon = mix(horizon, float3(0.0), smoothstep(0.7, 1.0, thin) * 0.85);
-    float h = pow(1.0 - max(up, 0.0), 4.0);
-    float3 c = mix(zenith, horizon, h) * 2.2;
+    float3 c = daylightSky(max(up, 0.0), dot(d, sunDir), sunDir.y, a);
     if (up < 0.0) {
         float3 ground = mix(float3(0.26, 0.20, 0.15), float3(0.04, 0.07, 0.12), thin);
-        c = mix(horizon * 2.2, ground, smoothstep(0.0, 0.15, -up));
+        c = mix(c, ground, smoothstep(0.0, 0.15, -up));
     }
-    float sd = max(dot(d, sunDir), 0.0);
-    c += float3(1.0, 0.93, 0.85) * pow(sd, 8.0) * 0.6 * (1.0 - thin * 0.8);
     // stars once the sky is dark
     if (thin > 0.4 && up > -0.05) {
         float3 sp = d * 420.0;
@@ -309,15 +341,13 @@ inline float3 earthSkyRadiance(float3 d, constant FrameUniforms& f) {
     float3 sunC = float3(1.0, 0.94, 0.86) * 4.6;
     float3 atmBlue = float3(0.30, 0.52, 1.0);
 
-    // ---- sky behind / around the planet: altitude-dependent gradient relative to the true horizon ----
-    float3 zenith = mix(float3(0.34, 0.45, 0.62), float3(0.002, 0.003, 0.010), pow(thin, 0.6));
+    // ---- sky behind / around the planet: single-scatter daylight sky relative to the true horizon ----
     float3 horizon = mix(float3(0.70, 0.74, 0.78), float3(0.05, 0.10, 0.25), pow(thin, 0.8));
     horizon = mix(horizon, float3(0.0), smoothstep(0.7, 1.0, thin) * 0.85);
     float above = clamp((mu - muH) / max(1.0 - muH, 1e-3), 0.0, 1.0);
-    float3 sky = mix(zenith, horizon, pow(1.0 - above, 4.0)) * 2.2;
-    sky *= exp(-max(altKm - 60.0, 0.0) / 25.0);                   // above the air: black space (the limb is added below)
     float sd = max(dot(d, sunDir), 0.0);
-    sky += float3(1.0, 0.93, 0.85) * pow(sd, 8.0) * 0.6 * (1.0 - thin * 0.8);
+    float3 sky = daylightSky(above, dot(d, sunDir), dot(sunDir, up), altKm);
+    sky *= exp(-max(altKm - 60.0, 0.0) / 25.0);                   // above the air: black space (the limb is added below)
     // (the solar disk itself is added by the sky pass only: sunDiskRadiance, below)
     // stars once the sky is black (above ~80 km)
     if (f.earthMisc.y > 0.01) {
@@ -364,6 +394,28 @@ inline float3 earthSkyRadiance(float3 d, constant FrameUniforms& f) {
     float haze = 1.0 - exp(-column / 70000.0);
     float3 hazeC = mix(horizon * 2.2, atmBlue * 0.55, thin) * (0.25 + 0.75 * smoothstep(-0.15, 0.3, dot(n, sunDir)));
     return mix(col, hazeC, clamp(haze, 0.0, 1.0));
+}
+
+// ---------- aerial perspective (one haze model for terrain, ocean, grass, trees and vehicles) ----------
+/// Fraction of a surface's light that survives the air between it and the camera. `rel` = camera-relative position,
+/// `surfAltM` = height of the surface above sea level. Per-channel extinction (red passes furthest), thinning with the
+/// mean altitude of the ray; ~15 km visibility on a hazy Gulf day.
+inline float3 aerialTransmittance(float3 rel, float surfAltM, constant FrameUniforms& f) {
+    float camAlt = max(f.earthUp.w, 0.0);
+    float avgAlt = 0.5 * (camAlt + max(surfAltM, 0.0));
+    float column = length(rel) * exp(-avgAlt / 7000.0);
+    return exp(-float3(7.0e-5, 9.0e-5, 1.4e-4) * column);
+}
+
+/// Light scattered into the ray: the sky's own horizon colour toward the ray's azimuth, so far ground fades into the
+/// sky exactly at the horizon (no hard seam).
+inline float3 aerialInscatter(float3 rel, constant FrameUniforms& f) {
+    return skyRadiance(normalize(float3(rel.x, 0.0, rel.z) + float3(0.0, 0.03, 0.0)), f.sky.x, f.sky.y, f.sky.z, f.sunDir.xyz);
+}
+
+inline float3 aerialPerspective(float3 col, float3 rel, float surfAltM, constant FrameUniforms& f) {
+    float3 T = aerialTransmittance(rel, surfAltM, f);
+    return col * T + aerialInscatter(rel, f) * (float3(1.0) - T);
 }
 
 // ---------- the sun (sky pass only; skyRadiance / earthSkyRadiance carry just the broad glow) ----------

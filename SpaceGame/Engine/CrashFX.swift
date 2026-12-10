@@ -182,7 +182,7 @@ final class CrashFX {
             }
         }
         let tail: Double = hasFire ? max(fb.groundFire, fb.duration * 1.5) + 12 : 6
-        let nPuffs: Int = hasFire ? count(36 + 34 * min(D / 120, 1)) : 0
+        let nPuffs: Int = hasFire ? count(54 + 50 * min(D / 120, 1)) : 0
         blasts.append(Blast(pos: pos, up: up, t0: now, fb: fb, water: ev.water, energy: ev.energy, radius: ev.radius,
                             puffs: nPuffs, smokeUntil: now + tail, color: color))
         if hasFire {
@@ -338,7 +338,7 @@ final class CrashFX {
                     b.burst = true
                 }
                 if b.puffs > 0 {
-                    let total: Double = Double(count(36 + 34 * min(D / 120, 1)))
+                    let total: Double = Double(count(54 + 50 * min(D / 120, 1)))
                     b.puffAcc += total * dt / window
                     while b.puffAcc >= 1 && b.puffs > 0 {
                         b.puffAcc -= 1
@@ -400,7 +400,7 @@ final class CrashFX {
         let out: Double = 0.7 * D / dur * (1 - min(age / window, 1)) * range(0.6, 1.2)
         let smokeTail: Double = dur * (0.7 + 1.4 * b.fb.soot)
         var s = Sprite(pos: centre + rel, vel: dir * out + b.up * vRise, up: b.up, plane: b.pos,
-                       life: dur * range(0.45, 0.8) + smokeTail, size0: 0.2 * D * range(0.8, 1.2), size1: 0.5 * D * range(0.8, 1.25),
+                       life: dur * range(0.45, 0.8) + smokeTail, size0: 0.16 * D * range(0.7, 1.25), size1: 0.42 * D * range(0.75, 1.3),
                        kind: .fireball, seed: Float(unit()))
         s.heat0 = b.fb.brightness * range(0.85, 1.0)
         s.cool = dur * range(0.28, 0.42) * (1 - 0.35 * b.fb.soot)

@@ -160,8 +160,24 @@ extension Renderer {
 
     func treePipeline(samples: Int) -> MTLRenderPipelineState? {
         if let p = treePipelines[samples] { return p }
-        let p = makeRender("treeVertex", "treeFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true)
+        let p = makeRender("treeVertex", "treeFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true) { d in
+            d.isAlphaToCoverageEnabled = samples > 1          // ragged leaf clumps with a soft edge, no sorting needed
+        }
         treePipelines[samples] = p
+        return p
+    }
+
+    /// Soft ground shadow under each tree: black with alpha, blended over the lit ground.
+    func treeShadowPipeline(samples: Int) -> MTLRenderPipelineState? {
+        if let p = treeShadowPipelines[samples] { return p }
+        let p = makeRender("treeShadowVertex", "treeShadowFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+            guard let c = d.colorAttachments[0] else { return }
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = .sourceAlpha; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        }
+        treeShadowPipelines[samples] = p
         return p
     }
 

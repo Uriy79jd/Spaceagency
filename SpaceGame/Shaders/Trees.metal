@@ -95,6 +95,7 @@ struct TreeOut {
     float ao;
     float2 quad;               // impostor: quad coordinates (-1…1, 0…1); near: unused
     float leaf;                // 1 canopy, 0 wood
+    float shell;               // canopy: 0 inner … 1 outer surface of the crown (breaks up the silhouette)
     float4 shadowPos;
 };
 
@@ -116,7 +117,7 @@ vertex TreeOut treeVertex(VertexIn in [[stage_in]], uint iid [[instance_id]],
     if (!t.valid || lodK < 0.01) {
         o.position = float4(0.0, 0.0, -2.0, 1.0);
         o.worldPos = float3(0.0); o.normal = float3(0.0, 1.0, 0.0); o.color = float3(0.0); o.ao = 1.0;
-        o.quad = float2(0.0); o.leaf = 0.0; o.shadowPos = float4(0.0);
+        o.quad = float2(0.0); o.leaf = 0.0; o.shell = 0.0; o.shadowPos = float4(0.0);
         return o;
     }
     float3 p = in.position.xyz;
@@ -151,6 +152,7 @@ vertex TreeOut treeVertex(VertexIn in [[stage_in]], uint iid [[instance_id]],
     o.ao = in.position.w;
     o.quad = float2(0.0);
     o.leaf = canopy ? 1.0 : 0.0;
+    o.shell = canopy ? in.uv.w : 0.0;
     o.shadowPos = f.lightViewProj * float4(rel, 1.0);
     return o;
 }
@@ -168,7 +170,7 @@ vertex TreeOut treeImpostorVertex(uint vid [[vertex_id]], uint iid [[instance_id
     if (!t.valid || k < 0.01) {
         o.position = float4(0.0, 0.0, -2.0, 1.0);
         o.worldPos = float3(0.0); o.normal = float3(0.0, 1.0, 0.0); o.color = float3(0.0); o.ao = 1.0;
-        o.quad = float2(0.0); o.leaf = 0.0; o.shadowPos = float4(0.0);
+        o.quad = float2(0.0); o.leaf = 0.0; o.shell = 0.0; o.shadowPos = float4(0.0);
         return o;
     }
     float2 c = float2(float(vid & 1u), float((vid >> 1u) & 1u));      // 0..1
@@ -186,6 +188,7 @@ vertex TreeOut treeImpostorVertex(uint vid [[vertex_id]], uint iid [[instance_id
     o.ao = 1.0;
     o.quad = float2(c.x * 2.0 - 1.0, c.y);
     o.leaf = 2.0 + t.oak + floor(t.seed * 64.0) * 4.0;            // impostor marker + species + a stable seed
+    o.shell = 0.0;
     o.shadowPos = float4(0.0);
     return o;
 }
@@ -195,11 +198,15 @@ inline float3 treeLight(float3 albedo, float3 N, float3 V, float3 pos, float ao,
     constexpr sampler envS(filter::linear, mip_filter::linear);
     float3 L = normalize(f.lightDir.xyz);
     float ndl = clamp((dot(N, L) + 0.4) / 1.4, 0.0, 1.0);                  // wrapped: foliage scatters
-    float trans = leaf > 0.5 ? pow(max(dot(-V, L), 0.0), 4.0) * 0.45 : 0.0;
-    float3 sun = f.lightColor.rgb * f.lightDir.w * (ndl + trans) * sh;
+    float3 sunC = f.lightColor.rgb * f.lightDir.w * sh;
     float mips = max(f.misc.y - 1.0, 1.0);
     float3 irr = envMap.sample(envS, N, level(mips)).rgb;
-    float3 col = albedo * (sun / M_PI_F + irr * f.sky.w) * ao;
+    float3 col = albedo * (sunC * ndl / M_PI_F + irr * f.sky.w) * ao;
+    // sun shining through the leaves toward the camera: warm, yellow-green glow
+    if (leaf > 0.5) {
+        float tr = pow(max(dot(-V, L), 0.0), 3.0) * (1.0 - 0.6 * ndl);
+        col += albedo * float3(1.25, 1.1, 0.5) * sunC * tr * 0.9 / M_PI_F * ao;
+    }
     // flame light from the plume
     for (int li = 0; li < 2; li++) {
         float4 pl = li == 0 ? f.plumeLight0 : f.plumeLight1;
@@ -213,10 +220,7 @@ inline float3 treeLight(float3 albedo, float3 N, float3 V, float3 pos, float ao,
 }
 
 inline float3 treeFog(float3 col, float3 worldPos, constant FrameUniforms& f) {
-    float dist = length(worldPos);
-    float fogO = 1.0 - exp(-dist * 0.0015);
-    float3 hz = skyRadiance(normalize(float3(worldPos.x, 0.0, worldPos.z) + float3(0.0, 0.03, 0.0)), f.sky.x, f.sky.y, f.sky.z, f.sunDir.xyz);
-    return mix(col, hz, fogO * 0.7);
+    return aerialPerspective(col, worldPos, 0.0, f);
 }
 
 fragment float4 treeFragment(TreeOut in [[stage_in]],
@@ -231,15 +235,36 @@ fragment float4 treeFragment(TreeOut in [[stage_in]],
     float2 suv = float2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5);
     float sh = 1.0;
     if (suv.x > 0.0 && suv.x < 1.0 && suv.y > 0.0 && suv.y < 1.0 && sp.z < 1.0) sh = shadowMap.sample_compare(cmp, suv, sp.z - 0.002);
-    // leaf-cluster variation (world-space, stable): clumps of lighter / darker foliage
+    float3 wpW = in.worldPos + f.cameraWorld.xyz;
     float3 albedo = in.color;
+    float ao = in.ao;
+    float cov = 1.0;
     if (in.leaf > 0.5) {
-        float3 wpW = in.worldPos + f.cameraWorld.xyz;
-        float v = vnoise2(wpW.xz * 1.7 + wpW.y * 0.9) * 0.6 + vnoise2(wpW.xz * 5.3 - wpW.y * 2.1) * 0.4;
-        albedo *= 0.75 + 0.5 * v;
+        // leaf clumps at three scales (world space, stable): the outer shell of the crown is ragged and airy, with
+        // holes that show the darker inner foliage and the sky; clumps of lighter new growth and darker old leaves
+        float n1 = vnoise3(wpW * 1.3);
+        float n2 = vnoise3(wpW * 4.1 + 7.0);
+        float n3 = vnoise3(wpW * 11.0 + 3.0);
+        float cluster = 0.5 * n1 + 0.32 * n2 + 0.18 * n3;
+        float outer = smoothstep(0.45, 1.0, in.shell);
+        float thr = mix(0.10, 0.44, outer);
+        cov = smoothstep(thr - 0.06, thr + 0.06, cluster);
+        if (cov < 0.08) discard_fragment();
+        // leaves face every which way: jitter the smooth crown normal so the foliage sparkles in the sun
+        float3 jit = float3(vnoise3(wpW * 3.1), vnoise3(wpW * 3.1 + 13.7), vnoise3(wpW * 3.1 + 27.3)) - 0.5;
+        N = normalize(N + jit);
+        albedo = in.color * (0.55 + 0.9 * cluster);
+        float tip = smoothstep(0.55, 0.9, n2);
+        albedo = mix(albedo, albedo * float3(1.45, 1.35, 0.6), tip * 0.35);
+        // inside of the crown is shaded by the leaves above it
+        ao *= mix(0.5, 1.0, smoothstep(0.30, 0.95, in.shell));
+    } else {
+        // bark: vertical fissures
+        float bark = 0.5 + 0.5 * vnoise2(float2((wpW.x + wpW.z) * 16.0, wpW.y * 1.7));
+        albedo *= 0.55 + 0.7 * bark;
     }
-    float3 col = treeLight(albedo, N, V, in.worldPos, in.ao, sh, in.leaf, f, envMap);
-    return float4(treeFog(col, in.worldPos, f), 1.0);
+    float3 col = treeLight(albedo, N, V, in.worldPos, ao, sh, in.leaf, f, envMap);
+    return float4(treeFog(col, in.worldPos, f), cov);
 }
 
 // Impostor silhouette: irregular crown (blob + noise edge) on a short dark trunk; alpha-to-coverage edge.
@@ -252,8 +277,11 @@ fragment float4 treeImpostorFragment(TreeOut in [[stage_in]],
     float2 q = in.quad;                                        // x −1…1 across, y 0…1 up
     float crownY = mix(0.62, 0.58, oak);
     float2 cq = float2(q.x / mix(0.98, 0.92, oak), (q.y - crownY) / mix(0.36, 0.42, oak));
-    float edge = vnoise2(float2(atan2(cq.y, cq.x) * 2.2 + seed * 40.0, seed * 13.0)) * 0.35 + vnoise2(q * 9.0 + seed * 21.0) * 0.18;
-    float crown = 1.0 - length(cq) + edge - 0.18;
+    float ang = atan2(cq.y, cq.x);
+    // lobed crown: a few big lobes round the rim, finer ragged leaf clumps on top of them
+    float lobes = vnoise2(float2(ang * 2.2 + seed * 40.0, seed * 13.0)) * 0.35 + vnoise2(float2(ang * 5.1 - seed * 23.0, seed * 7.0)) * 0.12;
+    float edge = lobes + vnoise2(q * 9.0 + seed * 21.0) * 0.14 + vnoise2(q * 23.0 + seed * 5.0) * 0.07;
+    float crown = 1.0 - length(cq) + edge - 0.22;
     float trunk = (abs(q.x) < 0.06 && q.y < crownY) ? 1.0 : 0.0;
     float cov = max(smoothstep(-0.04, 0.04, crown), trunk);
     if (cov < 0.02) discard_fragment();
@@ -261,8 +289,60 @@ fragment float4 treeImpostorFragment(TreeOut in [[stage_in]],
     // fake crown normal from the silhouette (lit top, darker underside)
     float3 side = normalize(float3(in.normal.z, 0.0, -in.normal.x) + float3(1e-4, 0.0, 0.0));
     float3 N = normalize(in.normal * 0.6 + side * cq.x * 0.5 + float3(0.0, 1.0, 0.0) * (0.35 + 0.6 * cq.y));
-    float3 albedo = trunk > 0.5 && crown < 0.0 ? float3(0.2, 0.17, 0.14) : in.color * (0.8 + 0.4 * vnoise2(q * 6.0 + seed * 9.0));
-    float ao = 0.55 + 0.45 * clamp(cq.y * 0.5 + 0.6, 0.0, 1.0);
+    // clumped leaf colour: lighter new growth, darker hollows
+    float clump = vnoise2(q * 6.0 + seed * 9.0) * 0.6 + vnoise2(q * 15.0 + seed * 3.0) * 0.4;
+    float3 albedo = trunk > 0.5 && crown < 0.0 ? float3(0.2, 0.17, 0.14) : in.color * (0.62 + 0.8 * clump);
+    float ao = 0.45 + 0.55 * clamp(cq.y * 0.5 + 0.6, 0.0, 1.0);
+    ao *= 0.8 + 0.2 * clump;
     float3 col = treeLight(albedo, N, V, in.worldPos, ao, 1.0, 1.0, f, envMap);
     return float4(treeFog(col, in.worldPos, f), cov);
+}
+
+// ---- soft ground shadow under each tree ----
+// The tree meshes cast nothing into the shadow map, so every tree gets a dappled, sun-stretched shadow decal on the
+// ground (drawn before the trees, alpha-blended darkening, depth-tested but not written).
+struct TreeShadowOut {
+    float4 position [[position]];
+    float2 uv;      // ellipse coordinates: length 1 = the rim
+    float fade;
+    float seed;
+};
+
+vertex TreeShadowOut treeShadowVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                      constant FrameUniforms& f [[buffer(1)]],
+                                      constant TreeParams& g [[buffer(2)]],
+                                      const device float4* gl [[buffer(3)]],
+                                      constant NatureGround& ng [[buffer(4)]]) {
+    TreeShadowOut o;
+    TreeInst t = treeInstance(iid, g, gl, ng);
+    float dist = length(t.root - f.cameraWorld.xz);
+    float fade = 1.0 - smoothstep(g.lod.y * 1.2, g.lod.z * 0.9, dist);
+    if (!t.valid || fade < 0.01) {
+        o.position = float4(0.0, 0.0, -2.0, 1.0);
+        o.uv = float2(0.0); o.fade = 0.0; o.seed = 0.0;
+        return o;
+    }
+    float3 L = normalize(f.lightDir.xyz);
+    float2 away = -L.xz / max(L.y, 0.2);                          // ground offset of the crown's shadow per metre of height
+    float2 aDir = normalize(away + float2(1e-4, 0.0));
+    float2 bDir = float2(-aDir.y, aDir.x);
+    float across = 3.7 * t.scale;
+    float along = across * sqrt(1.0 + dot(away, away));           // a sphere's shadow stretches by 1 / sin(sun elevation)
+    float2 centre = t.root + away * (4.0 * t.scale) * 0.9;
+    float2 c = float2(float(vid & 1u), float((vid >> 1u) & 1u)) * 2.0 - 1.0;
+    float2 corner = centre + aDir * (c.x * along * 1.25) + bDir * (c.y * across * 1.25);
+    NatureSample gs = natureSample(corner, gl, ng);
+    float3 wp = float3(corner.x, gs.y + 0.25, corner.y);
+    o.position = f.viewProj * float4(wp - f.cameraWorld.xyz, 1.0);
+    o.uv = c * 1.25;
+    o.fade = fade;
+    o.seed = t.seed * 40.0;
+    return o;
+}
+
+fragment float4 treeShadowFragment(TreeShadowOut in [[stage_in]]) {
+    float r = length(in.uv);
+    float a = 1.0 - smoothstep(0.30, 1.05, r);
+    float dap = 0.62 + 0.38 * vnoise2(in.uv * 3.3 + in.seed);       // sun speckling through the airy crown
+    return float4(0.0, 0.0, 0.0, a * dap * 0.5 * in.fade);
 }

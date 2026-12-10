@@ -137,8 +137,10 @@ fragment CrashTransOut crashSpriteFragment(CrashSpriteOut in [[stage_in]],
     // billowy shapes: eroded by Perlin-Worley noise drifting with age
     float3 np = float3(in.corner * 0.34 + seed * 7.3, seed * 3.1 + t * (kind == 3 ? 1.6 : 0.35));
     float2 nb = noiseBase(noiseTex, np);
-    float n = nb.r * 0.72 + nb.g * 0.28;
-    float edge = (kind == 3) ? 1.35 : 1.05;
+    // coarse billows plus a finer cauliflower octave (a second read, 2.9× the frequency) so puffs have real structure
+    float2 nb2 = noiseBase(noiseTex, np * 2.9 + float3(3.7, 1.3, 5.1));
+    float n = (nb.r * 0.72 + nb.g * 0.28) * 0.7 + (nb2.r * 0.6 + nb2.g * 0.4) * 0.3;
+    float edge = (kind == 3) ? 1.35 : 1.15;
     float shape = smoothstep(1.0, 0.18, r + (0.55 - n) * edge);
     float dens = shape * (0.55 + 0.9 * n);
 
@@ -147,7 +149,7 @@ fragment CrashTransOut crashSpriteFragment(CrashSpriteOut in [[stage_in]],
         float local = heat * (0.2 + 1.25 * n) * (1.1 - 0.6 * r);
         float hot = smoothstep(0.1, 0.6, local);
         float T = mix(950.0, 2300.0, clamp(local, 0.0, 1.0));
-        float3 fire = blackbodyColor(T) * (0.5 + 22.0 * pow(clamp(local, 0.0, 1.0), 2.4));
+        float3 fire = blackbodyColor(T) * (0.5 + 22.0 * pow(clamp(local, 0.0, 1.0), 2.4)) * (0.7 + 0.6 * nb2.r);
         // soot: grey for methalox (clean), black for kerolox; lit by sun / sky / the fire itself
         float3 smokeAlb = mix(float3(0.62, 0.60, 0.58), float3(0.045, 0.04, 0.038), soot);
         float3 smoke = crashLitGas(smokeAlb, in.corner, r, n, in.worldPos, f);

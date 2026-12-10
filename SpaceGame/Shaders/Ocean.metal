@@ -215,11 +215,9 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     }
 
     // aerial haze, as Terrain.metal (premultiplied: the haze colour is scaled by alpha)
-    float camAlt = max(f.earthUp.w, 0.0);
-    float column = dist * exp(-0.5 * camAlt / 8000.0);
-    float fogO = 1.0 - exp(-column * 0.0015);
-    float3 hz = skyRadiance(normalize(float3(wp.x, 0.0, wp.z) + float3(0.0, 0.03, 0.0)), f.sky.x, f.sky.y, f.sky.z, s);
-    rgb = mix(rgb, hz * alpha, fogO * 0.7);
+    float3 aT = aerialTransmittance(wp, 0.0, f);
+    float3 hz = aerialInscatter(wp, f);
+    rgb = rgb * aT + hz * alpha * (float3(1.0) - aT);
     return float4(rgb, alpha);
 }
 

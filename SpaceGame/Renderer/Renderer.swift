@@ -60,6 +60,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     var grassPipelines: [Int: MTLRenderPipelineState?] = [:]
     var treePipelines: [Int: MTLRenderPipelineState?] = [:]
     var treeImpostorPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var treeShadowPipelines: [Int: MTLRenderPipelineState?] = [:]
     var treeMesh: GPUMesh?
     var shadowPipeline: MTLRenderPipelineState?
     var aoApplyPipeline: MTLRenderPipelineState?
@@ -630,6 +631,17 @@ final class Renderer: NSObject, MTKViewDelegate {
                 var near = TreeParams(grid: Vec4(c.x, c.y, cell, Float(q.treeNear)), misc: tmisc, lod: tlod)
                 var far = TreeParams(grid: Vec4(c.x, c.y, cell, Float(q.treeFar)), misc: tmisc, lod: tlod)
                 enc.setCullMode(.none)
+                // soft ground shadows first (the tree meshes cast none): blended, tested against the ground, not written
+                if let sp = treeShadowPipeline(samples: msaa) {
+                    enc.setRenderPipelineState(sp)
+                    enc.setDepthStencilState(depthLine)
+                    enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                    enc.setVertexBytes(&far, length: MemoryLayout<TreeParams>.stride, index: 2)
+                    enc.setVertexBuffer(natureGroundBuffer, offset: 0, index: 3)
+                    enc.setVertexBytes(&natureG, length: MemoryLayout<NatureGround>.stride, index: 4)
+                    enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: q.treeFar * q.treeFar)
+                    enc.setDepthStencilState(depthWrite)
+                }
                 enc.setRenderPipelineState(tp)
                 enc.setVertexBuffer(tm.vertexBuffer, offset: 0, index: 0)
                 enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)

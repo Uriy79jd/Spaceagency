@@ -246,13 +246,8 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         color += (alb * irr + pre * envBRDFApprox(f0, rough, NoV)) * f.sky.w;
     }
 
-    // aerial haze: PBR.metal's outdoor fog (0.0015 /m, 70 %) scaled by the air density along the ray, so the
-    // ground near the pad matches the site meshes and the planet seen from orbit is not washed out
-    float camAlt = max(f.earthUp.w, 0.0);
-    float avgAlt = 0.5 * (camAlt + max(h, 0.0));
-    float column = dist * exp(-avgAlt / 8000.0);
-    float fogO = 1.0 - exp(-column * 0.0015);
-    float3 hz = skyRadiance(normalize(float3(in.worldPos.x, 0.0, in.worldPos.z) + float3(0.0, 0.03, 0.0)), f.sky.x, f.sky.y, f.sky.z, f.sunDir.xyz);
-    color = mix(color, hz, fogO * 0.7);
+    // aerial perspective (ShaderCommon.h): per-channel extinction by the air along the ray, the sky's horizon colour
+    // scattered in, so far ground melts into the horizon and the planet seen from orbit is not washed out
+    color = aerialPerspective(color, in.worldPos, h, f);
     return float4(color, 1.0);
 }
