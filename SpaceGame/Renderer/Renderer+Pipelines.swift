@@ -117,7 +117,7 @@ extension Renderer {
         noiseReady = true
     }
 
-    private func makeCompute(_ name: String) -> MTLComputePipelineState? {
+    func makeCompute(_ name: String) -> MTLComputePipelineState? {
         guard let f = fn(name) else {
             logOnce("fn." + name, "compute function \(name) missing: kernel skipped")
             return nil

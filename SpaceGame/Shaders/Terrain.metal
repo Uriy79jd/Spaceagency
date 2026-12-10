@@ -115,7 +115,8 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
                                 constant FrameUniforms& f [[buffer(1)]],
                                 constant TerrainParams& tp [[buffer(3)]],
                                 depth2d<float> shadowMap [[texture(0)]],
-                                texturecube<float> envMap [[texture(1)]]) {
+                                texturecube<float> envMap [[texture(1)]],
+                                depth2d<float> treeShadowMap [[texture(6)]]) {
     // pits / trenches below the pad plane: the site meshes provide their walls and floors
     if (inBox(in.worldPos, tp.cut0Min, tp.cut0Max) || inBox(in.worldPos, tp.cut1Min, tp.cut1Max)) discard_fragment();
 
@@ -228,7 +229,7 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         float3 L = normalize(f.lightDir.xyz);
         float NoL = clamp(dot(N, L), 0.0, 1.0);
         if (NoL > 0.0) {
-            float sh = terrainShadow(shadowMap, in.shadowPos, f.misc.x);
+            float sh = min(terrainShadow(shadowMap, in.shadowPos, f.misc.x), treeFarShadow(treeShadowMap, f, in.worldPos, N));   // + tree shadows to the horizon
             float3 H = normalize(L + V);
             float NoH = clamp(dot(N, H), 0.0, 1.0);
             float VoH = clamp(dot(V, H), 0.0, 1.0);

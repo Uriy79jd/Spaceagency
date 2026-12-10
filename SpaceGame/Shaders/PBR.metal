@@ -223,7 +223,8 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
                             texture2d<float> detailTex [[texture(2)]],
                             texture2d<float> padDiff [[texture(3)]],
                             texture2d<float> padNor [[texture(4)]],
-                            texture2d<float> padArm [[texture(5)]]) {
+                            texture2d<float> padArm [[texture(5)]],
+                            depth2d<float> treeShadowMap [[texture(6)]]) {
     constexpr sampler envS(filter::linear, mip_filter::linear);
     constexpr sampler detS(filter::linear, mip_filter::linear, address::repeat);
     // flat site meshes fade out (screen-door dither) as the camera climbs onto the round Earth
@@ -631,6 +632,7 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         if (NoL > 0.0) {
             int taps = f.misc.w > 1.5 ? 16 : (f.misc.w > 0.5 ? 12 : 8);
             float sh = shadowFactor(shadowMap, in.shadowPos, f.misc.x, in.position.xy, taps);
+            sh = min(sh, treeFarShadow(treeShadowMap, f, in.worldPos, N));   // scrub trees (far tree shadow map)
             float3 H = normalize(L + V);
             float NoH = clamp(dot(N, H), 0.0, 1.0);
             float VoH = clamp(dot(V, H), 0.0, 1.0);
