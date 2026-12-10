@@ -118,16 +118,19 @@ jobs:
           }
           shot 01_hangar_raptor 14 -demoScreenshot
           shot 02_firing_sea_level 10 -demoScreenshot -demoFire
-          shot 03_tsr_pad_day 14 -noMenu
-          shot 04_pot_launch_site 14 -explore pad
-          shot 05_pot_first_person 14 -explore pad -firstPerson
+          # the time of day persists between launches: give every shot its own
+          shot 03_tsr_pad_day 14 -noMenu -time 10.6
+          shot 04_pot_launch_site 14 -explore pad -time 10.6
+          shot 05_pot_first_person 14 -explore pad -firstPerson -time 10.6
           shot 06_pot_sunset 14 -explore pad -time 17.12
           shot 07_pot_night 14 -explore pad -time 21
-          shot 08_pot_low_orbit 16 -explore orbit
-          shot 09_whole_earth 16 -explore earth
-          shot 10_the_moon 16 -explore moon
-          shot 11_the_sun 16 -explore sun
-          shot 12_pot_side_view 14 -explore pad -potYaw 1.6
+          shot 08_pot_low_orbit 16 -explore orbit -time 10.6
+          shot 09_whole_earth 16 -explore earth -time 10.6
+          shot 10_the_moon 16 -explore moon -time 10.6
+          shot 11_the_sun 16 -explore sun -time 10.6
+          shot 12_pot_front_view 14 -explore pad -potYaw 3.1 -time 10.6
+          shot 13_pot_underwater 16 -explore pad -potAt 600 1100 -time 12
+          shot 14_pot_at_tower 14 -explore pad -potAt -12 -40 -time 10.6
           ls -la shots
 
       - name: Upload screenshots

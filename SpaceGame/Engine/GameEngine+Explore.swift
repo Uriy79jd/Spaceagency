@@ -97,7 +97,7 @@ extension GameEngine {
             camera.distance = 6
             camera.pitch = 0.12
         case .sun:
-            floatAt(sunWorld, -sunD, Renderer.sunRadius * 3.2)
+            floatAt(sunWorld, -sunD, Renderer.sunRadius * 2.0)
             camera.distance = 6
             camera.pitch = 0.08
         }
@@ -118,6 +118,7 @@ extension GameEngine {
         camera.override = nil
         camera.overrideFov = nil
         camera.minDistance = 2.5
+        camera.floorY = 0.25
         camera.pitchMin = -0.35
         camera.pitchMax = 1.45
         frameCamera()
@@ -142,7 +143,14 @@ extension GameEngine {
         camera.pitchMin = -1.2
         camera.pitchMax = 1.35
         camera.near = 0.05
-        camera.planet = (GameEngine.earthCentreWorld, OrbitFrames.earthRadius)
+        if pot.underwater {
+            // under water the eye may go below the sea surface (it stays above the sea floor)
+            camera.planet = nil
+            camera.floorY = pot.position.y - 0.2
+        } else {
+            camera.planet = (GameEngine.earthCentreWorld, OrbitFrames.earthRadius)
+            camera.floorY = 0.25
+        }
         camera.follow(pot.position + pot.up * 0.9)
     }
 
@@ -249,15 +257,25 @@ extension GameEngine {
         UserDefaults.standard.set(h, forKey: "timeOfDay")
     }
 
-    /// Sky for this frame: the Sun from the time of day, the Moon (TSR scene), the key light, night.
-    func applySky(into f: inout FrameState) {
+    /// Sky for this frame: the Sun from the time of day, the Moon (TSR scene), the key light, night. Day / night is
+    /// the launch site's; once the camera is above the air (15–40 km) the Sun lights everything at full strength
+    /// (night is then just the planet's dark side) and the eye's night adaptation no longer applies.
+    func applySky(into f: inout FrameState, cam: DVec3) {
         let sunD = SkyClock.sunDirection(hours: timeOfDay)
         var moonDir: DVec3? = nil
         if let mw = moonWorld() {
             f.moonCentre = mw
             moonDir = simd_normalize(mw - LaunchPadSite.center)
         }
-        let key = SkyClock.keyLight(sun: sunD, moon: moonDir)
+        var key = SkyClock.keyLight(sun: sunD, moon: moonDir)
+        let camAlt = simd_length(cam - GameEngine.earthCentreWorld) - OrbitFrames.earthRadius
+        let space = smoothstepd(15_000, 40_000, camAlt)
+        if space > 0 {
+            if space > 0.5 { key.direction = sunD }
+            key.intensity = key.intensity + (4.6 * 1.1 - key.intensity) * space
+            key.color = key.color + (SIMD3<Double>(1.0, 0.97, 0.93) - key.color) * space
+            key.night *= 1 - space
+        }
         f.sunDir = sunD
         f.keyLightDir = key.direction
         f.keyLightIntensity = key.intensity

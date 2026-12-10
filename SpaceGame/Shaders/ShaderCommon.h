@@ -331,7 +331,7 @@ inline float3 starLayer(float3 d, float N, float density, float seed, float pixA
     float3 q = sd * N - c;
     if (any(q < float3(0.22)) || any(q > float3(0.78))) return float3(0.0);
     float ang = length(d - sd);
-    float sig = pixAng * 0.65;
+    float sig = pixAng * 0.5;
     float g = exp(-ang * ang / (2.0 * sig * sig));
     if (g < 2e-3) return float3(0.0);
     float u = max(hash31(c + seed + 3.97), 1e-5);
@@ -340,7 +340,7 @@ inline float3 starLayer(float3 d, float N, float density, float seed, float pixA
     float t = hash31(c + seed + 8.31);
     float3 col = blackbodyColor(3300.0 + 7700.0 * pow(t, 1.6));
     col = mix(float3(1.0), col / max(luminance(col), 0.05), 0.55);
-    return col * flux * g * 40.0;
+    return col * flux * g * 18.0;
 }
 
 /// The Milky Way: a ~±8° band round a great circle with a brighter, warmer bulge toward the galactic centre, patchy
@@ -367,8 +367,8 @@ inline float3 milkyWay(float3 d) {
 /// exposure opens up) so faint stars stay pin-points instead of blooming.
 inline float3 spaceBackground(float3 d, float pixAng, float milky, float starGain) {
     float pa = max(pixAng, 2e-4);
-    float3 c = starLayer(d, 70.0, 0.11, 1.7, pa, 4.2);
-    c += starLayer(d, 190.0, 0.07, 7.3, pa, 7.2);
+    float3 c = starLayer(d, 70.0, 0.08, 1.7, pa, 3.4);
+    c += starLayer(d, 190.0, 0.06, 7.3, pa, 6.4);
     c *= starGain;
     c += milkyWay(d) * 0.03 * milky;
     return c;

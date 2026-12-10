@@ -644,7 +644,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setFragmentTexture(shadowMap, index: 0)
                 enc.setFragmentTexture(envSpec, index: 1)          // image-based irradiance, as on the ground
-                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 7, instanceCount: n * n)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 25, instanceCount: n * n)   // 3-blade tufts
                 enc.setCullMode(.back)
             }
             // South-Texas scrub trees: near instanced meshes + far impostors around the camera (skipped high up)
@@ -1022,7 +1022,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // ---------- auto exposure (metered from the HDR image; read back next frame) ----------
         let measured = max(lumBuffer.contents().load(as: Float.self), 1e-4)
         // the eye adapts further at night (moonlit ground, stars); the solar-filter close-up of the Sun stays fixed
-        let maxExp: Float = fs.outdoor ? 2.2 + 13.8 * Float(fs.night) : 2.2
+        let maxExp: Float = fs.outdoor ? 2.2 + 4.8 * Float(fs.night) : 2.2
         var targetExp = clampf((fs.outdoor ? 0.19 : 0.16) / measured, 0.04, maxExp)
         if fu.space.y > 0.5 { targetExp = 2.0 }
         let k: Float = targetExp < exposure ? 0.08 : 0.03

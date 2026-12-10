@@ -221,6 +221,11 @@ final class GameEngine {
         if let i = args.firstIndex(of: "-time"), i + 1 < args.count, let h = Double(args[i + 1]) { setTimeOfDay(h) }
         if let i = args.firstIndex(of: "-explore"), i + 1 < args.count, let spot = ExploreSpot(rawValue: args[i + 1]) {
             openExplore(spot)
+            if let j = args.firstIndex(of: "-potAt"), j + 2 < args.count, let x = Double(args[j + 1]), let z = Double(args[j + 2]) {
+                pot.reset(at: LaunchPadSite.center + DVec3(x, 0, z))
+                camera.frame = GameEngine.upFrame(pot.up)
+                camera.yaw = behindYaw()
+            }
             if args.contains("-firstPerson") { camera.distance = 0.7 }
             if let j = args.firstIndex(of: "-potYaw"), j + 1 < args.count, let y = Double(args[j + 1]) { camera.yaw += y }
         }

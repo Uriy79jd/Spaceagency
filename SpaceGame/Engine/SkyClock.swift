@@ -61,10 +61,10 @@ enum SkyClock {
         let night = 1 - smoothstepd(-0.18, -0.02, s)
         var key = KeyLight(direction: sun, intensity: sunI, color: sunColor, night: night)
         if let m = moon, m.y > -0.02 {
-            // moonlight: phase = illuminated fraction (1 − cos elongation) / 2; brightened ×~40 over the real
-            // 1 : 400,000 so a moonlit night is dark but readable after the eye (exposure) adapts
+            // moonlight: phase = illuminated fraction (1 − cos elongation) / 2; brightened over the real
+            // 1 : 400,000 so a moonlit night is dark and blue but readable once the eye (exposure) adapts
             let frac = (1 - simd_dot(sun, m)) * 0.5
-            let moonI = 4.6 * 0.015 * frac * smoothstepd(-0.02, 0.08, m.y) * night
+            let moonI = 4.6 * 0.008 * frac * smoothstepd(-0.02, 0.08, m.y) * night
             if moonI > sunI {
                 key = KeyLight(direction: m, intensity: moonI, color: SIMD3<Double>(0.74, 0.82, 1.0), night: night)
             }

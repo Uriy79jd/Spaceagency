@@ -454,8 +454,8 @@ final class PotWalker {
             out.append((PotMesh.glove, fore * T(0, -0.215, 0)))
         }
         // head inside the helmet (hidden in first person: the camera sits there)
-        out.append((PotMesh.collar, body * T(0, 0.99, 0)))
         if !firstPerson {
+            out.append((PotMesh.collar, body * T(0, 0.99, 0)))
             let head = body * T(0, 1.13, 0.03) * Ry(Float(headYaw)) * Rx(-0.05 * sinf(Float(time) * 0.53))
             out.append((PotMesh.head, head))
             out.append((PotMesh.beak, head))

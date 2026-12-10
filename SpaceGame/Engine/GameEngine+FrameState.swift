@@ -49,7 +49,7 @@ extension GameEngine {
         let cam = camera.eye
         f.cameraWorld = cam
         f.view = camera.viewMatrixRelative()
-        applySky(into: &f)                                // time of day, the Moon, key light (GameEngine+Explore)
+        applySky(into: &f, cam: cam)                      // time of day, the Moon, key light (GameEngine+Explore)
         let (alt, vac) = GameUIModel.altitude(forSlider: ui.altitudeSlider)
         f.altitude = alt
         f.vacuum = vac

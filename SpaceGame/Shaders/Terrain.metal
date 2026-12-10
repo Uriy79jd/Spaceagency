@@ -196,12 +196,19 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
             float dFence = length(max(dq, 0.0)) + min(max(dq.x, dq.y), 0.0);
             float flats = 1.0 - smoothstep(40.0, 190.0, dFence + (dA.x - 0.5) * 70.0 + (macro - 0.5) * 90.0);
             float clump = smoothstep(0.52, 0.66, fbm2(lp * 0.045, 3) + dA.x * 0.25) * smoothstep(-20.0, 60.0, dFence);
-            float3 flatSand = mix(float3(0.80, 0.74, 0.60), float3(0.72, 0.66, 0.52), smoothstep(0.3, 0.7, dA.x)) * mix(1.0, 0.94, macro);
+            // compacted tidal-flat sand: grey-tan, damp darker patches, salt-white crust, fine speckle and ripples
+            float3 flatSand = mix(float3(0.66, 0.61, 0.50), float3(0.57, 0.53, 0.43), smoothstep(0.3, 0.7, dA.x)) * mix(1.0, 0.92, macro);
+            float dampP = smoothstep(0.52, 0.72, fbm2(lp * 0.06 + 3.0, 3) + (dA.x - 0.5) * 0.2);
+            flatSand = mix(flatSand, float3(0.44, 0.41, 0.34), dampP * 0.7);
+            float crust = smoothstep(0.66, 0.8, fbm2(lp * 0.21 + 9.0, 3)) * (1.0 - dampP);
+            flatSand = mix(flatSand, float3(0.78, 0.76, 0.70), crust * 0.45);
+            flatSand *= 0.9 + 0.2 * vnoise2(lp * 7.0);
             float tracks = (1.0 - smoothstep(0.0, 1.2, abs(fract((lp.x + lp.y * 0.3) / 9.0) - 0.5) * 9.0 - 0.6)) * (1.0 - smoothstep(-5.0, 40.0, dFence)) * 0.12;
             flatSand *= 1.0 - tracks;
             float3 scrubGreen = mix(float3(0.21, 0.27, 0.11), float3(0.30, 0.31, 0.16), dA.x);
             alb = mix(alb, mix(flatSand, scrubGreen, clump * 0.85), flats);
             rough = mix(rough, 0.9, flats);
+            bump = mix(bump, 0.75, flats);
         }
         // sand: the pad's dunes + beach, and a beach strip on every other coast
         float sandy = padW > 0.5 ? smoothstep(214.0, 232.0, xd) : 1.0 - smoothstep(1.5, 6.0, h + dA.x * 3.0);

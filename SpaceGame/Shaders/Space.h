@@ -49,7 +49,7 @@ inline float3 sunSpin(float3 n, float time) {
 inline float sunActivity(float3 p) {
     float lat = abs(p.y);
     float belt = smoothstep(0.06, 0.16, lat) * (1.0 - smoothstep(0.45, 0.60, lat));
-    return smoothstep(0.55, 0.68, fbm3(p * 4.0 + 13.1, 3)) * belt;
+    return smoothstep(0.50, 0.62, fbm3(p * 4.0 + 13.1, 3)) * belt;
 }
 
 /// Flare envelope of the active region at p: each region (cells of ~1/4 R☉) flares on its own clock, a sharp rise
@@ -86,8 +86,8 @@ inline float3 sunPhotosphere(float3 n, float mu, float foot, float time, float c
     float act = sunActivity(p);
     if (act > 0.01) {
         float sn = vnoise3(p * 38.0 + 5.3) * 0.62 + vnoise3(p * 95.0 + 1.1) * 0.38;
-        float pen = act * smoothstep(0.60, 0.67, sn);
-        float umb = act * smoothstep(0.71, 0.76, sn);
+        float pen = act * smoothstep(0.57, 0.64, sn);
+        float umb = act * smoothstep(0.68, 0.73, sn);
         float fil = vnoise3(p * 900.0) * 0.5 + vnoise3(p * 2100.0) * 0.5;
         col *= mix(1.0, 0.70 + 0.12 * fil * (1.0 - smoothstep(0.004, 0.02, foot)), pen);
         col = mix(col, base * float3(0.12, 0.08, 0.05), umb);
@@ -115,14 +115,14 @@ inline float3 sunAboveLimb(float3 e, float hR, float time) {
     // chromosphere: thin pink-red Hα rim (2,000–5,000 km) frayed by spicules
     float spic = vnoise3(p * 420.0 + float3(0.0, time * 0.05, 0.0));
     float chromoH = 0.003 + 0.004 * spic;
-    c += float3(1.0, 0.30, 0.26) * exp(-hpos / chromoH) * 0.10 * step(-0.004, hR);
+    c += float3(1.0, 0.30, 0.26) * exp(-hpos / chromoH) * 0.22 * step(-0.004, hR);
     // prominences: big arching clouds of Hα (tens of thousands of km) at a few places round the limb, flowing slowly
     float site = smoothstep(0.56, 0.70, fbm3(p * 3.0 + 7.7, 3));
     if (site > 0.01 && hR > -0.002) {
         float tall = 0.03 + 0.11 * vnoise3(p * 6.0 + 2.0);
         float n = fbm3(p * 55.0 + float3(0.0, hpos * 35.0 - time * 0.02, 0.0), 3);
         float body = smoothstep(0.46, 0.72, n) * (1.0 - smoothstep(tall * 0.55, tall, hpos));
-        c += float3(1.0, 0.32, 0.28) * body * site * 0.08;
+        c += float3(1.0, 0.32, 0.28) * body * site * 0.25;
     }
     // flare loops and eruptions over active regions: a bright arcade after the flash, and sometimes a blob of
     // prominence material thrown outward
@@ -134,11 +134,11 @@ inline float3 sunAboveLimb(float3 e, float hR, float time) {
             float loopH = 0.02 + 0.03 * seed;
             float arc = abs(sin((p.x + p.z) * 160.0 + seed * 30.0));
             float loops = smoothstep(0.75, 1.0, arc) * (1.0 - smoothstep(loopH * 0.7, loopH, hpos)) * step(0.0, hR);
-            c += float3(1.0, 0.55, 0.40) * loops * env * act * 0.5;
+            c += float3(1.0, 0.55, 0.40) * loops * env * act * 0.8;
             float tt = (1.0 - env) * 0.25 + hpos;
             float blobH = (0.05 + 0.6 * (1.0 - env)) * step(0.7, seed);
             float blob = exp(-pow((hpos - blobH) / 0.03, 2.0)) * smoothstep(0.45, 0.7, vnoise3(p * 25.0 + tt * 4.0));
-            c += float3(1.0, 0.35, 0.3) * blob * act * 0.06;
+            c += float3(1.0, 0.35, 0.3) * blob * act * 0.2;
         }
     }
     // corona: steep fall-off (K corona ~ r^-6 close in, gentler farther out), helmet streamers near the equator,
@@ -149,7 +149,7 @@ inline float3 sunAboveLimb(float3 e, float hR, float time) {
     float streamers = 0.55 + 0.9 * eq * smoothstep(0.35, 0.85, vnoise3(p * 5.0 + 1.3));
     float plumes = (1.0 - eq) * (0.6 + 0.4 * vnoise3(p * 40.0));
     float rays = 0.8 + 0.4 * vnoise3(p * 60.0);
-    c += float3(0.94, 0.96, 1.0) * base * (streamers + plumes) * rays * 0.05 * step(-0.002, hR);
+    c += float3(0.94, 0.96, 1.0) * base * (streamers + plumes) * rays * 0.07 * step(-0.002, hR);
     return c;
 }
 
@@ -179,7 +179,9 @@ inline float4 sunSphere(float3 d, constant FrameUniforms& f, float3 trans, float
             float3 n = normalize(d * t - oc);
             float foot = pAng * t / R;
             cov = 1.0 - smoothstep(1.0 - aa, 1.0, pR);
-            col += sunPhotosphere(n, mu, foot, f.sky.z, close) * 1500.0 * filt * cov;
+            // close up, the solar filter's warm yellow-orange cast (as in filtered white-light photographs)
+            float3 tint = mix(float3(1.0), float3(1.25, 0.86, 0.46), close);
+            col += sunPhotosphere(n, mu, foot, f.sky.z, close) * tint * 1500.0 * filt * cov;
         }
         if (close > 0.001 && pR > 0.9 && pR < 6.0) {
             float3 e = normalize(d * (dist * cosA) - oc);

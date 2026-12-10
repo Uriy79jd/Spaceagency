@@ -44,7 +44,14 @@ vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     float2 cellPos = g.grid.xy + (float2(float(ix), float(iz)) - float(n) * 0.5) * cell;
     float2 cellId = floor(cellPos / cell + 0.5);
     float r1 = hash21(cellId), r2 = hash21(cellId + 17.3), r3 = hash21(cellId + 41.7), r4 = hash21(cellId + 73.1);
-    float2 root = cellPos + (float2(r1, r2) - 0.5) * cell;
+    // a tuft of three blades per cell, drawn as one triangle strip (degenerate joins: 7 + 2 + 7 + 2 + 7 = 25 vertices)
+    uint blade = vid < 8u ? 0u : (vid < 17u ? 1u : 2u);
+    uint lv = blade == 0u ? min(vid, 6u) : (blade == 1u ? (vid <= 8u ? 0u : min(vid - 9u, 6u)) : (vid <= 17u ? 0u : min(vid - 18u, 6u)));
+    float fb = float(blade);
+    float2 root = cellPos + (float2(r1, r2) - 0.5) * cell
+                + (blade == 0u ? float2(0.0) : float2(hash21(cellId + fb * 3.1) - 0.5, hash21(cellId + fb * 5.7) - 0.5) * 0.14);
+    r4 = fract(r4 + fb * 0.37);
+    r3 = fract(r3 + fb * 0.61);
     // LOD: blades shrink to nothing toward the edge of the patch; culled on concrete
     float2 cam = f.cameraWorld.xz;
     float dist = length(root - cam);
@@ -72,8 +79,8 @@ vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
         return o;
     }
     // blade: 7-vertex strip, 3 segments + tip
-    uint seg = vid / 2;                 // 0..3
-    float side = (vid & 1u) == 0u ? -1.0 : 1.0;
+    uint seg = lv / 2;                  // 0..3
+    float side = (lv & 1u) == 0u ? -1.0 : 1.0;
     float t = min(float(seg) / 3.0, 1.0);
     float width = (0.018 + 0.02 * r4) * (1.0 - t * 0.85) * (1.0 + 1.5 * smoothstep(8.0, 30.0, dist));   // wider far away (fills)
     if (seg >= 3) width = 0.0;
