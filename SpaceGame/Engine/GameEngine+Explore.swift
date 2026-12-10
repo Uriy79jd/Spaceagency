@@ -191,6 +191,12 @@ extension GameEngine {
             if simd_length(pot.position - m) < 6.0e7 { pot.position += m - last }
         }
         lastMoonWorld = moonNow
+        if potHoverDemo, pot.realm == .earth {
+            let ec = GameEngine.earthCentreWorld
+            let n = simd_normalize(pot.position - ec)
+            let alt = simd_length(pot.position - ec) - PlanetSurface.surfaceRadius(n)
+            potUp = alt < 5 || simd_dot(pot.velocity, n) < -1.5
+        }
         let up = pot.up
         var fwd = exploreViewDir
         fwd -= up * simd_dot(fwd, up)

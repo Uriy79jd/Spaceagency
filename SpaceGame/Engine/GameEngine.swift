@@ -173,6 +173,7 @@ final class GameEngine {
     var potJumpRequest = false
     var potFirstPerson = false
     var lastMoonWorld: DVec3? = nil
+    var potHoverDemo = false                     // screenshot argument -potJet: hover ~5 m up on the jetpack
     var timeOfDay: Double = UserDefaults.standard.object(forKey: "timeOfDay") as? Double ?? SkyClock.defaultHours
 
     // demo / screenshot mode
@@ -227,6 +228,7 @@ final class GameEngine {
                 camera.yaw = behindYaw()
             }
             if args.contains("-firstPerson") { camera.distance = 0.7 }
+            potHoverDemo = args.contains("-potJet")
             if let j = args.firstIndex(of: "-potYaw"), j + 1 < args.count, let y = Double(args[j + 1]) { camera.yaw += y }
         }
         // one shared music player for the whole game (Ren 2026-12-02): starts here, never stopped by a scene change

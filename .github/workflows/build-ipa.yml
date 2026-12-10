@@ -131,6 +131,7 @@ jobs:
           shot 12_pot_front_view 14 -explore pad -potYaw 3.1 -time 10.6
           shot 13_pot_underwater 16 -explore pad -potAt 600 1100 -time 12
           shot 14_pot_at_tower 14 -explore pad -potAt -12 -40 -time 10.6
+          shot 15_pot_jetpack 14 -explore pad -potJet -potYaw 1.2 -time 10.6
           ls -la shots
 
       - name: Upload screenshots
