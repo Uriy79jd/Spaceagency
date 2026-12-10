@@ -83,6 +83,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     var debrisMeshes: [Int: (GPUMesh, Bool)] = [:]
     var compositePipeline: MTLRenderPipelineState?
     var compositeDrawablePipeline: MTLRenderPipelineState?
+    var compositeEDRPipeline: MTLRenderPipelineState?    // same composite into the rgba16Float EDR drawable (Renderer+HDR)
     var transCompositePipeline: MTLRenderPipelineState?
     var cloudPipeline: MTLRenderPipelineState?
     var particleSpawnPipeline: MTLComputePipelineState?
@@ -213,6 +214,14 @@ final class Renderer: NSObject, MTKViewDelegate {
     var gpuTimeLatest: Double = 0
     var frameMsAvg: Double = 16.7
 
+    // display output (Renderer+HDR): set by MetalView (UIKit); without them the renderer stays SDR
+    /// The view's screen: potential and current EDR headroom (× SDR white). Read once per frame.
+    var displayHeadroom: (() -> (potential: Float, current: Float))?
+    /// Switch the view's CAMetalLayer between EDR (true: extended-linear Display P3) and SDR (false).
+    var applyDisplayMode: ((Bool) -> Void)?
+    var edrActive = false
+    var edrHeadroom: Float = 1
+
     /// Optional features switched off because a resource failed to build (logged once each). Read on the main
     /// thread only (setup / draw).
     var disabledFeatures: Set<String> = []
@@ -316,6 +325,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let wantFPS = min((busy && thermalCap > 0) || fs.lastInteraction > now - 3 || engine.ui.menuStage != nil ? 60 : 30,
                           GameSettings.fpsCap)
         if view.preferredFramesPerSecond != wantFPS { view.preferredFramesPerSecond = wantFPS }
+        let display = updateDisplayOutput(view)                // EDR / SDR drawable for this frame (Renderer+HDR)
 
         guard let cb = queue.makeCommandBuffer() else { inFlight.signal(); return }
         let sem = inFlight
@@ -982,8 +992,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         let bloomTex: MTLTexture? = bloomUp.first ?? bloomDown.first
 
         // ---------- composite (→ LDR → FXAA, or straight to the drawable when FXAA is off) ----------
+        let drawableFormat = view.colorPixelFormat
         var cpar = CompositeParams(p: Vec4(exposure, 0.9, Float(fs.time.truncatingRemainder(dividingBy: 1000)), 1.0),
-                                   q: Vec4(Float(max(bloomDown.count, 1)) * 0.5, 0.35, q.fxaa ? 1 : 0, 0.75))
+                                   q: Vec4(Float(max(bloomDown.count, 1)) * 0.5, 0.35, q.fxaa ? 1 : 0, 0.6))
+        cpar.s = displayParams(display, drawableFormat: drawableFormat)
         // sun flare: project the sun DIRECTION (w = 0, a point at infinity); off when behind the camera or well off-screen
         let sunClip = fu.viewProj * Vec4(fu.sunDir.x, fu.sunDir.y, fu.sunDir.z, 0)
         if outdoor, sunClip.w > 1e-4 {
@@ -996,7 +1008,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         // FXAA needs both the LDR composite and the FXAA pass; without either, composite straight to the drawable
         let useFXAA = (q.fxaa || isSimulator) && compositePipeline != nil && fxaaPipeline != nil
+            && drawableFormat == Renderer.sdrDrawableFormat
         if useFXAA {
+            var sdr = cpar
+            sdr.s.x = 0
             let cp = MTLRenderPassDescriptor()
             cp.colorAttachments[0].texture = ldr
             cp.colorAttachments[0].loadAction = .dontCare
@@ -1006,7 +1021,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentTexture(hdr, index: 0)
                 enc.setFragmentTexture(bloomTex, index: 1)
                 enc.setFragmentTexture(distort, index: 2)
-                enc.setFragmentBytes(&cpar, length: MemoryLayout<CompositeParams>.stride, index: 0)
+                enc.setFragmentBytes(&sdr, length: MemoryLayout<CompositeParams>.stride, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 enc.endEncoding()
             }
@@ -1021,7 +1036,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     enc.setFragmentTexture(ldr, index: 0)
                     enc.setFragmentBytes(&p, length: MemoryLayout<Vec4>.stride, index: 0)
                     enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-                } else if let pso = compositeDrawablePipeline {
+                } else if let pso = drawablePipeline(for: drawableFormat) {
                     enc.setRenderPipelineState(pso)
                     enc.setFragmentTexture(hdr, index: 0)
                     enc.setFragmentTexture(bloomTex, index: 1)

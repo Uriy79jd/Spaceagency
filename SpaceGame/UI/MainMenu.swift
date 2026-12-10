@@ -171,6 +171,7 @@ struct SettingsView: View {
     @Environment(\.uiScale) private var s
     @AppStorage(GameSettings.Key.quality) private var quality = "auto"
     @AppStorage(GameSettings.Key.fpsCap) private var fpsCap = 60
+    @AppStorage(GameSettings.Key.hdr) private var hdr = true
     @AppStorage(GameSettings.Key.music) private var music = 0.6
     @AppStorage(GameSettings.Key.sfx) private var sfx = 1.0
     @AppStorage(GameSettings.Key.haptics) private var haptics = true
@@ -199,6 +200,9 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 9 * s) {
                             section("Graphics quality")
                             SegmentedPills(options: ["Auto", "Low", "Mid", "High"], selected: qualities.firstIndex(of: quality) ?? 0) { quality = qualities[$0] }
+                            ToggleRow(title: "HDR", isOn: $hdr)
+                            Text(hdrNote)
+                                .font(Theme.body(7.5 * s)).foregroundColor(Theme.inkSoft).fixedSize(horizontal: false, vertical: true)
                             section("Frame rate cap")
                             SegmentedPills(options: ["30 fps", "60 fps"], selected: fpsCap == 30 ? 0 : 1) { fpsCap = $0 == 0 ? 30 : 60 }
                             section("Sound")
@@ -241,6 +245,14 @@ struct SettingsView: View {
     }
 
     private func section(_ t: String) -> some View { SectionLabel(text: t) }
+
+    /// Caption under the HDR toggle: what it does here (the renderer decides per frame, Renderer+HDR).
+    private var hdrNote: String {
+        if GameSettings.displayPotentialHeadroom <= 1.05 { return "This display shows standard range only." }
+        if !hdr { return "Standard range: highlights stop at white." }
+        if ProcessInfo.processInfo.isLowPowerModeEnabled { return "Paused in Low Power Mode." }
+        return quality == "low" ? "Not used on Low quality." : "Engine flames, the sun and reentry glow shine brighter than white."
+    }
 
     private func slider(_ title: String, _ v: Binding<Double>, range: ClosedRange<Double> = 0...1, apply: @escaping (Double) -> Void) -> some View {
         SliderRow(title: title,

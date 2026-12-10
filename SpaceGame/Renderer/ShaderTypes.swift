@@ -160,10 +160,12 @@ struct SSAOParams {
     var p = Vec4.zero
 }
 
+/// Mirrors CompositeParams in Shaders/Post.metal (4 × float4 = 64 B).
 struct CompositeParams {
     var p = Vec4.zero
     var q = Vec4.zero
     var r = Vec4.zero   // sun flare: xy sun uv (y down), z flare gain (0 = off-screen / behind), w aspect (w / h)
+    var s = Vec4.zero   // display: x 0 SDR / 1 EDR, y EDR headroom, z AgX look (0 base, 1 punchy), w AgX pre-exposure
 }
 
 /// Mirrors TemporalParams in Shaders/Post.metal.

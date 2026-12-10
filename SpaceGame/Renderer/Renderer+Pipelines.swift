@@ -196,7 +196,8 @@ extension Renderer {
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
-            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+            // alpha = scene mask (Post.metal composite): UI lines clear it, so EDR never lifts them above UI white
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         }
         orbitLinePipelines[samples] = p
         return p
@@ -211,7 +212,8 @@ extension Renderer {
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             // premultiplied alpha: thin translucent lines (Juno), not additive glow
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+            // alpha = scene mask (see orbitLinePipeline): ring coverage clears it
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         }
         ringPipelines[samples] = p
         return p
@@ -373,6 +375,7 @@ extension Renderer {
                                         depth: .invalid, configure: transBlend)
         compositePipeline = makeRender("fullscreenVertex", "compositeFragment", colors: [.rgba8Unorm], depth: .invalid)
         compositeDrawablePipeline = makeRender("fullscreenVertex", "compositeFragment", colors: [.bgra8Unorm], depth: .invalid)
+        compositeEDRPipeline = makeRender("fullscreenVertex", "compositeFragment", colors: [Renderer.edrDrawableFormat], depth: .invalid)
         particleSpawnPipeline = makeCompute("particleSpawn")
         particleUpdatePipeline = makeCompute("particleUpdate")
         natureGroundPipeline = makeCompute("natureGroundKernel")
@@ -428,6 +431,7 @@ extension Renderer {
             ("volumetric noise", noiseBasePipeline != nil && noiseDetailPipeline != nil),
             ("material detail", materialDetailPipeline != nil),
             ("fxaa", fxaaPipeline != nil && compositePipeline != nil),
+            ("edr output", compositeEDRPipeline != nil),
             ("environment map", envGenPipeline != nil && envPrefilterPipeline != nil),
             ("auto exposure", lumPipeline != nil),
             ("bloom", bloomDownPipeline != nil && bloomUpPipeline != nil),
