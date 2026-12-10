@@ -198,8 +198,12 @@ extension Renderer {
             }
         }
         let altKm = altitude / 1000
+        // the time of day moves the Sun: re-light the environment when it has moved by more than ~1°
+        let sunMoved = simd_dot(Renderer.sunDirection, lastEnvSun) < 0.99985
         let changed = lastEnvAltitude < 0 || abs(altKm - lastEnvAltitude) > 0.8 || vacuum != lastEnvVacuum || outdoor != lastEnvOutdoor
+            || sunMoved
         guard changed, let base = envBase, let gen = envGenPipeline, let pre = envPrefilterPipeline else { return }
+        lastEnvSun = Renderer.sunDirection
         lastEnvAltitude = altKm
         lastEnvVacuum = vacuum
         lastEnvOutdoor = outdoor

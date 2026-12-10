@@ -166,6 +166,27 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         alb = mix(alb, scrub * 1.1, smoothstep(40.0, 300.0, h) * 0.6);
         alb = mix(alb, alpine, smoothstep(900.0, 1800.0, h));            // darker montane forest / meadow
         bump = 0.35;
+        // continental-scale land cover, the way the planet looks from altitude: deserts in the subtropical belts,
+        // steppe, grassland, dark forest and boreal forest by climate + large-scale noise (~1,000 km down to ~60 km),
+        // blended in away from the launch site so the Texas coast stays as it is
+        {
+            float big = fbm3(n * 9.0 + 4.2, 4);
+            float mid = fbm3(n * 60.0 + 1.3, 3);
+            float aLat = abs(sinLat);
+            float desertBelt = exp(-pow((aLat - 0.42) / 0.13, 2.0));
+            float tropics = exp(-pow(aLat / 0.2, 2.0));
+            float wetness = clamp(0.5 + (big - 0.5) * 1.9 + (mid - 0.5) * 0.7 - 0.6 * desertBelt + 0.4 * tropics, 0.0, 1.0);
+            float3 desertC = mix(float3(0.60, 0.46, 0.30), float3(0.72, 0.60, 0.42), mid);
+            float3 steppeC = float3(0.36, 0.32, 0.20);
+            float3 grassC = float3(0.21, 0.25, 0.11);
+            float3 forestC = mix(float3(0.06, 0.11, 0.045), float3(0.05, 0.085, 0.06), smoothstep(0.6, 0.85, aLat));
+            float3 biome = mix(desertC, steppeC, smoothstep(0.12, 0.32, wetness));
+            biome = mix(biome, grassC, smoothstep(0.32, 0.52, wetness));
+            biome = mix(biome, forestC, smoothstep(0.55, 0.80, wetness));
+            biome *= 0.85 + 0.3 * dA.x;
+            float padDist = sqrt(psPadDist2(n)) * tp.earth.w;
+            alb = mix(alb, biome, smoothstep(20000.0, 150000.0, padDist) * 0.9);
+        }
         // Boca Chica around the TSR launch complex (Renderer/Pad, fence x −100…158, z −62…54 in the pad frame): pale
         // compacted sand flats with tyre tracks inside and ~150 m around the fence, broken by low green dune-scrub
         // clumps that thicken outward (ref frost_ref_ren.png)

@@ -49,6 +49,7 @@ extension GameEngine {
         let cam = camera.eye
         f.cameraWorld = cam
         f.view = camera.viewMatrixRelative()
+        applySky(into: &f)                                // time of day, the Moon, key light (GameEngine+Explore)
         let (alt, vac) = GameUIModel.altitude(forSlider: ui.altitudeSlider)
         f.altitude = alt
         f.vacuum = vac
@@ -157,6 +158,7 @@ extension GameEngine {
                     i < tsrCraftSegs.count ? (plasmaSegHeat[tsrCraftSegs[i]] ?? -1) : -1
                 }
             }
+            exploreFrame(into: &f, cam: cam)              // Pot + his shadows (GameEngine+Explore)
             return f
         }
         if let e = engineEntity, let s = sim {

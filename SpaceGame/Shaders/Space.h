@@ -1,0 +1,380 @@
+#pragma once
+#include "ShaderCommon.h"
+
+// Space.h — the bodies the sky pass draws as real spheres (included by PBR.metal only):
+//  - the Sun: limb darkening per channel (stronger in blue), supergranulation (~35,000 km) and granulation (~1,000 km,
+//    bright cells in dark lanes), sunspots in the activity belts (umbra ~3,700 K vs 5,700 K → ~10 % and red-brown,
+//    lighter filamentary penumbra), faculae near the limb, flares (sudden twin ribbons over the spots) and, off the
+//    limb, the pink Hα chromosphere with spicules, prominences, flare loops / eruptions and the pearly corona with
+//    helmet streamers and polar plumes. Close up the view is filtered (×1/4000) like a solar telescope, otherwise
+//    nothing could be seen.
+//  - the Moon: the real near-side maria (positions / sizes from the lunar atlas) and bright craters (Tycho and
+//    Copernicus with ray systems, Aristarchus, Kepler; dark-floored Plato and Grimaldi), procedural craters at three
+//    scales, Lommel–Seeliger reflectance (no limb darkening, flat full Moon) with the opposition surge, earthshine.
+//    Albedo ~0.07 (maria) to ~0.15 (highlands), ~0.18 brightest craters; tidally locked (near side faces the Earth).
+//  - the cloud shell seen from high up (above ~12 km the volumetric cloud pass hands over to it).
+// References: NASA MSFC solar physics, Tatum "Stellar Atmospheres" (limb darkening u ≈ 0.56 at 600 nm), Sky &
+// Telescope (prominences: Hα red, ~1/1000 of the photosphere), NASA eclipse pages (corona: milky white, streamers /
+// polar plumes within ~2 R☉), lunar albedo tables.
+
+// ---------- cellular noise (granulation) ----------
+inline float2 worley3(float3 p) {
+    float3 i = floor(p);
+    float3 fr = fract(p);
+    float f1 = 8.0, f2 = 8.0;
+    for (int z = -1; z <= 1; z++) {
+        for (int y = -1; y <= 1; y++) {
+            for (int x = -1; x <= 1; x++) {
+                float3 g = float3(float(x), float(y), float(z));
+                float3 c = i + g;
+                float3 o = float3(hash31(c), hash31(c + 19.19), hash31(c + 47.47));
+                float3 r = g + o - fr;
+                float dd = dot(r, r);
+                if (dd < f1) { f2 = f1; f1 = dd; } else if (dd < f2) { f2 = dd; }
+            }
+        }
+    }
+    return sqrt(float2(f1, f2));
+}
+
+// ---------- the Sun ----------
+/// Solar surface point `n` (unit, the Sun's frame) rotated by the Sun's slow spin (features drift over minutes).
+inline float3 sunSpin(float3 n, float time) {
+    float a = time * 0.0015;
+    float c = cos(a), s = sin(a);
+    return float3(c * n.x + s * n.z, n.y, -s * n.x + c * n.z);
+}
+
+/// Active-region field (0..1) and the activity belts (sunspots live 5–35° from the equator).
+inline float sunActivity(float3 p) {
+    float lat = abs(p.y);
+    float belt = smoothstep(0.06, 0.16, lat) * (1.0 - smoothstep(0.45, 0.60, lat));
+    return smoothstep(0.55, 0.68, fbm3(p * 4.0 + 13.1, 3)) * belt;
+}
+
+/// Flare envelope of the active region at p: each region (cells of ~1/4 R☉) flares on its own clock, a sharp rise
+/// (seconds) and a slower decay (tens of seconds) — game-speed, real flares take minutes.
+inline float sunFlareEnvelope(float3 p, float time, thread float& seed) {
+    float3 cell = floor(p * 4.0);
+    seed = hash31(cell + 3.3);
+    float period = 45.0 + 70.0 * seed;
+    float tt = fract(time / period + seed) * period;
+    return smoothstep(0.0, 2.5, tt) * exp(-tt / 9.0) * step(0.35, seed);
+}
+
+/// Photosphere radiance relative to the disk centre (1 = centre of the quiet Sun). mu = cos(emergence), foot = pixel
+/// footprint on the Sun in solar radii, close = 0 far away … 1 close up.
+inline float3 sunPhotosphere(float3 n, float mu, float foot, float time, float close) {
+    float3 u = float3(0.50, 0.62, 0.78);                       // limb darkening, red → blue (stronger in blue)
+    float3 base = (float3(1.0) - u * (1.0 - mu)) * float3(1.0, 0.97, 0.92);
+    if (close < 0.001) return base;
+    float3 p = sunSpin(n, time);
+    float bright = 0.97 + 0.06 * vnoise3(p * 22.0);            // supergranulation network (~35,000 km)
+    // granulation (~1,000 km = 0.0014 R☉): bright convection cells, dark intergranular lanes (~15 % contrast),
+    // boiling over ~minutes; mesogranular mottling takes over when the granules are below a pixel
+    float gv = 1.0 - smoothstep(0.0008, 0.003, foot);
+    if (gv > 0.01) {
+        float2 w = worley3(p * 700.0 + float3(0.0, time * 0.01, 0.0));
+        float lane = smoothstep(0.0, 0.22, w.y - w.x);
+        bright *= mix(1.0, 0.80 + 0.26 * lane - 0.06 * w.x, gv);
+    }
+    float mv = (1.0 - smoothstep(0.004, 0.03, foot)) * (1.0 - gv);
+    bright *= mix(1.0, 0.94 + 0.12 * vnoise3(p * 160.0), mv);
+    float3 col = base * bright;
+    // sunspots: penumbra (~75 %, radial filaments) round a dark red-brown umbra (Planck ratio 3,700 / 5,700 K at
+    // 650 / 550 / 450 nm ≈ 0.12 / 0.08 / 0.05)
+    float act = sunActivity(p);
+    if (act > 0.01) {
+        float sn = vnoise3(p * 38.0 + 5.3) * 0.62 + vnoise3(p * 95.0 + 1.1) * 0.38;
+        float pen = act * smoothstep(0.60, 0.67, sn);
+        float umb = act * smoothstep(0.71, 0.76, sn);
+        float fil = vnoise3(p * 900.0) * 0.5 + vnoise3(p * 2100.0) * 0.5;
+        col *= mix(1.0, 0.70 + 0.12 * fil * (1.0 - smoothstep(0.004, 0.02, foot)), pen);
+        col = mix(col, base * float3(0.12, 0.08, 0.05), umb);
+        // faculae: bright plage round the spots, strongest toward the limb
+        float fac = act * (1.0 - pen) * smoothstep(0.55, 0.75, vnoise3(p * 60.0)) * pow(1.0 - mu, 1.5);
+        col *= 1.0 + 0.45 * fac;
+        // flares: two bright ribbons either side of the polarity line, flashing then fading
+        float seed;
+        float env = sunFlareEnvelope(p, time, seed);
+        if (env > 0.001) {
+            float line = vnoise3(p * 30.0 + seed * 17.0) - 0.5;
+            float rib = 1.0 - smoothstep(0.0, 0.025, abs(abs(line) - 0.04 - 0.01 * (1.0 - env)));
+            col += float3(1.0, 0.96, 0.9) * env * rib * act * 1.6;
+        }
+    }
+    return mix(base, col, close);
+}
+
+/// Above the limb (close up only), relative to the disk centre: e = direction from the Sun's centre to the closest
+/// approach of the ray, hR = its height above the photosphere in solar radii.
+inline float3 sunAboveLimb(float3 e, float hR, float time) {
+    float3 p = sunSpin(e, time);
+    float3 c = float3(0.0);
+    float hpos = max(hR, 0.0);
+    // chromosphere: thin pink-red Hα rim (2,000–5,000 km) frayed by spicules
+    float spic = vnoise3(p * 420.0 + float3(0.0, time * 0.05, 0.0));
+    float chromoH = 0.003 + 0.004 * spic;
+    c += float3(1.0, 0.30, 0.26) * exp(-hpos / chromoH) * 0.10 * step(-0.004, hR);
+    // prominences: big arching clouds of Hα (tens of thousands of km) at a few places round the limb, flowing slowly
+    float site = smoothstep(0.56, 0.70, fbm3(p * 3.0 + 7.7, 3));
+    if (site > 0.01 && hR > -0.002) {
+        float tall = 0.03 + 0.11 * vnoise3(p * 6.0 + 2.0);
+        float n = fbm3(p * 55.0 + float3(0.0, hpos * 35.0 - time * 0.02, 0.0), 3);
+        float body = smoothstep(0.46, 0.72, n) * (1.0 - smoothstep(tall * 0.55, tall, hpos));
+        c += float3(1.0, 0.32, 0.28) * body * site * 0.08;
+    }
+    // flare loops and eruptions over active regions: a bright arcade after the flash, and sometimes a blob of
+    // prominence material thrown outward
+    float act = sunActivity(p);
+    if (act > 0.01) {
+        float seed;
+        float env = sunFlareEnvelope(p, time, seed);
+        if (env > 0.001) {
+            float loopH = 0.02 + 0.03 * seed;
+            float arc = abs(sin((p.x + p.z) * 160.0 + seed * 30.0));
+            float loops = smoothstep(0.75, 1.0, arc) * (1.0 - smoothstep(loopH * 0.7, loopH, hpos)) * step(0.0, hR);
+            c += float3(1.0, 0.55, 0.40) * loops * env * act * 0.5;
+            float tt = (1.0 - env) * 0.25 + hpos;
+            float blobH = (0.05 + 0.6 * (1.0 - env)) * step(0.7, seed);
+            float blob = exp(-pow((hpos - blobH) / 0.03, 2.0)) * smoothstep(0.45, 0.7, vnoise3(p * 25.0 + tt * 4.0));
+            c += float3(1.0, 0.35, 0.3) * blob * act * 0.06;
+        }
+    }
+    // corona: steep fall-off (K corona ~ r^-6 close in, gentler farther out), helmet streamers near the equator,
+    // polar plumes; radial structure because the pattern depends only on the position angle (e), not on the height
+    float r = 1.0 + hpos;
+    float base = 0.6 * pow(r, -7.0) + 0.4 * pow(r, -2.6);
+    float eq = 1.0 - smoothstep(0.25, 0.75, abs(p.y));
+    float streamers = 0.55 + 0.9 * eq * smoothstep(0.35, 0.85, vnoise3(p * 5.0 + 1.3));
+    float plumes = (1.0 - eq) * (0.6 + 0.4 * vnoise3(p * 40.0));
+    float rays = 0.8 + 0.4 * vnoise3(p * 60.0);
+    c += float3(0.94, 0.96, 1.0) * base * (streamers + plumes) * rays * 0.05 * step(-0.002, hR);
+    return c;
+}
+
+/// The Sun along ray d: x = radiance (already × transmittance through the air), w = coverage of the disk (0..1, for
+/// hiding what lies behind it). `trans` / `air` as for sunDiskRadiance (air = aureole weight, 0 in space).
+inline float4 sunSphere(float3 d, constant FrameUniforms& f, float3 trans, float air) {
+    float R = f.sunCentre.w;
+    float3 oc = f.sunCentre.xyz;
+    float dist = length(oc);
+    if (R <= 0.0 || dist <= R * 1.001) return float4(sunDiskRadiance(d, f.sunDir.xyz, f.sunDir.w, trans, air), 0.0);
+    float3 cd = oc / dist;
+    float cosA = dot(d, cd);
+    float sinA = length(cross(d, cd));
+    float angR = asin(min(R / dist, 1.0));
+    float ang = atan2(sinA, cosA);
+    float close = f.space.y;
+    float filt = mix(1.0, 1.0 / 4000.0, close);
+    float pAng = max(f.space.x, 1e-6);
+    float pR = dist * sinA / R;                                  // ray's closest approach, in solar radii
+    float3 col = float3(0.0);
+    float cov = 0.0;
+    if (cosA > 0.0) {
+        float aa = max(pAng / max(angR, 1e-7), 1e-4) * 1.2;      // one pixel, in units of the disk radius
+        if (pR < 1.0) {
+            float mu = sqrt(max(1.0 - pR * pR, 0.0));
+            float t = dist * cosA - R * mu;
+            float3 n = normalize(d * t - oc);
+            float foot = pAng * t / R;
+            cov = 1.0 - smoothstep(1.0 - aa, 1.0, pR);
+            col += sunPhotosphere(n, mu, foot, f.sky.z, close) * 1500.0 * filt * cov;
+        }
+        if (close > 0.001 && pR > 0.9 && pR < 6.0) {
+            float3 e = normalize(d * (dist * cosA) - oc);
+            col += sunAboveLimb(e, pR - 1.0, f.sky.z) * (1.0 - cov) * 1500.0 * filt * close;
+        }
+    }
+    // aureole: forward scattering in the air round the disk (ground / low altitude only)
+    float glow = 6.0 * exp(-ang / 0.010) + 1.2 * exp(-ang / 0.045);
+    col += float3(1.0, 0.97, 0.93) * glow * air * (1.0 - close);
+    return float4(col * trans, cov);
+}
+
+// ---------- the Moon ----------
+inline float3 selenoDir(float latDeg, float lonDeg) {
+    float la = latDeg * 0.0174533, lo = lonDeg * 0.0174533;
+    return float3(cos(la) * sin(lo), sin(la), cos(la) * cos(lo));   // x east, y north, z toward the Earth
+}
+
+/// Albedo of the Moon at q (selenographic unit vector) + crater normal perturbation (in the q frame).
+inline float3 moonAlbedo(float3 q, float foot, thread float3& nq) {
+    // near-side maria: lat, lon (deg), radius (km), blue tint (titanium-rich basalt)
+    const float4 maria[19] = {
+        float4(32.8, -15.6, 560.0, 0.2),   // Imbrium
+        float4(28.0, 17.5, 345.0, 0.0),    // Serenitatis
+        float4(8.5, 31.4, 430.0, 1.0),     // Tranquillitatis
+        float4(17.0, 59.1, 275.0, 0.3),    // Crisium
+        float4(-7.8, 51.3, 330.0, 0.4),    // Fecunditatis
+        float4(-3.0, 56.0, 220.0, 0.4),    // Fecunditatis (north lobe)
+        float4(-15.2, 35.5, 165.0, 0.3),   // Nectaris
+        float4(-21.3, -16.6, 350.0, 0.3),  // Nubium
+        float4(-24.4, -38.6, 190.0, 0.3),  // Humorum
+        float4(13.3, 3.6, 120.0, 0.1),     // Vaporum
+        float4(-10.0, -23.0, 185.0, 0.4),  // Cognitum
+        float4(7.5, -30.9, 250.0, 0.6),    // Insularum
+        float4(18.0, -57.0, 520.0, 0.8),   // Oceanus Procellarum (centre)
+        float4(32.0, -60.0, 420.0, 0.8),   // Procellarum (north)
+        float4(-2.0, -48.0, 420.0, 0.8),   // Procellarum (south)
+        float4(5.0, -68.0, 260.0, 0.7),    // Procellarum (west)
+        float4(56.0, -18.0, 190.0, 0.1),   // Frigoris (west)
+        float4(57.0, 8.0, 180.0, 0.1),     // Frigoris (east)
+        float4(55.0, 30.0, 150.0, 0.1)     // Frigoris (far east)
+    };
+    float m = 0.0, blue = 0.0;
+    for (int i = 0; i < 19; i++) {
+        float4 mr = maria[i];
+        float3 c = selenoDir(mr.x, mr.y);
+        float a = acos(clamp(dot(q, c), -1.0, 1.0));
+        float rr = mr.z / 1737.4;
+        float wob = (fbm3(q * 7.0 + float(i) * 3.1, 2) - 0.5) * 0.45 * rr;
+        float mi = 1.0 - smoothstep(rr * 0.82, rr * 1.06, a + wob);
+        m = max(m, mi);
+        blue = max(blue, mi * mr.w);
+    }
+    // the giant South Pole–Aitken basin on the far side: subtly darker, browner highlands
+    float spa = 1.0 - smoothstep(0.6, 0.85, acos(clamp(dot(q, selenoDir(-53.0, 169.0)), -1.0, 1.0)));
+    float tex = fbm3(q * 25.0, 3);
+    float3 high = float3(0.150, 0.140, 0.128) * (0.86 + 0.28 * tex) * (1.0 - 0.18 * spa);
+    float3 mare = float3(0.072, 0.068, 0.064) * (0.85 + 0.30 * fbm3(q * 40.0 + 2.2, 2));
+    float3 alb = mix(high, mare, m);
+    alb = mix(alb, alb * float3(0.93, 0.98, 1.09), blue * m);
+    // named craters: bright young craters with rays, dark-floored old ones
+    const float4 craters[6] = {
+        float4(-43.3, -11.2, 43.0, 1.0),   // Tycho (rays up to ~1,500 km)
+        float4(9.6, -20.1, 47.0, 0.6),     // Copernicus
+        float4(8.1, -38.0, 16.0, 0.3),     // Kepler
+        float4(23.7, -47.4, 20.0, 0.15),   // Aristarchus (brightest spot on the Moon)
+        float4(51.6, -9.4, 51.0, -1.0),    // Plato (dark lava floor)
+        float4(-5.2, -68.6, 86.0, -1.0)    // Grimaldi (dark floor)
+    };
+    for (int i = 0; i < 6; i++) {
+        float4 cr = craters[i];
+        float3 c = selenoDir(cr.x, cr.y);
+        float a = acos(clamp(dot(q, c), -1.0, 1.0));
+        float rr = cr.z / 1737.4;
+        if (cr.w < 0.0) {
+            alb = mix(alb, float3(0.055, 0.052, 0.050), 1.0 - smoothstep(rr * 0.75, rr * 0.95, a));
+            continue;
+        }
+        alb = mix(alb, float3(0.20, 0.19, 0.18), 1.0 - smoothstep(rr * 0.9, rr * 1.6, a));
+        if (cr.w > 0.2) {
+            // ray system: streaks radiating out, brightness by azimuth only, fading with distance
+            float3 t1 = normalize(cross(c, float3(0.0, 1.0, 0.0)));
+            float3 t2 = cross(c, t1);
+            float3 tq = q - c * dot(q, c);
+            float az = atan2(dot(tq, t2), dot(tq, t1));
+            float streak = smoothstep(0.62, 0.92, vnoise2(float2(az * 9.0 + float(i) * 7.0, 1.5)))
+                         * (0.6 + 0.4 * vnoise2(float2(az * 31.0, a * 40.0)));
+            float reach = cr.w * 0.9;
+            float rays = streak * exp(-a / max(reach * 0.45, 1e-3)) * smoothstep(rr * 1.2, rr * 2.2, a);
+            alb += float3(0.07, 0.068, 0.065) * rays;
+        }
+    }
+    // procedural craters at three scales (simple bowls with raised rims; fresh ones keep bright ejecta)
+    nq = q;
+    for (int o = 0; o < 3; o++) {
+        float K = (o == 0) ? 9.0 : ((o == 1) ? 26.0 : 70.0);
+        float cellPx = (1.0 / K) / max(foot, 1e-7);
+        float vis = smoothstep(3.0, 9.0, cellPx);
+        if (vis < 0.01) break;
+        float3 ci = floor(q * K);
+        float so = float(o) * 13.1;
+        if (hash31(ci + so) > 0.8) continue;
+        float3 rnd = float3(hash31(ci + 1.3 + so), hash31(ci + 7.7 + so), hash31(ci + 3.9 + so));
+        float3 cc = normalize(ci + 0.3 + 0.4 * rnd);
+        float hz = hash31(ci + 9.1 + so);
+        float rad = (0.06 + 0.26 * hz * hz) / K;
+        float3 inCell = cc * K - ci;
+        float margin = rad * K * 2.4;
+        if (any(inCell < float3(margin)) || any(inCell > float3(1.0 - margin))) continue;
+        float a = acos(clamp(dot(q, cc), -1.0, 1.0));
+        float x = a / rad;
+        if (x > 2.4) continue;
+        float g = exp(-pow((x - 1.0) / 0.18, 2.0));
+        float dhdx = (x < 1.0 ? x * 0.9 : -0.12 * exp(-(x - 1.0) * 2.0)) - 0.25 * 2.0 * (x - 1.0) / 0.0324 * g;
+        float3 tq = q - cc * dot(q, cc);
+        float tl = length(tq);
+        if (tl > 1e-6) nq = normalize(nq - (tq / tl) * dhdx * 0.22 * vis);
+        float fresh = step(0.85, hash31(ci + 21.7 + so));
+        alb += float3(0.05) * fresh * vis * exp(-x * x * 0.5);
+        alb *= 1.0 - 0.15 * vis * (1.0 - smoothstep(0.0, 1.0, x));     // shadowed, dusty floors
+    }
+    return alb;
+}
+
+/// The Moon along ray d: rgb radiance, a = coverage (0..1). t = distance to the surface (−1 when missed).
+inline float4 moonSphere(float3 d, constant FrameUniforms& f, thread float& tHit) {
+    tHit = -1.0;
+    float R = f.moonCentre.w;
+    if (R <= 0.0) return float4(0.0);
+    float3 oc = f.moonCentre.xyz;
+    float dist = length(oc);
+    if (dist <= R) return float4(0.0);
+    float3 cd = oc / dist;
+    float cosA = dot(d, cd);
+    if (cosA <= 0.0) return float4(0.0);
+    float sinA = length(cross(d, cd));
+    float pR = dist * sinA / R;
+    if (pR >= 1.0) return float4(0.0);
+    float pAng = max(f.space.x, 1e-6);
+    float angR = asin(min(R / dist, 1.0));
+    float aa = max(pAng / max(angR, 1e-7), 1e-4) * 1.2;
+    float cov = 1.0 - smoothstep(1.0 - aa, 1.0, pR);
+    float mu = sqrt(max(1.0 - pR * pR, 0.0));
+    float t = dist * cosA - R * mu;
+    tHit = t;
+    float3 n = normalize(d * t - oc);
+    // tidally locked frame: z toward the Earth, y the lunar north (≈ the Earth's spin axis), x east
+    float3 toE = normalize(f.earth.xyz - oc);
+    float3 axisN = float3(0.0, 0.4384, -0.8988);
+    float3 X = normalize(cross(axisN, toE));
+    float3 Y = cross(toE, X);
+    float3 q = float3(dot(n, X), dot(n, Y), dot(n, toE));
+    float foot = pAng * t / R;
+    float3 nq;
+    float3 alb = moonAlbedo(q, foot, nq);
+    float3 Np = normalize(X * nq.x + Y * nq.y + toE * nq.z);
+    float3 L = f.sunDir.xyz;
+    float mu0 = dot(Np, L);
+    float mv = max(dot(Np, -d), 0.02);
+    float ls = mu0 > 0.0 ? 2.0 * mu0 / (mu0 + mv) : 0.0;           // Lommel–Seeliger (normalised to Lambert at 0°)
+    float g = acos(clamp(dot(L, -d), -1.0, 1.0));                  // phase angle
+    float opp = 1.0 + 0.45 * exp(-g / 0.08);                       // opposition surge (the full Moon flares up)
+    float term = smoothstep(-0.02, 0.06, dot(n, L));               // the geometric terminator stays sharp
+    float3 E = float3(1.0, 0.97, 0.93) * 4.6;
+    float3 col = alb / M_PI_F * E * ls * opp * term;
+    // earthshine on the night side: the sunlit Earth, full when the Moon is new
+    float earthFull = 0.5 * (1.0 + dot(L, -toE));
+    col += alb * E * max(dot(n, toE), 0.0) * earthFull * 0.0012 * float3(0.85, 0.92, 1.0);
+    return float4(col, cov);
+}
+
+// ---------- cloud shell seen from high up ----------
+/// Cloud cover (0..1) of the global cloud field at unit direction n from the Earth's centre: domain-warped fbm with
+/// the climate's latitude structure (convective clusters along the equator, clear subtropical highs, frontal swirls
+/// and cloud bands in the mid-latitudes), octaves faded by the pixel footprint (n units).
+inline float earthCloudCover(float3 n, float foot) {
+    float3 axisN = float3(0.0, 0.4384, -0.8988);
+    float sl = dot(n, axisN);
+    float lat = abs(sl);
+    float3 w = float3(fbm3(n * 2.3 + 1.1, 3), fbm3(n * 2.3 + 5.7, 3), fbm3(n * 2.3 + 9.3, 3)) - 0.5;
+    float3 q = n * 6.0 + w * (1.6 + 1.4 * smoothstep(0.5, 0.8, lat));   // stronger swirls in the storm belts
+    float a = 0.5, s = 0.0, norm = 0.0;
+    for (int i = 0; i < 6; i++) {
+        float wl = 1.0 / (6.0 * exp2(float(i)));                    // wavelength of this octave (n units)
+        float k = 1.0 - smoothstep(1.5, 4.0, foot / wl);
+        s += a * vnoise3(q) * k + a * 0.5 * (1.0 - k);
+        norm += a;
+        q = q * 2.03 + float3(1.7, 9.2, 3.1);
+        a *= 0.5;
+    }
+    s /= norm;
+    // climate: ITCZ (cloudy), subtropical highs ~20–35° (clear), storm tracks 45–65° (cloudy), poles moderate
+    float itcz = exp(-pow(sl / 0.12, 2.0));
+    float subtrop = exp(-pow((lat - 0.45) / 0.12, 2.0));
+    float storm = exp(-pow((lat - 0.80) / 0.12, 2.0));
+    float thresh = 0.52 - 0.10 * itcz + 0.12 * subtrop - 0.10 * storm;
+    return smoothstep(thresh, thresh + 0.16, s);
+}

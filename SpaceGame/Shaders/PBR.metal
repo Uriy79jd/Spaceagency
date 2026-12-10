@@ -1,4 +1,5 @@
 #include "ShaderCommon.h"
+#include "Space.h"
 
 struct PBRVOut {
     float4 position [[position]];
@@ -607,10 +608,98 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         float hot = f.pad.w * (1.0 - smoothstep(4.0, 30.0, rr));
         m.albedo = mix(m.albedo, float3(0.06, 0.05, 0.045), hot * 0.6);
         h += (streak - 0.5) * 0.001;
+    } else if (kind == 19) {
+        // ---- Pot's pressure suit: woven white fabric, sewn seams in bands, soft folds, a little dust low down ----
+        float3 lp = in.localPos;
+        float weave = vnoise3(lp * float3(900.0, 900.0, 900.0)) - 0.5;
+        float folds = fbm3(lp * float3(7.0, 11.0, 7.0) + 2.0, 3) - 0.5;
+        float band = abs(fract(lp.y * 9.0 + 0.5 * vnoise3(lp * 3.0)) - 0.5);
+        float seam = 1.0 - smoothstep(0.0, 0.035, band);
+        m.albedo *= 0.94 + 0.08 * folds - 0.10 * seam;
+        m.rough = clamp(m.rough + 0.08 * weave, 0.5, 0.95);
+        h += folds * 0.006 + weave * 0.0002 - seam * 0.0012;
+    } else if (kind == 20) {
+        // ---- Pot's shell: scutes (cellular plates) with dark sutures, concentric growth rings, olive-brown with
+        //      lighter amber centres, waxy sheen ----
+        float3 lp = in.localPos;
+        float3 q = lp * float3(7.5, 6.5, 9.0);
+        float3 qi = floor(q), qf = fract(q);
+        float f1 = 8.0, f2 = 8.0;
+        float3 cellC = float3(0.0);
+        for (int z = -1; z <= 1; z++) {
+            for (int y = -1; y <= 1; y++) {
+                for (int x = -1; x <= 1; x++) {
+                    float3 g = float3(float(x), float(y), float(z));
+                    float3 o = float3(hash31(qi + g), hash31(qi + g + 19.19), hash31(qi + g + 47.47)) * 0.8 + 0.1;
+                    float3 r = g + o - qf;
+                    float dd = dot(r, r);
+                    if (dd < f1) { f2 = f1; f1 = dd; cellC = qi + g; } else if (dd < f2) { f2 = dd; }
+                }
+            }
+        }
+        f1 = sqrt(f1); f2 = sqrt(f2);
+        float edge = f2 - f1;
+        float suture = 1.0 - smoothstep(0.02, 0.09, edge);
+        float rings = 0.5 + 0.5 * sin(edge * 55.0);
+        float cellTone = hash31(cellC + 3.7);
+        float3 dark = float3(0.10, 0.09, 0.045), olive = float3(0.24, 0.21, 0.09), amber = float3(0.42, 0.32, 0.12);
+        float3 c = mix(olive, amber, smoothstep(0.08, 0.45, edge) * (0.55 + 0.45 * cellTone));
+        c *= 0.86 + 0.14 * rings;
+        c = mix(c, dark, suture);
+        c *= 0.9 + 0.2 * vnoise3(lp * 60.0);
+        m.albedo = c;
+        m.rough = mix(0.32, 0.7, suture) + 0.06 * (rings - 0.5);
+        h += -suture * 0.006 + (rings - 0.5) * 0.0006 + smoothstep(0.0, 0.5, edge) * 0.004;
+    } else if (kind == 21) {
+        // ---- Pot's skin: small rounded scales (cellular), darker creases, olive-green mottled with yellow, paler
+        //      underneath ----
+        float3 lp = in.localPos;
+        float3 q = lp * 75.0;
+        float3 qi = floor(q), qf = fract(q);
+        float f1 = 8.0, f2 = 8.0;
+        for (int z = -1; z <= 1; z++) {
+            for (int y = -1; y <= 1; y++) {
+                for (int x = -1; x <= 1; x++) {
+                    float3 g = float3(float(x), float(y), float(z));
+                    float3 o = float3(hash31(qi + g), hash31(qi + g + 19.19), hash31(qi + g + 47.47));
+                    float3 r = g + o - qf;
+                    float dd = dot(r, r);
+                    if (dd < f1) { f2 = f1; f1 = dd; } else if (dd < f2) { f2 = dd; }
+                }
+            }
+        }
+        float edge = sqrt(f2) - sqrt(f1);
+        float crease = 1.0 - smoothstep(0.0, 0.12, edge);
+        float mott = fbm3(lp * 22.0 + 4.0, 3);
+        float3 green = float3(0.20, 0.31, 0.11), yel = float3(0.52, 0.50, 0.20);
+        float3 c = mix(green, green * 0.7, smoothstep(0.45, 0.7, mott));
+        c = mix(c, yel, smoothstep(0.62, 0.8, vnoise3(lp * 35.0)) * 0.6);
+        c = mix(c, float3(0.62, 0.58, 0.32), smoothstep(-0.02, -0.07, lp.y) * 0.7);     // pale underside / throat
+        c *= 1.0 - 0.45 * crease;
+        m.albedo = c;
+        m.rough = mix(0.45, 0.75, crease);
+        h += (1.0 - crease) * 0.0012 * smoothstep(0.0, 0.6, edge) - crease * 0.0008;
+    } else if (kind == 22) {
+        // ---- helmet bubble: clear polycarbonate, reflections only (alpha by Fresnel, below) ----
+        m.albedo = float3(0.0);
+        m.metallic = 0.0;
+        m.rough = 0.03;
     }
 
     // cryogenic tank frost on any material the draw binds a tank description for (tank skins, welds, painted LOX tanks)
     applyTankFrost(m, h, in.localPos, fr);
+
+    // jetpack exhaust: additive white gas, a bright core with Mach diamonds (shock knots) along it, fading out
+    if (kind == 23) {
+        float y = -in.localPos.y;                                         // 0 at the nozzle → 0.64 at the tip
+        float NoVj = abs(dot(Ng, normalize(-in.worldPos)));
+        float core = pow(NoVj, 1.6);
+        float knots = pow(max(cos((y - 0.035) * 6.2832 / 0.085), 0.0), 8.0) * exp(-y / 0.32);
+        float fade = (1.0 - smoothstep(0.25, 0.64, y)) * smoothstep(0.0, 0.02, y);
+        float flick = 0.85 + 0.15 * vnoise3(float3(y * 30.0, f.sky.z * 40.0, 0.0));
+        float3 col = d.emissive.rgb * (0.10 * core + 1.4 * knots * core) * fade * flick;
+        return float4(col, 0.0);
+    }
 
     m.N = perturbNormal(Ng, in.worldPos, h);
     if (mapN) m.N = mapNrm;
@@ -729,6 +818,11 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         float fog = 1.0 - exp(-dist * 0.004);
         color = mix(color, float3(0.55, 0.6, 0.68) * f.sky.w, fog * 0.6);
     }
+    if (kind == 22) {
+        // clear glass (premultiplied): the reflections above, a faint tint; opaque only at grazing angles
+        float fres = 0.04 + 0.96 * pow(1.0 - NoV, 5.0);
+        return float4(color, clamp(0.05 + 0.9 * fres, 0.0, 0.95));
+    }
     return float4(color, 1.0);
 }
 
@@ -756,11 +850,24 @@ fragment float4 skyFragment(SkyVOut in [[stage_in]], constant FrameUniforms& f [
     float3 d = normalize(w.xyz / w.w);
     float3 s = f.sunDir.xyz;
     if (f.earth.w > 0.0) {
-        float3 c = earthSkyRadiance(d, f);                                // round Earth + limb + stars (TSR)
-        if (earthHit(d, f) < 0.0) {                                       // sun hidden behind the planet
-            float h = max(f.earthUp.w, 0.0);
+        // round Earth + limb + stars (TSR), then the Moon and the Sun as real spheres in front of the background
+        float tE = earthHit(d, f);
+        float tM;
+        float4 moon = moonSphere(d, f, tM);
+        bool moonFront = moon.a > 0.0 && (tE < 0.0 || tM < tE);
+        float moonA = moonFront ? moon.a : 0.0;
+        float3 c = earthSkyRadianceEx(d, f, 1.0 - moonA);
+        float h = max(f.earthUp.w, 0.0);
+        if (moonFront) {
+            // through the air toward the Moon (reddened low on the horizon); in front of the planet it simply covers it
+            float3 trM = sunTransmittance(dot(d, f.earthUp.xyz), h, f.earth.w);
+            c = (tE < 0.0) ? c + moon.rgb * trM * moonA : mix(c, moon.rgb * trM, moonA);
+        }
+        float tS = length(f.sunCentre.xyz) - f.sunCentre.w;
+        if (tE < 0.0 || (f.sunCentre.w > 0.0 && tS < tE)) {
             float3 tr = sunTransmittance(dot(s, f.earthUp.xyz), h, f.earth.w);
-            c += sunDiskRadiance(d, s, f.sunDir.w, tr, exp(-h / 8000.0));
+            float4 sun = sunSphere(d, f, tr, exp(-h / 8000.0));
+            c += sun.rgb * (1.0 - moonA);                       // the Moon eclipses the Sun
         }
         return float4(c, 1.0);
     }
@@ -769,4 +876,54 @@ fragment float4 skyFragment(SkyVOut in [[stage_in]], constant FrameUniforms& f [
     float3 tr = sunTransmittance(s.y, hm, 6371000.0);
     c += sunDiskRadiance(d, s, f.sunDir.w, tr, exp(-hm / 8000.0)) * smoothstep(-0.004, 0.0, d.y);   // flat ground hides it
     return float4(c, 1.0);
+}
+
+// ---------- cloud shell seen from high up (TSR): the global cloud field on a sphere 6 km above sea level ----------
+// Above ~12 km the volumetric cloud pass (Clouds.metal) fades out and this takes over (fully from 25 km): a full-screen
+// pass after the sky, blended over everything; it writes the shell's depth so the depth test keeps vehicles in front.
+struct CloudShellOut {
+    float4 color [[color(0)]];
+    float depth [[depth(any)]];
+};
+
+fragment CloudShellOut cloudShellFragment(SkyVOut in [[stage_in]], constant FrameUniforms& f [[buffer(1)]]) {
+    CloudShellOut o;
+    float4 w = f.invViewProj * float4(in.ndc, 1.0, 1.0);
+    float3 d = normalize(w.xyz / w.w);
+    float R = f.earth.w;
+    float h = max(f.earthUp.w, 0.0);
+    float fade = smoothstep(12000.0, 25000.0, h);
+    const float shellH = 6000.0;
+    if (R <= 0.0 || fade <= 0.001 || h <= shellH) discard_fragment();
+    float Rc = R + shellH;
+    float Rh = R + h;
+    float mu = dot(d, f.earthUp.xyz);
+    float b = Rh * mu;
+    float cc = (h - shellH) * (2.0 * R + h + shellH);         // |cam|² − Rc², exact
+    float disc = b * b - cc;
+    if (b >= 0.0 || disc <= 0.0) discard_fragment();
+    float t = cc / (-b + sqrt(disc));                          // near root, cancellation-free
+    float3 rel = d * t;
+    float3 n = normalize(f.earthUp.xyz * Rh + rel);
+    float foot = max(f.space.x, 1e-6) * t / Rc / max(abs(dot(d, n)), 0.15);
+    float cov = earthCloudCover(n, foot);
+    if (cov < 0.004) discard_fragment();
+    // lighting: white tops in sunlight (reddened toward the terminator), thicker cores brighter, thin edges greyer and
+    // translucent; skylight from above; dark on the night side
+    float3 sunL = f.sunDir.xyz;
+    float muS = dot(n, sunL);
+    float3 Ts = sunTransmittance(muS, shellH, R);
+    float lit = smoothstep(-0.06, 0.10, muS);
+    float thick = smoothstep(0.0, 1.0, cov);
+    float3 E = float3(1.0, 0.97, 0.93) * 4.6;
+    float3 col = float3(0.82) / M_PI_F * E * Ts * max(muS, 0.0) * (0.55 + 0.45 * thick);
+    col += float3(0.10, 0.14, 0.22) * (0.4 + 0.6 * thick) * lit;
+    // the air between the camera and the cloud tops (a little blue from orbit, much more toward the limb)
+    AerialOut a = computeAerial(rel, shellH, f);
+    col = col * a.T + a.L;
+    float alpha = cov * fade * 0.97;
+    o.color = float4(col * alpha, alpha);
+    float4 cp = f.viewProj * float4(rel, 1.0);
+    o.depth = clamp(cp.z / cp.w, 0.0, 1.0);
+    return o;
 }

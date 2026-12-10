@@ -167,6 +167,7 @@ struct FlightHUD: View {
     private var topBar: some View {
         HStack(spacing: 4 * s) {
             IconButton(symbol: "line.3.horizontal", enabled: !flying) { engine.showMenu() }
+            IconButton(symbol: "figure.walk", label: "Explore", enabled: !flying) { engine.openExplore(.pad) }
             IconButton(symbol: ui.tsrMapBlend > 0.5 ? "location.north.circle" : "globe.americas",
                        active: ui.tsrMapBlend > 0.5, toggles: true) { engine.tsrToggleMap() }
             IconButton(symbol: "list.bullet.rectangle", active: showEvents, toggles: true) { showEvents.toggle() }

@@ -72,21 +72,25 @@ jobs:
   screenshots:
     runs-on: macos-26
     continue-on-error: true
-    timeout-minutes: 40
+    timeout-minutes: 50
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
       - name: Build for simulator
         run: |
-          set -o pipefail
           XC=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
           [ -n "$XC" ] && sudo xcode-select -s "$XC"
           xcodebuild -downloadComponent MetalToolchain 2>&1 | tail -2 || true
           brew install xcodegen >/dev/null
           xcodegen
-          xcodebuild build -project SpaceGame.xcodeproj -scheme SpaceGame -configuration Release \
+          if ! xcodebuild build -project SpaceGame.xcodeproj -scheme SpaceGame -configuration Release \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath simbuild \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tail -5
+            CODE_SIGNING_ALLOWED=NO > simbuild.log 2>&1; then
+            echo "==== ERRORS ===="; grep -E "error:" simbuild.log | sort -u | head -80; exit 1
+          fi
+          tail -3 simbuild.log
 
       - name: Capture screenshots
         run: |
@@ -99,28 +103,31 @@ jobs:
           c.sort(key=lambda t:(t[0],'Pro' in t[1]['name']),reverse=True)
           print(c[0][1]['udid'])")
           echo "Simulator $UDID"
-          shoot() {
-            xcrun simctl boot "$UDID" 2>/dev/null || true
-            xcrun simctl bootstatus "$UDID" -b
-            xcrun simctl install "$UDID" "$APP"
-            # 1) Raptor mounted in the hangar
-            xcrun simctl launch "$UDID" com.camren.spacegame -demoScreenshot
-            sleep 14
-            xcrun simctl io "$UDID" screenshot --mask=ignored shots/01_hangar_raptor.png
+          xcrun simctl boot "$UDID" 2>/dev/null || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          # landscape, like the game is played
+          xcrun simctl ui "$UDID" appearance dark 2>/dev/null || true
+          shot() {
+            name=$1; wait=$2; shift 2
+            xcrun simctl launch "$UDID" com.camren.spacegame "$@" >/dev/null || return 1
+            sleep "$wait"
+            xcrun simctl io "$UDID" screenshot --mask=ignored "shots/$name.png" || true
             xcrun simctl terminate "$UDID" com.camren.spacegame || true
             sleep 2
-            # 2) engine started at sea level
-            xcrun simctl launch "$UDID" com.camren.spacegame -demoScreenshot -demoFire
-            sleep 9
-            xcrun simctl io "$UDID" screenshot --mask=ignored shots/02_firing_sea_level.png
-            sleep 4
-            xcrun simctl io "$UDID" screenshot --mask=ignored shots/03_firing_later.png
-            xcrun simctl terminate "$UDID" com.camren.spacegame || true
           }
-          for i in 1 2 3; do
-            if shoot; then echo "screenshots ok (try $i)"; break; fi
-            echo "try $i failed"; xcrun simctl shutdown "$UDID" || true; sleep 5
-          done
+          shot 01_hangar_raptor 14 -demoScreenshot
+          shot 02_firing_sea_level 10 -demoScreenshot -demoFire
+          shot 03_tsr_pad_day 14 -noMenu
+          shot 04_pot_launch_site 14 -explore pad
+          shot 05_pot_first_person 14 -explore pad -firstPerson
+          shot 06_pot_sunset 14 -explore pad -time 17.12
+          shot 07_pot_night 14 -explore pad -time 21
+          shot 08_pot_low_orbit 16 -explore orbit
+          shot 09_whole_earth 16 -explore earth
+          shot 10_the_moon 16 -explore moon
+          shot 11_the_sun 16 -explore sun
+          shot 12_pot_side_view 14 -explore pad -potYaw 1.6
           ls -la shots
 
       - name: Upload screenshots
@@ -130,3 +137,15 @@ jobs:
           name: SpaceAgency-screenshots-${{ github.run_number }}
           path: shots/*.png
           if-no-files-found: warn
+
+      - name: Publish screenshots to the ci-shots branch
+        if: always()
+        run: |
+          cd shots 2>/dev/null || exit 0
+          ls *.png >/dev/null 2>&1 || exit 0
+          for f in *.png; do sips -Z 1400 "$f" >/dev/null 2>&1 || true; done
+          git init -q
+          git checkout -q -b ci-shots
+          git add *.png
+          git -c user.name="ci" -c user.email="ci@users.noreply.github.com" commit -qm "Screenshots: run ${{ github.run_number }} (${{ github.sha }})"
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" ci-shots

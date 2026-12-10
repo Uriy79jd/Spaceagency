@@ -57,9 +57,14 @@ enum FlightGround {
         s.spec.name == "payload" && s.spec.radius < 0.05 ? StackAssembly.bananaLength * 0.1 : s.spec.radius
     }
 
-    /// Contact points of a segment in the BODY frame: a ring of 4 at the base and at the top of its hull cylinder
-    /// (convex hull of a cylinder is its two end rings). Fairing halves keep only their own side's outer points.
-    static func contactPoints(_ s: FlightSegment) -> [DVec3] {
+    /// Contact points of a segment in the BODY frame. The hull: its two end rings (4 fixed points each: the stance
+    /// standing up) plus, at stations along the outer mold line (each profile point and at most every 6 m between),
+    /// the ring's lowest point toward the ground and two neighbours ±25° — so a hull lying on its side rests on its
+    /// skin at any roll angle and along its whole length, instead of sinking up to 0.3 r between four fixed points at
+    /// the ends. Engines (`engines`): the lowest point of every nozzle exit rim, since the bells hang below the hull
+    /// (off on the launch mount, where the bells sit inside the mount's opening). `downBody` = local ground-down,
+    /// body frame.
+    static func contactPoints(_ s: FlightSegment, downBody: DVec3 = DVec3(0, -1, 0), engines: Bool = false) -> [DVec3] {
         let r = radius(s), L = s.spec.length
         var out: [DVec3] = []
         for y in [0.0, L] {
@@ -68,7 +73,50 @@ enum FlightGround {
                 out.append(s.toBody(DVec3(x, y, z)))
             }
         }
-        if s.spec.side != 0 { out.append(s.toBody(DVec3(0, L, 0))) }   // the nose tip
+        if s.spec.side != 0 {
+            out.append(s.toBody(DVec3(0, L, 0)))   // the nose tip
+            return out
+        }
+        // ground-down in the segment frame, projected on the hull cross-section
+        let dSeg = simd_act(s.rotation.inverse, downBody)
+        let hl = (dSeg.x * dSeg.x + dSeg.z * dSeg.z).squareRoot()
+        if hl > 0.05 && L > 0.5 {
+            let ux = dSeg.x / hl, uz = dSeg.z / hl
+            // stations: the mold line's own points, subdivided to ≤ 6 m
+            let prof = s.spec.name == "payload" ? [SIMD2(0.0, r), SIMD2(L, r)] : s.spec.profile
+            var stations: [SIMD2<Double>] = []
+            for k in 0..<prof.count {
+                let a = prof[k]
+                stations.append(a)
+                if k + 1 < prof.count {
+                    let b = prof[k + 1]
+                    let n = Int(((b.x - a.x) / 6.0).rounded(.up))
+                    if n > 1 {
+                        for i in 1..<n {
+                            let t = Double(i) / Double(n)
+                            stations.append(a + (b - a) * t)
+                        }
+                    }
+                }
+            }
+            let c25 = cos(0.436), s25 = sin(0.436)
+            for st in stations where st.x >= -0.01 && st.x <= L + 0.01 && st.y > 0.05 {
+                let rr = s.spec.name == "payload" ? r : st.y
+                out.append(s.toBody(DVec3(ux * rr, st.x, uz * rr)))
+                out.append(s.toBody(DVec3((ux * c25 - uz * s25) * rr, st.x, (ux * s25 + uz * c25) * rr)))
+                out.append(s.toBody(DVec3((ux * c25 + uz * s25) * rr, st.x, (-ux * s25 + uz * c25) * rr)))
+            }
+        }
+        if engines {
+            for e in s.spec.engines {
+                let re = (e.def?.exitDiameterM ?? 1.33) * 0.5
+                if hl > 0.05 {
+                    out.append(s.toBody(e.exit + DVec3(dSeg.x / hl * re, 0, dSeg.z / hl * re)))
+                } else {
+                    out.append(s.toBody(e.exit))
+                }
+            }
+        }
         return out
     }
 
@@ -100,11 +148,15 @@ enum FlightGround {
         }
         let wW = simd_act(b.orientation, b.omega)
         let comW = b.comWorld
-        // pass 1: penetrating points
+        // pass 1: penetrating points (ground-down in the body frame picks each hull ring's lowest point; the engine
+        // bells count everywhere but on the launch mount)
+        let downBody = simd_act(qInv, -comW / max(simd_length(comW), 1))
+        let comLocal = earthFixed(comW, time: t) - DVec3(0, OrbitFrames.earthRadius, 0)
+        let offMount = comLocal.x * comLocal.x + comLocal.z * comLocal.z > 30 * 30
         var hits: [(pb: DVec3, pW: DVec3, clr: Double, n: DVec3, r: Double)] = []
         for s in b.segments {
             let rs = radius(s)
-            for pb in contactPoints(s) {
+            for pb in contactPoints(s, downBody: downBody, engines: offMount) {
                 let pW = b.toWorld(pb)
                 let q = earthFixed(pW, time: t)
                 var clr = PlanetSurface.groundClearance(q)

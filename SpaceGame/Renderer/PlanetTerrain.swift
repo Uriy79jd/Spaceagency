@@ -13,7 +13,7 @@ import simd
 //   pos.w carries the terrain height (m) so the shader can depth-colour the seafloor.
 // - Skirts (hang down from the 4 edges) hide T-junction cracks between neighbours of different levels.
 // - Split on screen-space error (vertex spacing projected to pixels) from the camera's double position, under a patch
-//   budget per quality tier (Low 200, Medium 400, High 700). A node only splits once all its visible children are built,
+//   budget per quality tier (Low 260, Medium 560, High 950). A node only splits once all its visible children are built,
 //   so there are never holes or overlapping parent/child patches; merging is implicit (selection is redone each frame).
 // - Patches build on a background queue (CPU heights + normals + MTLBuffer); the render thread admits at most a few
 //   finished patches per frame into an LRU cache.
@@ -104,9 +104,9 @@ final class PlanetTerrain {
     /// Per-tier settings: patch budget, split threshold (px of vertex spacing), patches admitted per frame.
     static func tier(_ quality: Int) -> (budget: Int, tau: Double, uploads: Int) {
         switch quality {
-        case ..<1: return (200, 7, 2)
-        case 1: return (400, 5, 4)
-        default: return (700, 3.5, 6)
+        case ..<1: return (260, 6, 3)
+        case 1: return (560, 4, 5)
+        default: return (950, 2.8, 8)
         }
     }
 

@@ -31,6 +31,11 @@ enum MaterialKind: Float {
     case padConcrete = 16       // Poly Haven brushed_concrete_2 (CC0) textured concrete + deluge wetness (extra.z) + scorch
     case latticeImpostor = 17   // far tower: alpha-tested procedural lattice on the four faces (uv = metres across / up)
     case deflectorSteel = 18    // water-cooled deflector ribs / manifold: heat-tinted steel, wet sheen from extra.z
+    case potSuit = 19           // Pot's pressure suit: woven fabric, seams, soft folds, dust at the bottom
+    case potShell = 20          // Pot's carapace: scutes with dark seams and growth rings
+    case potSkin = 21           // Pot's scaly turtle skin
+    case potGlass = 22          // helmet bubble: reflections only, alpha by Fresnel (blended pipeline)
+    case potJet = 23            // jetpack exhaust: additive white gas with Mach diamonds (blended pipeline)
 }
 
 struct Material {

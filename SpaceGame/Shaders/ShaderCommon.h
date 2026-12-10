@@ -29,6 +29,9 @@ struct FrameUniforms {
     float4 sunDir;           // xyz unit vector toward the sun (world = camera-relative directions), w angular radius (rad). Set from Renderer.sunDirection; lightDir.xyz equals it
     float4 selA;             // tapped TSR part (capped cylinder): xyz end a, camera-relative; w radius (m)
     float4 selB;             // xyz end b, camera-relative; w blue pulse 0..1 (0 = no selection). Appended after sunDir
+    float4 sunCentre;        // xyz Sun centre, camera-relative (m); w radius (m)
+    float4 moonCentre;       // xyz Moon centre, camera-relative (m); w radius (m, 0 = not drawn)
+    float4 space;            // x pixel angle (rad / px), y Sun close-up (solar filter) 0..1, z Milky Way strength, w star gain
 };
 // Depth buffer convention: REVERSED-Z with an infinite far plane (1 = near, 0 = infinitely far / nothing drawn).
 
@@ -253,8 +256,9 @@ inline float skyAirMass(float s) {
 /// a forward-scattered Mie aureole round the sun, reddened sunlight when the sun is low, fading to black with altitude.
 inline float3 daylightSky(float elevSin, float mu, float sunSin, float altKm) {
     const float3 betaR = float3(5.8e-6, 13.5e-6, 33.1e-6);     // Rayleigh scattering at sea level (1/m)
-    const float betaM = 18.0e-6;                                // light Gulf-coast haze (1/m)
-    const float Hr = 8000.0, Hm = 1500.0;                       // scale heights (m)
+    const float betaM = 8.0e-6;                                 // clear air: light aerosol (visibility > 100 km)
+    const float Hr = 8000.0, Hm = 1200.0;                       // scale heights (m)
+    const float3 ozone = float3(0.0098, 0.028, 0.0013);         // zenith optical depth of the ozone layer (Chappuis band)
     float s = max(elevSin, 0.0);
     float am = min(skyAirMass(s), 7.0);                         // horizon column capped: curvature + ground haze
     float lowAir = exp(-altKm / 7.0);                           // air above a high observer looking up
@@ -264,8 +268,10 @@ inline float3 daylightSky(float elevSin, float mu, float sunSin, float altKm) {
     float sM = Hm * am * dens;
     float3 tauV = betaR * sR + float3(betaM * sM);
     float3 selfAtt = (float3(1.0) - exp(-tauV)) / max(tauV, float3(1e-6));
-    // sunlight reaching the scattering air: the sun's slant column, weighted toward the thinner air higher up
-    float3 tauS = (betaR * Hr + float3(betaM * Hm)) * skyAirMass(max(sunSin, 0.0)) * 0.55 * lowAir;
+    // sunlight reaching the scattering air: the sun's slant column, weighted toward the thinner air higher up, through
+    // the ozone layer (which is what keeps the twilight zenith blue instead of grey)
+    float amS = skyAirMass(max(sunSin, 0.0));
+    float3 tauS = ((betaR * Hr + float3(betaM * Hm)) * 0.55 * lowAir + ozone) * amS;
     float phR = 0.0596831 * (1.0 + mu * mu);
     const float g = 0.74;
     float den = max(1.0 + g * g - 2.0 * g * mu, 1e-3);
@@ -276,7 +282,72 @@ inline float3 daylightSky(float elevSin, float mu, float sunSin, float altKm) {
     float hk = pow(1.0 - s, 4.0);
     float3 grey = float3(luminance(L)) * float3(1.0, 0.98, 0.93);
     L = mix(L, grey, 0.5 * hk) * mix(1.0, 0.72, hk);
+    // twilight: once the sun is below the horizon only the air above the Earth's shadow is still sunlit
+    // (shadow height over the observer = R (1 / cos depression − 1): ~9 km at 3°, ~35 km at 6°, ~100 km at 10°)
+    float lit = 1.0;
+    if (sunSin < 0.0) {
+        float hs = 6.371e6 * (rsqrt(max(1.0 - sunSin * sunSin, 1e-6)) - 1.0);
+        lit = exp(-hs / 8000.0);
+    }
+    L *= lit;
+    // moonless night sky floor: airglow + integrated starlight + light pollution from the coast, fading with altitude
+    L += float3(0.0005, 0.0008, 0.0016) * (1.0 - lit) * (1.0 - smoothstep(20.0, 60.0, altKm)) * (0.4 + 0.6 * pow(1.0 - s, 3.0));
     return min(L, float3(40.0));
+}
+
+// ---------- the night sky: stars and the Milky Way (seen from space, and from the ground at night) ----------
+/// One layer of point stars: at most one star per cell of a 3-D grid of N cells per unit, kept clear of the cell faces
+/// so a star is never clipped; magnitudes follow the real count law (≈ 3× more stars per magnitude fainter), colours
+/// the blackbody of 3,300–11,000 K. Each star is a Gaussian ~0.65 px wide at any resolution (`pixAng` rad / px).
+inline float3 starLayer(float3 d, float N, float density, float seed, float pixAng, float magFaint) {
+    float3 c = floor(d * N);
+    if (hash31(c * 0.731 + seed) > density) return float3(0.0);
+    float3 r = float3(hash31(c + seed + 11.13), hash31(c + seed + 27.71), hash31(c + seed + 41.37));
+    float3 sd = normalize(c + 0.2 + 0.6 * r);
+    float3 q = sd * N - c;
+    if (any(q < float3(0.22)) || any(q > float3(0.78))) return float3(0.0);
+    float ang = length(d - sd);
+    float sig = pixAng * 0.65;
+    float g = exp(-ang * ang / (2.0 * sig * sig));
+    if (g < 2e-3) return float3(0.0);
+    float u = max(hash31(c + seed + 3.97), 1e-5);
+    float mag = max(magFaint + 2.1 * log10(u), -1.4);
+    float flux = exp2(-1.3288 * mag);                          // 10^(−0.4 m)
+    float t = hash31(c + seed + 8.31);
+    float3 col = blackbodyColor(3300.0 + 7700.0 * pow(t, 1.6));
+    col = mix(float3(1.0), col / max(luminance(col), 0.05), 0.55);
+    return col * flux * g * 40.0;
+}
+
+/// The Milky Way: a ~±8° band round a great circle with a brighter, warmer bulge toward the galactic centre, patchy
+/// star clouds and the dark dust rift along its middle.
+inline float3 milkyWay(float3 d) {
+    const float3 gN = normalize(float3(-0.32, 0.55, -0.77));     // galactic north pole in the game sky
+    const float3 gC = normalize(cross(gN, float3(1.0, 0.0, 0.0)));
+    const float3 gE = cross(gN, gC);
+    float b = dot(d, gN);
+    float l = atan2(dot(d, gE), dot(d, gC));
+    float band = exp(-b * b / 0.018);
+    float bulge = exp(-l * l / 0.35 - b * b / 0.04);
+    if (band + bulge < 0.01) return float3(0.0);
+    float cloud = fbm3(d * 9.0 + 3.1, 3);
+    float rift = smoothstep(0.42, 0.72, fbm3(d * 17.0 + 7.7, 3)) * exp(-b * b / 0.0035);
+    float glow = band * (0.25 + 0.75 * cloud) * (0.55 + 1.4 * bulge) + bulge * 0.5;
+    glow *= 1.0 - 0.8 * rift;
+    float3 col = mix(float3(0.66, 0.72, 0.95), float3(1.0, 0.86, 0.68), clamp(bulge * 1.4, 0.0, 1.0));
+    return col * glow;
+}
+
+/// Everything beyond the air: two star layers (bright sparse, faint dense) + the Milky Way.
+/// `starGain` scales the point stars to the eye's adaptation (1 in space / daylight exposure, less at night when the
+/// exposure opens up) so faint stars stay pin-points instead of blooming.
+inline float3 spaceBackground(float3 d, float pixAng, float milky, float starGain) {
+    float pa = max(pixAng, 2e-4);
+    float3 c = starLayer(d, 70.0, 0.11, 1.7, pa, 4.2);
+    c += starLayer(d, 190.0, 0.07, 7.3, pa, 7.2);
+    c *= starGain;
+    c += milkyWay(d) * 0.03 * milky;
+    return c;
 }
 
 // Sky radiance seen from the given altitude (km). Sun fixed high in the sky.
@@ -289,15 +360,9 @@ inline float3 skyRadiance(float3 d, float altKm, float vacuum, float time, float
         float3 ground = mix(float3(0.26, 0.20, 0.15), float3(0.04, 0.07, 0.12), thin);
         c = mix(c, ground, smoothstep(0.0, 0.15, -up));
     }
-    // stars once the sky is dark
-    if (thin > 0.4 && up > -0.05) {
-        float3 sp = d * 420.0;
-        float3 cell = floor(sp);
-        float s = hash31(cell);
-        float3 off = fract(sp) - 0.5;
-        float star = step(0.9965, s) * smoothstep(0.25, 0.0, length(off)) * (0.6 + 2.0 * hash31(cell + 3.1));
-        c += float3(star) * smoothstep(0.4, 0.9, thin) * 1.5;
-    }
+    // stars once the sky is dark (high up, or night)
+    float dark = max(smoothstep(0.4, 0.9, thin), 1.0 - smoothstep(-0.2, -0.05, sunDir.y));
+    if (dark > 0.01 && up > -0.05) c += spaceBackground(d, 9e-4, 1.0, 1.0) * dark;
     return c;
 }
 
@@ -327,96 +392,125 @@ inline float psLandMask(float3 n);   // defined below (PlanetSurface mirror)
 /// ray-traced Earth seen from altitude matches the terrain patches (coast 10 km E of the pad, Gulf to the east).
 inline float earthLand(float3 n) { return psLandMask(n); }
 
-/// Sky / planet radiance seen along the unit ray d (camera-relative world directions).
-inline float3 earthSkyRadiance(float3 d, constant FrameUniforms& f) {
-    float3 sunDir = f.sunDir.xyz;                               // = f.lightDir.xyz (Renderer.sunDirection)
+inline float3 sunTransmittance(float muS, float h, float R);   // defined below (the sun section)
+
+// ---------- aerial perspective (one model for terrain, ocean, grass, trees, vehicles and the planet seen from space) ----------
+// Straight path from the camera to a surface point through exponential Rayleigh (H 8 km) + clear-air aerosol (H 1.2 km)
+// layers: exact sea-level-equivalent column for a linear height change, per-channel extinction, single-scattered
+// sunlight lit by the sun AT the point (terminator, sunset reddening). The multiple-scattering gain (80 in daylightSky)
+// applies along long, near-horizontal paths (so the far ground meets the horizon sky seamlessly); steep paths (orbit
+// looking down) keep the much smaller single-scatter airlight, so the planet stays crisp from space.
+struct AerialOut { float3 T; float3 L; };
+
+inline AerialOut computeAerial(float3 rel, float surfAltM, constant FrameUniforms& f) {
+    AerialOut o;
+    float L = length(rel);
+    float camAlt = max(f.earthUp.w, 0.0);
+    float hs = max(surfAltM, 0.0);
+    float hlo = min(camAlt, hs), dh = abs(camAlt - hs);
+    float xr = dh / 8000.0, xm = dh / 1200.0;
+    float gR = xr < 1e-3 ? 1.0 - 0.5 * xr : (1.0 - exp(-xr)) / xr;
+    float gM = xm < 1e-3 ? 1.0 - 0.5 * xm : (1.0 - exp(-xm)) / xm;
+    float colR = L * exp(-hlo / 8000.0) * gR;
+    float colM = L * exp(-hlo / 1200.0) * gM;
+    const float3 betaR = float3(5.8e-6, 13.5e-6, 33.1e-6);
+    const float betaM = 8.0e-6;
+    float3 tR = betaR * colR;
+    float tM = betaM * colM;
+    float3 tau = tR + float3(tM * 1.1);
+    o.T = exp(-tau);
+    float3 v = rel / max(L, 1e-3);
+    float nu = dot(v, f.sunDir.xyz);
+    float phR = 0.0596831 * (1.0 + nu * nu);
+    const float g = 0.74;
+    float den = max(1.0 + g * g - 2.0 * g * nu, 1e-3);
+    float phM = 0.0795775 * (1.0 - g * g) / (den * sqrt(den));
+    float R = f.earth.w > 0.0 ? f.earth.w : 6371000.0;
+    float3 upP = f.earth.w > 0.0 ? normalize(rel - f.earth.xyz) : float3(0.0, 1.0, 0.0);
+    float muS = dot(upP, f.sunDir.xyz);
+    float3 Ts = sunTransmittance(muS, hlo + 0.5 * min(dh, 4000.0), R);
+    float steep = smoothstep(0.02, 0.3, dh / max(L, 1.0));
+    float K = mix(80.0, 14.0, steep);
+    o.L = K * (tR * phR + float3(tM * phM)) * (float3(1.0) - o.T) / max(tau, float3(1e-6)) * Ts;
+    return o;
+}
+
+inline float3 aerialPerspective(float3 col, float3 rel, float surfAltM, constant FrameUniforms& f) {
+    AerialOut a = computeAerial(rel, surfAltM, f);
+    return col * a.T + a.L;
+}
+
+/// The atmosphere seen edge-on from above it (rays that miss the planet): single scattering through the tangent column
+/// (Chapman: sqrt(2 pi R H) of air at the tangent height), sunlight reaching the tangent point through the same air. This
+/// gives the layering of ISS limb photos by itself: orange-red at the cloud tops (blue scattered out of the long grazing
+/// path), pink-white up to ~50 km, then blue fading into black space. Plus the night-side airglow (~95 km, green).
+inline float3 earthLimb(float3 d, float3 up, float3 sunDir, float mu, float Rh, float R) {
+    float hm = (mu < 0.0) ? Rh * sqrt(max(1.0 - mu * mu, 0.0)) - R : Rh - R;
+    hm = max(hm, 0.0);
+    if (hm > 160000.0) return float3(0.0);
+    const float3 betaR = float3(5.8e-6, 13.5e-6, 33.1e-6);
+    const float betaM = 8.0e-6;
+    float3 tR = betaR * (exp(-hm / 8000.0) * 566000.0);
+    float tM = betaM * exp(-hm / 1200.0) * 219000.0;
+    float3 tau = tR + float3(tM * 1.1);
+    float3 cp = normalize(up * Rh + d * max(-Rh * mu, 0.0));
+    float muS = dot(cp, sunDir);
+    float3 Ts = sunTransmittance(muS, hm, R);
+    float nu = dot(d, sunDir);
+    float phR = 0.0596831 * (1.0 + nu * nu);
+    const float g = 0.74;
+    float den = max(1.0 + g * g - 2.0 * g * nu, 1e-3);
+    float phM = 0.0795775 * (1.0 - g * g) / (den * sqrt(den));
+    float3 L = 80.0 * (tR * phR + float3(tM * phM)) * (float3(1.0) - exp(-tau)) / max(tau, float3(1e-6)) * Ts;
+    float ag = exp(-pow((hm - 95000.0) / 6000.0, 2.0));
+    L += float3(0.05, 0.55, 0.18) * ag * 0.006 * (1.0 - smoothstep(-0.1, 0.15, muS));
+    return L;
+}
+
+/// Sky / planet radiance seen along the unit ray d (camera-relative world directions). `starW` scales the stars (the
+/// Moon hides them).
+inline float3 earthSkyRadianceEx(float3 d, constant FrameUniforms& f, float starW) {
+    float3 sunDir = f.sunDir.xyz;
     float3 up = f.earthUp.xyz;
     float h = max(f.earthUp.w, 0.0);
     float R = f.earth.w;
     float altKm = h * 0.001;
-    float thin = clamp(altKm / 60.0, 0.0, 1.0);
     float mu = dot(d, up);
     float Rh = R + h;
     float muH = -sqrt(max(h * (2.0 * R + h), 0.0)) / Rh;       // cosine of the geometric horizon (dips with altitude)
     float3 sunC = float3(1.0, 0.94, 0.86) * 4.6;
-    float3 atmBlue = float3(0.30, 0.52, 1.0);
 
     // ---- sky behind / around the planet: single-scatter daylight sky relative to the true horizon ----
-    float3 horizon = mix(float3(0.70, 0.74, 0.78), float3(0.05, 0.10, 0.25), pow(thin, 0.8));
-    horizon = mix(horizon, float3(0.0), smoothstep(0.7, 1.0, thin) * 0.85);
     float above = clamp((mu - muH) / max(1.0 - muH, 1e-3), 0.0, 1.0);
-    float sd = max(dot(d, sunDir), 0.0);
     float3 sky = daylightSky(above, dot(d, sunDir), dot(sunDir, up), altKm);
     sky *= exp(-max(altKm - 60.0, 0.0) / 25.0);                   // above the air: black space (the limb is added below)
-    // (the solar disk itself is added by the sky pass only: sunDiskRadiance, below)
-    // stars once the sky is black (above ~80 km)
-    if (f.earthMisc.y > 0.01) {
-        float3 sp = d * 420.0;
-        float3 cell = floor(sp);
-        float s = hash31(cell);
-        float3 off = fract(sp) - 0.5;
-        float star = step(0.9965, s) * smoothstep(0.25, 0.0, length(off)) * (0.6 + 2.0 * hash31(cell + 3.1));
-        sky += float3(star) * f.earthMisc.y * 1.5;
-    }
+    if (f.earthMisc.y > 0.01 && starW > 0.001) sky += spaceBackground(d, f.space.x, f.space.z, f.space.w) * (f.earthMisc.y * starW);
 
     float t = earthHit(d, f);
     if (t < 0.0) {
-        // ---- limb: thin glowing atmosphere shell, brightest where the ray grazes the surface, lit side only ----
-        float dmin = Rh * sqrt(max(1.0 - mu * mu, 0.0));
-        float hm = (mu < 0.0) ? dmin - R : h;                     // closest approach height above the surface
-        float3 cp = up * Rh + d * max(-Rh * mu, 0.0);              // closest point, relative to the centre
-        float lit = smoothstep(-0.25, 0.35, dot(normalize(cp), sunDir));
-        float shell = exp(-max(hm, 0.0) / 9000.0);
-        float limb = shell * lit * smoothstep(5.0, 40.0, altKm);   // only reads as a rim from high up
-        return sky * (1.0 - 0.6 * limb) + atmBlue * limb * 3.2 + float3(0.55, 0.75, 1.0) * pow(shell, 6.0) * lit * 2.0 * thin;
+        return sky + earthLimb(d, up, sunDir, mu, Rh, R) * smoothstep(5.0, 40.0, altKm);
     }
 
-    // ---- planet surface ----
+    // ---- planet surface (far impostor; the terrain / ocean meshes cover it wherever they are drawn) ----
     float3 n = normalize(up * Rh + d * t);
     float land = earthLand(n);
-    // polar caps around the rotation axis (pad latitude 26.0° N: axis = (0, sin φ, −cos φ) in the pad frame)
     float3 axisN = float3(0.0, 0.4384, -0.8988);
     float lat = abs(dot(n, axisN));
     float ice = smoothstep(0.945, 0.965, lat + 0.02 * (fbm3(n * 9.0, 2) - 0.5));
     float tex = fbm3(n * 40.0 + 1.7, 3);
-    float3 ocean = mix(float3(0.010, 0.035, 0.095), float3(0.020, 0.070, 0.150), tex);
-    float3 dry = mix(float3(0.19, 0.16, 0.10), float3(0.09, 0.12, 0.05), smoothstep(0.35, 0.65, tex));   // scrub ↔ green
+    float3 ocean = mix(float3(0.010, 0.030, 0.080), float3(0.016, 0.055, 0.120), tex);
+    float3 dry = mix(float3(0.22, 0.18, 0.11), float3(0.07, 0.10, 0.045), smoothstep(0.35, 0.65, tex));
     float3 alb = mix(ocean, dry, land);
     alb = mix(alb, float3(0.80, 0.83, 0.86), ice);
+    float3 Ts = sunTransmittance(dot(n, sunDir), 0.0, R);
     float ndl = max(dot(n, sunDir), 0.0);
-    float3 col = alb * sunC * ndl + alb * 0.06;                                  // sun + faint skylight
+    float3 col = alb * sunC * Ts * ndl / M_PI_F;
     float3 rl = reflect(d, n);
-    col += sunC * pow(max(dot(rl, sunDir), 0.0), 180.0) * 0.35 * (1.0 - land) * (1.0 - ice) * ndl;   // ocean glint
-    // aerial perspective: sea-level-equivalent air column between the camera and the ground (exponential
-    // atmosphere, 8 km scale height; ≈ the path length when low, H / cos(zenith) from space), over a ~45 km visibility
-    float cosS = max(-dot(d, n), 0.035);
-    float column = 8000.0 * (1.0 - exp(-min(h, 200000.0) / 8000.0)) / cosS;
-    float haze = 1.0 - exp(-column / 70000.0);
-    float3 hazeC = mix(horizon * 2.2, atmBlue * 0.55, thin) * (0.25 + 0.75 * smoothstep(-0.15, 0.3, dot(n, sunDir)));
-    return mix(col, hazeC, clamp(haze, 0.0, 1.0));
+    col += sunC * Ts * pow(max(dot(rl, sunDir), 0.0), 180.0) * 0.35 * (1.0 - land) * (1.0 - ice) * ndl;   // ocean glint
+    return aerialPerspective(col, d * t, 0.0, f);
 }
 
-// ---------- aerial perspective (one haze model for terrain, ocean, grass, trees and vehicles) ----------
-/// Fraction of a surface's light that survives the air between it and the camera. `rel` = camera-relative position,
-/// `surfAltM` = height of the surface above sea level. Per-channel extinction (red passes furthest), thinning with the
-/// mean altitude of the ray; ~15 km visibility on a hazy Gulf day.
-inline float3 aerialTransmittance(float3 rel, float surfAltM, constant FrameUniforms& f) {
-    float camAlt = max(f.earthUp.w, 0.0);
-    float avgAlt = 0.5 * (camAlt + max(surfAltM, 0.0));
-    float column = length(rel) * exp(-avgAlt / 7000.0);
-    return exp(-float3(7.0e-5, 9.0e-5, 1.4e-4) * column);
-}
-
-/// Light scattered into the ray: the sky's own horizon colour toward the ray's azimuth, so far ground fades into the
-/// sky exactly at the horizon (no hard seam).
-inline float3 aerialInscatter(float3 rel, constant FrameUniforms& f) {
-    return skyRadiance(normalize(float3(rel.x, 0.0, rel.z) + float3(0.0, 0.03, 0.0)), f.sky.x, f.sky.y, f.sky.z, f.sunDir.xyz);
-}
-
-inline float3 aerialPerspective(float3 col, float3 rel, float surfAltM, constant FrameUniforms& f) {
-    float3 T = aerialTransmittance(rel, surfAltM, f);
-    return col * T + aerialInscatter(rel, f) * (float3(1.0) - T);
-}
+inline float3 earthSkyRadiance(float3 d, constant FrameUniforms& f) { return earthSkyRadianceEx(d, f, 1.0); }
 
 // ---------- the sun (sky pass only; skyRadiance / earthSkyRadiance carry just the broad glow) ----------
 /// Atmospheric transmittance toward the sun. muS = cos(sun zenith) at the camera, h camera altitude (m), R planet radius.

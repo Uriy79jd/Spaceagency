@@ -79,6 +79,7 @@ struct MainMenuView: View {
             HStack(spacing: 8 * s) {
                 IconButton(symbol: "chevron.left", label: "Back") { go("welcome") }
                 IconButton(symbol: "gearshape.fill", label: "Settings") { go("settings") }
+                GlowButton(title: "Explore with Pot", symbol: "figure.walk", height: 36) { engine.openExplore(.pad) }
             }
             Spacer(minLength: 0)
         }

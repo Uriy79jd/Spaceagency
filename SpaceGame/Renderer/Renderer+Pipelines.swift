@@ -135,6 +135,22 @@ extension Renderer {
         return p
     }
 
+    /// The PBR pass with premultiplied blending (Pot's helmet glass, kind 22; jet exhaust, kind 23 = alpha 0: additive),
+    /// depth-tested against the opaque scene, no depth write.
+    func pbrBlendPipeline(samples: Int) -> MTLRenderPipelineState? {
+        if let p = pbrBlendPipelines[samples] { return p }
+        let p = makeRender("pbrVertex", "pbrFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples,
+                           vertexDesc: true) { d in
+            guard let c = d.colorAttachments[0] else { return }
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        }
+        pbrBlendPipelines[samples] = p
+        return p
+    }
+
     /// Reentry heating on the vehicle's own meshes (ReentryHeat.metal): same vertex layout as the PBR pass, additive
     /// HDR (rgb only), depth-tested ≥ against the opaque pass (depthLine), no depth write.
     func heatPipeline(samples: Int) -> MTLRenderPipelineState? {
@@ -255,6 +271,20 @@ extension Renderer {
             c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         }
         oceanFogPipelines[samples] = p
+        return p
+    }
+
+    /// Cloud shell seen from high up (PBR.metal cloudShellFragment): premultiplied over, writes its own depth.
+    func cloudShellPipeline(samples: Int) -> MTLRenderPipelineState? {
+        if let p = cloudShellPipelines[samples] { return p }
+        let p = makeRender("skyVertex", "cloudShellFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+            guard let c = d.colorAttachments[0] else { return }
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        }
+        cloudShellPipelines[samples] = p
         return p
     }
 

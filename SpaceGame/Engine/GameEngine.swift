@@ -164,6 +164,17 @@ final class GameEngine {
     var crashFlightID: ObjectIdentifier? = nil
     var crashLastTime = 0.0
 
+    // EXPLORE (GameEngine+Explore.swift): Pot the explorer, his controls, the time of day
+    var explore: ExploreSpot? = nil
+    let pot = PotWalker()
+    var potStick = SIMD2<Double>(0, 0)
+    var potUp = false
+    var potDown = false
+    var potJumpRequest = false
+    var potFirstPerson = false
+    var lastMoonWorld: DVec3? = nil
+    var timeOfDay: Double = UserDefaults.standard.object(forKey: "timeOfDay") as? Double ?? SkyClock.defaultHours
+
     // demo / screenshot mode
     let demoScreenshot: Bool
     let demoFire: Bool
@@ -202,9 +213,17 @@ final class GameEngine {
         let enabled = UserDefaults.standard.object(forKey: "soundEnabled") as? Bool ?? true
         audio.setEnabled(enabled)
         // fresh launch opens on the title screen (the TSR pad renders behind it) unless a test argument picks a site
-        let testArgs = ["-demoScreenshot", "-hangar", "-stand", "-tv1", "-noMenu"]
+        let testArgs = ["-demoScreenshot", "-hangar", "-stand", "-tv1", "-noMenu", "-explore"]
         ui.showMainMenu = !args.contains(where: { testArgs.contains($0) })
         if ui.showMainMenu { ui.menuStage = "welcome" }
+        ui.timeOfDay = timeOfDay
+        // test / screenshot arguments: -time <hours>, -explore <pad | orbit | earth | moon | sun>, -firstPerson
+        if let i = args.firstIndex(of: "-time"), i + 1 < args.count, let h = Double(args[i + 1]) { setTimeOfDay(h) }
+        if let i = args.firstIndex(of: "-explore"), i + 1 < args.count, let spot = ExploreSpot(rawValue: args[i + 1]) {
+            openExplore(spot)
+            if args.contains("-firstPerson") { camera.distance = 0.7 }
+            if let j = args.firstIndex(of: "-potYaw"), j + 1 < args.count, let y = Double(args[j + 1]) { camera.yaw += y }
+        }
         // one shared music player for the whole game (Ren 2026-12-02): starts here, never stopped by a scene change
         audio.setMusicPlaying(true)
         UIFeedback.audio = audio
@@ -272,6 +291,7 @@ final class GameEngine {
     /// real round Earth (terrain, ocean, atmosphere, clouds) seen from ~12,000 km with the stars, drifting slowly.
     func showMenu(stage: String = "choice") {
         if let t = tsr, tsrMode, t.tPlus != nil, t.phase != "done" { return }
+        leaveExplore()
         if let s = sim, !tsrMode, s.phase != .safed && s.phase != .purge { return }
         if !tsrMode || tsrPlan != nil { enterTSR() }
         ui.showMainMenu = true
@@ -426,6 +446,7 @@ final class GameEngine {
             if tsrWarp > 50 && f.canWarpOnRails { f.advanceOnRails(dt * tsrWarp) } else { f.advance(dt * tsrWarp) }   // FlightSim+Orbit
             stepPadSequence(f, simDt: dt * tsrWarp, realDt: dt)                  // terminal count, arms, deluge
             for sp in f.takeSplashes() { emitSplash(sp) }
+            if explore != nil { stepExplore(dt) }                // Pot (GameEngine+Explore)
             crashStep(f)                                      // crash events → effects / boom / haptic (GameEngine+Crash)
             emitTSRRCS(dt: dt, f)
             emitTSRVents(dt: dt, f)

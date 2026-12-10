@@ -21,6 +21,10 @@ extension GameEngine {
             camera.overrideFov = nil
             return
         }
+        if tsrMode, explore != nil, ui.menuStage == nil {
+            updateExploreCamera()                      // Pot (GameEngine+Explore)
+            return
+        }
         if tsrMode, let fl = tsr {
             camera.override = nil
             camera.overrideFov = nil

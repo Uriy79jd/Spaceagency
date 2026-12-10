@@ -179,6 +179,16 @@ struct FrameState {
     var crashLightColor = Vec3(1, 0.55, 0.22)
     var crashFocusDistance: Float? = nil
     var debrisDraws: [DebrisDraw] = []
+    // sky (Engine/SkyClock.swift): toward the Sun (pad frame), the key light (the Sun by day, the Moon by night),
+    // the night factor (stars, exposure) and the Moon's world centre (TSR scene: where the ephemeris puts it)
+    var sunDir = DVec3(0.448, 0.617, 0.647)
+    var keyLightDir = DVec3(0.448, 0.617, 0.647)
+    var keyLightIntensity: Double = 4.6
+    var keyLightColor = DVec3(1.0, 0.94, 0.86)
+    var night: Double = 0
+    var moonCentre: DVec3? = nil
+    // Pot, the explorer (Engine/Pot.swift → Renderer+Pot.swift): camera-relative model of each body part
+    var potParts: [(Int, float4x4)] = []
 }
 
 /// One crash debris piece to draw: DebrisKind raw value, camera-relative model (unit mesh scaled to the piece),

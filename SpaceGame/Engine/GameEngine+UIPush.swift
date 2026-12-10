@@ -12,6 +12,10 @@ extension GameEngine {
 
     func pushUI(now: CFTimeInterval) {
         lastUIPush = now
+        if explore != nil {
+            let t = exploreInfoText()
+            if ui.exploreInfo != t { ui.exploreInfo = t }
+        }
         if fpsAccum > 0.5 {
             let fps = Double(fpsFrames) / fpsAccum
             fpsAccum = 0; fpsFrames = 0

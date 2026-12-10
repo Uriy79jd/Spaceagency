@@ -27,7 +27,7 @@ struct ContentView: View {
                 MetalView(engine: controller.engine)
                     .ignoresSafeArea()
 
-                if ui.menuStage == nil && !ui.uiHidden && ui.site == "tsr" {
+                if ui.menuStage == nil && !ui.uiHidden && ui.site == "tsr" && ui.explore == nil {
                     TSRMapOverlay(ui: ui, engine: controller.engine)
                         .ignoresSafeArea()
                     TSRPartBubble(ui: ui, engine: controller.engine)
@@ -47,6 +47,9 @@ struct ContentView: View {
                                 .transition(.opacity)
                         } else if ui.site == "builder" {
                             BuilderUI(ui: ui, engine: controller.engine, size: geo.size)
+                                .transition(.opacity)
+                        } else if ui.site == "tsr" && ui.explore != nil {
+                            ExploreHUD(ui: ui, engine: controller.engine, size: geo.size)
                                 .transition(.opacity)
                         } else if ui.site == "tsr" {
                             FlightHUD(ui: ui, engine: controller.engine, size: geo.size)
@@ -68,6 +71,7 @@ struct ContentView: View {
                     .frame(width: geo.size.width, height: geo.size.height)
                     .animation(Theme.spring, value: ui.menuStage)
                     .animation(Theme.spring, value: ui.site)
+                    .animation(Theme.spring, value: ui.explore)
                 }
             }
             .frame(width: outer.size.width, height: outer.size.height)

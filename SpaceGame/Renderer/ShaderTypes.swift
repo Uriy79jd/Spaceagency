@@ -26,7 +26,10 @@ struct FrameUniforms {
     var earthMisc = Vec4.zero    // x site fade, y star visibility
     var sunDir = Vec4.zero       // xyz unit toward the sun, w angular radius (rad); mirrors ShaderCommon.h (same order)
     var selA = Vec4.zero         // tapped TSR part cylinder end a (camera-relative), w radius
-    var selB = Vec4.zero         // end b, w pulse (0 = none). Mirrors ShaderCommon.h, keep LAST
+    var selB = Vec4.zero         // end b, w pulse (0 = none). Mirrors ShaderCommon.h
+    var sunCentre = Vec4.zero    // xyz Sun centre camera-relative (m), w radius (m); mirrors ShaderCommon.h (same order)
+    var moonCentre = Vec4.zero   // xyz Moon centre camera-relative (m), w radius (m, 0 = not drawn)
+    var space = Vec4.zero        // x pixel angle (rad / px), y Sun close-up (solar filter) 0…1, z Milky Way strength, w star gain. Keep LAST
 }
 
 struct DrawUniforms {

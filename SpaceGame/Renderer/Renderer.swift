@@ -42,7 +42,10 @@ enum RendererError: Error, CustomStringConvertible {
 final class Renderer: NSObject, MTKViewDelegate {
     /// The single sun direction (world, pad frame: x E, y up, z S), unit vector toward the sun. Fed to FrameUniforms.sunDir
     /// and lightDir and to the environment generator; nothing else may hard-code it.
-    static let sunDirection = simd_normalize(Vec3(0.45, 0.62, 0.65))
+    /// Set every frame from the time of day (FrameState.sunDir, Engine/SkyClock.swift) before anything reads it.
+    static var sunDirection = Renderer.defaultSunDirection
+    /// The original fixed mid-morning sun (hangar key light, and the default before the first frame).
+    static let defaultSunDirection = simd_normalize(Vec3(0.45, 0.62, 0.65))
     /// Apparent solar radius: 0.53 deg diameter.
     static let sunAngularRadius: Float = 0.53 * 0.5 * .pi / 180
     let device: MTLDevice
@@ -61,6 +64,13 @@ final class Renderer: NSObject, MTKViewDelegate {
     var treePipelines: [Int: MTLRenderPipelineState?] = [:]
     var treeImpostorPipelines: [Int: MTLRenderPipelineState?] = [:]
     var treeShadowPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var cloudShellPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var potMeshes: [GPUMesh?] = []                // Pot's parts (Parts/PotMesh.swift), built on first use
+    var potTwoSided: [Bool] = []
+    var pbrBlendPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var lastEnvSun = Vec3.zero
+    static let astronomicalUnit = 1.495978707e11
+    static let sunRadius = 6.957e8
     var treeMesh: GPUMesh?
     var shadowPipeline: MTLRenderPipelineState?
     var aoApplyPipeline: MTLRenderPipelineState?
@@ -340,6 +350,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         ensureNoise(cb)
         let q = QualityLevel.levels[quality]
         let outdoor = fs.outdoor
+        Renderer.sunDirection = outdoor ? simd_normalize(fs.sunDir.float) : Renderer.defaultSunDirection
         ensureEnv(cb, altitude: fs.altitude, vacuum: fs.vacuum, time: fs.time, outdoor: outdoor)
 
         // ---------- uniforms ----------
@@ -352,14 +363,16 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.viewProj = proj * viewM
         fu.invViewProj = fu.viewProj.inverse
         fu.cameraWorld = Vec4(fs.cameraWorld.float, 1)
-        let lightDir = Renderer.sunDirection                     // the one sun: key light, sky, env, flare
-        fu.sunDir = Vec4(lightDir, Renderer.sunAngularRadius)
+        // the Sun (sky, env, flare) and the key light that lights the scene: the Sun by day, the Moon by night
+        // (Engine/SkyClock.swift); the hangar keeps its fixed lamp
+        let lightDir: Vec3 = outdoor ? simd_normalize(fs.keyLightDir.float) : Renderer.defaultSunDirection
+        fu.sunDir = Vec4(Renderer.sunDirection, Renderer.sunAngularRadius)
         fu.selA = fs.selA
         fu.selB = fs.selB
         let altKm = Float(fs.altitude / 1000)
         let sunDim: Float = fs.vacuum ? 1.15 : 1.0
-        fu.lightDir = Vec4(lightDir, (outdoor ? 4.6 : 3.0) * sunDim)
-        fu.lightColor = Vec4(1.0, 0.94, 0.86, 1)
+        fu.lightDir = Vec4(lightDir, (outdoor ? Float(fs.keyLightIntensity) : 3.0) * sunDim)
+        fu.lightColor = Vec4(outdoor ? fs.keyLightColor.float : Vec3(1.0, 0.94, 0.86), 1)
         // y: per-frame golden-ratio offset of every ray-march start (accumulated by the temporal resolve)
         fu.scene = Vec4(outdoor ? 1 : 0, Float((Double(frameIndex % 4096) * 0.6180339887).truncatingRemainder(dividingBy: 1)), 0, 0)
         // light matrix in absolute world space, then shifted to camera-relative (stable shadows)
@@ -397,12 +410,26 @@ final class Renderer: NSObject, MTKViewDelegate {
             let up: DVec3 = rl > 1 ? -rel / rl : DVec3(0, 1, 0)
             fu.earth = Vec4(rel.float, Float(OrbitFrames.earthRadius))
             fu.earthUp = Vec4(up.float, Float(max(fs.cameraAltitude, 0)))
-            let stars = Float(smoothstepd(60_000, 90_000, fs.cameraAltitude))
+            // stars: above the air, or at night (from the ground too)
+            let stars = Float(max(smoothstepd(60_000, 90_000, fs.cameraAltitude), fs.night))
             // z: the flat site's ground plane (y = 0) means nothing for a vehicle high up / far downrange on the sphere
             let freeFlight: Float = fs.altitude > 5_000 ? 1 : 0
             fu.earthMisc = Vec4(fs.siteFade, stars, freeFlight, 0)
             fu.sky.x = Float(fs.cameraAltitude / 1000)          // sky colour from where the camera is
+            // the Sun as a sphere 1 AU away along the sun direction, the Moon where the ephemeris puts it (Shaders/Space.h)
+            let sunW = ec + fs.sunDir * Renderer.astronomicalUnit
+            let sRel = sunW - fs.cameraWorld
+            fu.sunCentre = Vec4(sRel.float, Float(Renderer.sunRadius))
+            let sunDist = simd_length(sRel)
+            fu.space.y = Float(1 - smoothstepd(25 * Renderer.sunRadius, 60 * Renderer.sunRadius, sunDist))   // solar-filter view
+            if let mc = fs.moonCentre {
+                fu.moonCentre = Vec4((mc - fs.cameraWorld).float, Float(CelestialBody.moon.radius))
+            }
         }
+        // pixel angle (stars, Sun / Moon edges), Milky Way, star gain (the exposure opens up at night: keep stars points)
+        fu.space.x = 2 / max(proj.columns.1.y * Float(hdr.height), 1)
+        fu.space.z = 1
+        fu.space.w = Float(1 - 0.85 * fs.night)
         fu.screen = Vec4(Float(hdr.width), Float(hdr.height), 1 / Float(hdr.width), 1 / Float(hdr.height))
         let standLk = standEngineLook(fs)
         let reVis = standLk.bell.exitRadius
@@ -460,6 +487,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             key.z = (c2.x * 1000).rounded() + (c2.z * 1000).rounded() * 0.001
             key.w = (c3.x * 100).rounded() + (c3.y * 100).rounded() * 7 + (c3.z * 100).rounded() * 0.0001
         }
+        key.x += (lightDir.x * 3.1 + lightDir.y * 5.7 + lightDir.z * 11.3) * 1000      // time of day moves the key light
         let shadowNeeded = !shadowValid || key != shadowKey
         shadowKey = key
         shadowValid = true
@@ -695,6 +723,18 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setCullMode(.none)
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            }
+            // the global cloud shell seen from high up (the volumetric clouds hand over to it above ~12 km)
+            if outdoor && fs.earthCentre != nil && fs.cameraAltitude > 12_000, let cs = cloudShellPipeline(samples: msaa) {
+                enc.setRenderPipelineState(cs)
+                enc.setDepthStencilState(depthLine)
+                enc.setCullMode(.none)
+                enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            }
+            // Pot's helmet glass and jetpack exhaust (blended, after the sky so the sky never paints over them)
+            if !fs.potParts.isEmpty {
+                drawPotBlended(enc, fs: fs, fu: &fu, samples: msaa)
             }
             // camera under water (D1): stepped blue fog over everything already drawn, sky included
             if var op = oceanFrame, op.misc.x > 0.5, let fp = oceanFogPipeline(samples: msaa) {
@@ -963,7 +1003,10 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         // ---------- auto exposure (metered from the HDR image; read back next frame) ----------
         let measured = max(lumBuffer.contents().load(as: Float.self), 1e-4)
-        let targetExp = clampf((fs.outdoor ? 0.19 : 0.16) / measured, 0.04, 2.2)
+        // the eye adapts further at night (moonlit ground, stars); the solar-filter close-up of the Sun stays fixed
+        let maxExp: Float = fs.outdoor ? 2.2 + 13.8 * Float(fs.night) : 2.2
+        var targetExp = clampf((fs.outdoor ? 0.19 : 0.16) / measured, 0.04, maxExp)
+        if fu.space.y > 0.5 { targetExp = 2.0 }
         let k: Float = targetExp < exposure ? 0.08 : 0.03
         exposure += (targetExp - exposure) * k
         if let pso = lumPipeline, let enc = cb.makeComputeCommandEncoder() {
@@ -1006,7 +1049,14 @@ final class Renderer: NSObject, MTKViewDelegate {
                                    q: Vec4(Float(max(bloomDown.count, 1)) * 0.5, 0.35, q.fxaa ? 1 : 0, 0.75))
         // sun flare: project the sun DIRECTION (w = 0, a point at infinity); off when behind the camera or well off-screen
         let sunClip = fu.viewProj * Vec4(fu.sunDir.x, fu.sunDir.y, fu.sunDir.z, 0)
-        if outdoor, sunClip.w > 1e-4 {
+        var sunUp = fu.sunDir.y > -0.01
+        if fs.earthCentre != nil {
+            let h = Double(max(fu.earthUp.w, 0))
+            let R = OrbitFrames.earthRadius
+            let muH = -(h * (2 * R + h)).squareRoot() / (R + h)
+            sunUp = Double(fu.sunDir.x * fu.earthUp.x + fu.sunDir.y * fu.earthUp.y + fu.sunDir.z * fu.earthUp.z) > muH + 0.004
+        }
+        if outdoor, sunUp, fu.space.y < 0.5, sunClip.w > 1e-4 {
             let ndc = SIMD2<Float>(sunClip.x, sunClip.y) / sunClip.w
             if abs(ndc.x) < 1.1, abs(ndc.y) < 1.1 {
                 // flare strength in HDR radiance units: the composite multiplies by exposure, so a dark-adapted

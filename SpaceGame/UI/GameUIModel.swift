@@ -313,6 +313,12 @@ final class GameUIModel: ObservableObject {
     /// Building tapped on the site ("megabay", "stand", "tsrpad"): camera glides to it, a card offers its action.
     @Published var buildingFocus: String? = nil
     @Published var cameraNames: [String] = ["MAIN", "ENGINE"]
+    /// EXPLORE (GameEngine+Explore): the spot being explored (ExploreSpot raw value, nil = not exploring), Pot's
+    /// status line, first-person view, and the time of day (hours, Engine/SkyClock.swift).
+    @Published var explore: String? = nil
+    @Published var exploreInfo = ""
+    @Published var potFirstPerson = false
+    @Published var timeOfDay: Double = 10.6
 
     /// Slider → altitude (m). Quadratic so low altitudes get resolution; last 3 % = vacuum.
     static func altitude(forSlider t: Double) -> (Double, Bool) {
