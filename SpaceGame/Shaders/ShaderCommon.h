@@ -4,6 +4,8 @@ using namespace metal;
 
 // Layouts must match the Swift structs in Renderer/ShaderTypes.swift.
 
+#define SHADOW_MAX_SLICES 7     // 1 subject slice + up to 6 view cascades (QualityLevel.shadowCascades)
+
 struct FrameUniforms {
     float4x4 viewProj;
     float4x4 invViewProj;
@@ -21,7 +23,7 @@ struct FrameUniforms {
     float4 screen;           // w, h, 1/w, 1/h
     float4 pad;              // xy pad heat centre (world xz), z pad temperature K, w scorch 0..1
     float4 pad2;             // x stagnation radius, y wall-jet radius, z ground factor, w shock ring age
-    float4 misc;             // x shadow texel, y env mip count, z exposure, w quality level
+    float4 misc;             // x shadow texel (1 / shadow map size), y env mip count, z exposure, w quality level
     float4 scene;            // x outdoor (1) / hangar (0), y per-frame jitter offset (golden-ratio sequence), z,w unused
     float4 earth;            // xyz Earth centre, camera-relative (m), w radius (0 = no planet: flat-site sky)
     float4 earthUp;          // xyz local vertical at the camera, w camera altitude above the sphere (m)
@@ -29,6 +31,13 @@ struct FrameUniforms {
     float4 sunDir;           // xyz unit vector toward the sun (world = camera-relative directions), w angular radius (rad). Set from Renderer.sunDirection; lightDir.xyz equals it
     float4 selA;             // tapped TSR part (capped cylinder): xyz end a, camera-relative; w radius (m)
     float4 selB;             // xyz end b, camera-relative; w blue pulse 0..1 (0 = no selection). Appended after sunDir
+    // ---- cascaded sun shadows (Renderer+Shadows.swift). Slice 0 = the subject box (vehicle / stand / bay), slices
+    // 1…n = view cascades split along the camera depth. Appended after selB; mirrored in ShaderTypes.swift.
+    float4x4 cascadeViewProj[SHADOW_MAX_SLICES];  // camera-relative → light clip: xy −1…1, z 0…1 REVERSED (1 = toward the sun)
+    float4 cascadeSplits[2]; // far view distance (m) of view cascades 1…6 ([0].xyzw, [1].xy); beyond the last one: lit
+    float4 cascadeTexel[SHADOW_MAX_SLICES];       // x world texel (m), y depth units per metre, z normal offset (m), w filter radius (texels)
+    float4 shadowMisc;       // x view cascade count, y PBR taps (8 / 12 / 16), z blend band (fraction), w 1 = dithered cascade blend
+    float4 shadowSubject;    // xyz subject box centre (camera-relative), w 1 = slice 0 valid
 };
 // Depth buffer convention: REVERSED-Z with an infinite far plane (1 = near, 0 = infinitely far / nothing drawn).
 
@@ -780,4 +789,73 @@ inline float3 envBRDFApprox(float3 f0, float rough, float NoV) {
     float a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
     float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
     return f0 * ab.x + ab.y;
+}
+
+// ---------------- cascaded sun shadows (Renderer+Shadows.swift) ----------------
+// depth2d_array: slice 0 = subject box, slices 1…n = view cascades (practical split). Reversed depth (1 toward the
+// sun): lit when the receiver is at least as close to the sun as the nearest caster, so compare greater_equal.
+constant float2 kShadowDisc[16] = {
+    float2(-0.94201624, -0.39906216), float2(0.94558609, -0.76890725), float2(-0.094184101, -0.92938870), float2(0.34495938, 0.29387760),
+    float2(-0.91588581, 0.45771432), float2(-0.81544232, -0.87912464), float2(-0.38277543, 0.27676845), float2(0.97484398, 0.75648379),
+    float2(0.44323325, -0.97511554), float2(0.53742981, -0.47373420), float2(-0.26496911, -0.41893023), float2(0.79197514, 0.19090188),
+    float2(-0.24188840, 0.99706507), float2(-0.81409955, 0.91437590), float2(0.19984126, 0.78641367), float2(0.14383161, -0.14100790)
+};
+
+// One slice: normal offset (grows toward grazing light) + constant depth bias, both scaled by the slice's texel size;
+// fixed Poisson disc with hardware bilinear compare. Returns 1 (lit) outside the slice. `edge` = distance of the
+// lookup from the slice border in uv (for the subject box blend).
+inline float shadowSlice(depth2d_array<float> sm, uint slice, float3 posRel, float3 nrm, float NoL, int taps,
+                         constant FrameUniforms& f, thread float& edge) {
+    constexpr sampler cmp(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::greater_equal);
+    float4 tx = f.cascadeTexel[slice];
+    float3 p = posRel + nrm * (tx.z * (1.0 - 0.6 * NoL));
+    float4 sp = f.cascadeViewProj[slice] * float4(p, 1.0);
+    float2 uv = float2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5);
+    edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+    if (edge <= 0.0 || sp.z < 0.0) return 1.0;
+    float ref = min(sp.z, 1.0) + tx.y * tx.x * 0.6;              // ~0.6 texel of depth toward the sun
+    float r = tx.w * f.misc.x;
+    if (taps <= 1) return sm.sample_compare(cmp, uv, slice, ref);
+    float s = 0.0;
+    for (int i = 0; i < taps; i++) s += sm.sample_compare(cmp, uv + kShadowDisc[i] * r, slice, ref);
+    return s / float(taps);
+}
+
+// Sun visibility at a camera-relative position. `taps`: PBR 8 / 12 / 16 by tier (f.shadowMisc.y), terrain 4,
+// grass / trees 1. The subject box wins where it covers the point (crisp vehicle / stand shadows), fading into the
+// view cascades over its outer 8 %; view cascades blend over the last `band` of each (or dither on Low).
+inline float cascadedShadow(depth2d_array<float> sm, float3 posRel, float3 nrm, float NoL, float2 px, int taps,
+                            constant FrameUniforms& f) {
+    // subject box first: where it fully covers the point, nothing else is needed
+    float ss = 1.0, ws = 0.0;
+    if (f.shadowSubject.w > 0.5) {
+        float edge;
+        ss = shadowSlice(sm, 0u, posRel, nrm, NoL, taps, f, edge);
+        ws = smoothstep(0.0, 0.04, edge);                        // fades out over the box's outer 4 % per side
+        if (ws >= 1.0) return ss;
+    }
+    int n = int(f.shadowMisc.x + 0.5);
+    float vz = -(posRel.x * f.view[0].z + posRel.y * f.view[1].z + posRel.z * f.view[2].z);   // view depth (m)
+    float sv = 1.0;
+    int c = 0;
+    for (; c < n; c++) { if (vz < f.cascadeSplits[c >> 2][c & 3]) break; }
+    if (c < n) {
+        float lo = c == 0 ? 0.0 : f.cascadeSplits[(c - 1) >> 2][(c - 1) & 3];
+        float hi = f.cascadeSplits[c >> 2][c & 3];
+        float band = max((hi - lo) * f.shadowMisc.z, 1e-3);
+        float t = clamp((vz - (hi - band)) / band, 0.0, 1.0);    // last `band` of this cascade → the next one (or lit)
+        float e;
+        if (f.shadowMisc.w > 0.5) {
+            // dithered blend (Low): one lookup per pixel, the noise hides the seam
+            int cc = (t > ign(px)) ? c + 1 : c;
+            sv = cc < n ? shadowSlice(sm, uint(cc + 1), posRel, nrm, NoL, cc >= 3 ? min(taps, 4) : taps, f, e) : 1.0;
+        } else {
+            sv = shadowSlice(sm, uint(c + 1), posRel, nrm, NoL, c >= 3 ? min(taps, 4) : taps, f, e);
+            if (t > 0.0) {
+                float s2 = (c + 1 < n) ? shadowSlice(sm, uint(c + 2), posRel, nrm, NoL, min(taps, 4), f, e) : 1.0;
+                sv = mix(sv, s2, t);
+            }
+        }
+    }
+    return mix(sv, ss, ws);
 }

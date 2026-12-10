@@ -119,7 +119,7 @@ extension Renderer {
 
     func padShadowPipeline() -> MTLRenderPipelineState? {
         if padInstancedShadowPipeline == nil {
-            padInstancedShadowPipeline = makeRender("shadowVertexInstanced", nil, colors: [], depth: Renderer.depthFormat, vertexDesc: true)
+            padInstancedShadowPipeline = makeRender("shadowVertexInstanced", nil, colors: [], depth: Renderer.shadowFormat, vertexDesc: true)
         }
         return padInstancedShadowPipeline
     }
@@ -174,6 +174,14 @@ extension Renderer {
         let nm = padModel.upperLeftNormalMatrix
         for g in padGroups {
             if shadowPass && !g.castsShadow { continue }
+            if shadowPass, let cs = shadowCullSphere {
+                // cascaded shadows: skip member groups that cannot reach this slice (Renderer+Shadows.castsInto)
+                let t4: Vec4 = padModel.columns.3
+                let mid: Vec3 = (g.lo + g.hi) * 0.5
+                let gc = Vec3(t4.x + mid.x, t4.y + mid.y, t4.z + mid.z)
+                let gr: Float = simd_length(g.hi - g.lo) * 0.5
+                if !Renderer.castsInto(gc, gr, centre: cs.centre, radius: cs.radius) { continue }
+            }
             let q: Vec3 = simd_clamp(camPad, g.lo, g.hi)
             let dist: Float = simd_length(camPad - q)
             if dist > g.lodFar * scale { continue }

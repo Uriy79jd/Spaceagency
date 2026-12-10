@@ -125,9 +125,7 @@ extension Renderer {
         for i in 0..<max(bloomDown.count - 1, 0) {
             if let t = makeTex(Renderer.hdrFormat, bloomDown[i].width, bloomDown[i].height, usage: [.shaderRead, .shaderWrite]) { bloomUp.append(t) }
         }
-        if shadowMap?.width != q.shadowSize {
-            shadowMap = makeTex(Renderer.depthFormat, q.shadowSize, q.shadowSize, usage: [.renderTarget, .shaderRead])
-        }
+        allocateShadowArray(q)                              // cascaded sun shadows (Renderer+Shadows)
         if engine.particles.capacity != q.particleCap {
             engine.particles.capacity = min(q.particleCap, QualityLevel.maxParticles)
             engine.particles.reset()

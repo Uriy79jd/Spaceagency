@@ -59,6 +59,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     var treeImpostorPipelines: [Int: MTLRenderPipelineState?] = [:]
     var treeMesh: GPUMesh?
     var shadowPipeline: MTLRenderPipelineState?
+    var terrainShadowPipeline: MTLRenderPipelineState?      // terrain patches into the view cascades (Renderer+Shadows)
+    var treeShadowPipeline: MTLRenderPipelineState?         // near tree meshes (treeVertex, depth only)
+    var treeImpostorShadowPipeline: MTLRenderPipelineState? // far tree impostors, sun-facing alpha-tested silhouette
     var aoApplyPipeline: MTLRenderPipelineState?
     var plumePipeline: MTLRenderPipelineState?
     var plumeCorePipeline: MTLRenderPipelineState?   // full-res shock core + Mach diamonds (additive)
@@ -104,7 +107,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     var bloomDownPipeline: MTLComputePipelineState?
     var bloomUpPipeline: MTLComputePipelineState?
     var depthWrite: MTLDepthStencilState?        // main pass, reversed-Z (greater)
-    var depthShadow: MTLDepthStencilState?       // shadow map, conventional orthographic depth (less)
+    var depthShadow: MTLDepthStencilState?       // shadow cascades: reversed orthographic depth (greater, clear 0)
     var depthSky: MTLDepthStencilState?
     var depthLine: MTLDepthStencilState?         // orbit line: tested, not written
     var orbitLinePipelines: [Int: MTLRenderPipelineState?] = [:]
@@ -180,7 +183,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     var ldr: MTLTexture?
     var bloomDown: [MTLTexture] = []
     var bloomUp: [MTLTexture] = []
+    /// Cascaded sun shadows (Renderer+Shadows): depth16Unorm 2D array, slice 0 = subject box, 1…n = view cascades.
     var shadowMap: MTLTexture?
+    var shadowSlices: [ShadowSlice] = []
+    /// While a shadow slice is encoded: its camera-relative centre and radius (Renderer+Pad culls member groups by it).
+    var shadowCullSphere: (centre: Vec3, radius: Float)? = nil
     var envBase: MTLTexture?
     var envSpec: MTLTexture?
     var envSpecViews: [MTLTexture] = []
@@ -196,8 +203,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var particleState: MTLBuffer?
     private var spawnBuffers: [MTLBuffer] = []
     private var lastDrawTime: CFTimeInterval = 0
-    private var shadowKey = SIMD4<Float>(-1, -1, -1, -1)
-    var shadowValid = false
+    var shadowValid = false             // false: every shadow slice re-renders next frame (targets rebuilt)
     var thermalCap = 2
     var thermalCheck = 0
     var frameIndex = 0
@@ -269,6 +275,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         view.framebufferOnly = true
         view.preferredFramesPerSecond = 60
         if isSimulator { quality = 0 } else { quality = 1 }   // start at Medium, climb if the GPU has headroom
+        // the ShaderCommon.h mirror (cascaded shadows grew FrameUniforms): a mismatch would scramble every shader
+        assert(MemoryLayout<FrameUniforms>.stride == frameUniformsExpectedSize, "FrameUniforms out of sync with ShaderCommon.h")
         buildPipelines()
         // required core: without these nothing can be drawn at all
         if pbrPipeline(samples: 1) == nil { throw RendererError.corePipeline("pbr") }
@@ -361,19 +369,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.lightColor = Vec4(1.0, 0.94, 0.86, 1)
         // y: per-frame golden-ratio offset of every ray-march start (accumulated by the temporal resolve)
         fu.scene = Vec4(outdoor ? 1 : 0, Float((Double(frameIndex % 4096) * 0.6180339887).truncatingRemainder(dividingBy: 1)), 0, 0)
-        // light matrix in absolute world space, then shifted to camera-relative (stable shadows)
-        let center = fs.shadowCenter ?? (outdoor ? Vec3(0, 22, 0) : Vec3(0, 4, 0))
-        let ext: Float = fs.shadowExtent ?? (fs.shadowCenter != nil ? 26 : (outdoor ? 36 : 22))
-        let lv = float4x4.lookAt(eye: center + lightDir * 80, center: center, up: Vec3(0, 1, 0))
-        let lp = float4x4.orthographic(left: -ext, right: ext, bottom: -ext, top: ext, near: 1, far: 180)
-        fu.lightViewProj = lp * lv * float4x4(translation: fs.cameraWorld.float)
-        if let cw = fs.shadowCenterWorld, simd_length(fs.cameraWorld) > 50_000 {
-            // far from the world origin (TSR climbing / in orbit): absolute float coordinates lose metres of
-            // precision, so build the light matrix camera-relative instead (double subtraction, then float)
-            let cRel = (cw - fs.cameraWorld).float
-            let lvRel = float4x4.lookAt(eye: cRel + lightDir * 80, center: cRel, up: Vec3(0, 1, 0))
-            fu.lightViewProj = lp * lvRel
-        }
+        // sun shadows: the cascade block (fu.cascade*, Renderer+Shadows) is filled by planShadows below
         let pl = fs.plume
         let bright = Float(pl.brightness)
         let rich = Float(engine.sim?.richness ?? 0)
@@ -432,7 +428,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         }()
         fu.pad = Vec4(fs.padCenterWorld.x, fs.padCenterWorld.y, fs.padTemp, fs.scorch)
         fu.pad2 = Vec4(rjVis * 1.2, Float(pl.wallJetRadius), Float(pl.groundFactor), fs.shockRingAge)
-        fu.misc = Vec4(1 / Float(shadowMap.width), Float(envMips), exposure, q.shadowTaps)
+        fu.misc = Vec4(1 / Float(shadowMap.width), Float(envMips), exposure, Float(quality))
         // reprojection for the temporal resolve: last frame's camera-relative viewProj + camera motion
         let camDeltaD = fs.cameraWorld - prevCamWorld
         let camJump = simd_length(camDeltaD) > 60          // site switch / reset: drop history
@@ -451,34 +447,6 @@ final class Renderer: NSObject, MTKViewDelegate {
                 if let b = raw.baseAddress { sk.vertexBuffer.contents().copyMemory(from: b, byteCount: min(raw.count, sk.vertexBuffer.length)) }
             }
         }
-        // ---------- shadow pass (only when the engine moved / scene changed: the sun and stand are static) ----------
-        var key = SIMD4<Float>(fs.outdoor ? 1 : 0, fs.engineFixedModel == nil ? 0 : 1, 0, 0) + fs.vehicleKey * 1e-3
-        if let g = fs.engineGimbalModel {
-            let c2 = g.columns.2
-            let c3 = g.columns.3 + Vec4(fs.cameraWorld.float, 0)
-            key.z = (c2.x * 1000).rounded() + (c2.z * 1000).rounded() * 0.001
-            key.w = (c3.x * 100).rounded() + (c3.y * 100).rounded() * 7 + (c3.z * 100).rounded() * 0.0001
-        }
-        let shadowNeeded = !shadowValid || key != shadowKey
-        shadowKey = key
-        shadowValid = true
-        let sp = MTLRenderPassDescriptor()
-        sp.depthAttachment.texture = shadowMap
-        sp.depthAttachment.loadAction = .clear
-        sp.depthAttachment.storeAction = .store
-        sp.depthAttachment.clearDepth = 1
-        if shadowNeeded, let pso = shadowPipeline, let enc = cb.makeRenderCommandEncoder(descriptor: sp) {
-            enc.setRenderPipelineState(pso)
-            padRestorePipeline = pso                       // Renderer+Pad switches to its instanced PSO and back
-            enc.setDepthStencilState(depthShadow)
-            enc.setFrontFacing(.counterClockwise)
-            enc.setCullMode(.none)
-            enc.setDepthBias(0.002, slopeScale: 2.0, clamp: 0.01)
-            enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-            drawScene(enc, fs: fs, shadowPass: true)
-            enc.endEncoding()
-        }
-
         // ---------- nature ground lattice (trees / grass sit on PlanetSurface.height, the terrain's own function) ----------
         var natureG = NatureGround()                       // grid.w = 0: flat site, ground y = 0
         if outdoor, let ec = fs.earthCentre, fs.cameraAltitude < 2_500, fs.siteFade > 0.99,
@@ -498,6 +466,34 @@ final class Renderer: NSObject, MTKViewDelegate {
             let groups = MTLSize(width: (N + 7) / 8, height: (N + 7) / 8, depth: 1)
             cenc.dispatchThreadgroups(groups, threadsPerThreadgroup: tg)
             cenc.endEncoding()
+        }
+
+        // whole-world terrain patches for this frame (TSR): drawn in the main pass, and cast into the view cascades
+        var terrainItems: [PlanetTerrain.DrawItem] = []
+        if outdoor, let ec = fs.earthCentre, let tr = terrain, terrainPipeline(samples: builtMSAA) != nil {
+            terrainItems = tr.update(camera: fs.cameraWorld, earthCentre: ec, viewProj: fu.viewProj, projYScale: proj.columns.1.y,
+                                     screenHeight: Float(hdr.height), quality: quality)
+        }
+        let camHeight: Double = fs.earthCentre != nil ? fs.cameraAltitude : fs.cameraWorld.y
+        let treesOn = outdoor && camHeight < 2500 && fs.siteFade > 0.99 && treeMesh != nil
+        let treeGrid = treeParams(fs: fs, q: q)
+
+        // ---------- cascaded sun shadows (Renderer+Shadows): only the slices whose placement / scene changed ----------
+        var key = SIMD4<Float>(fs.outdoor ? 1 : 0, fs.engineFixedModel == nil ? 0 : 1, 0, 0) + fs.vehicleKey * 1e-3
+        if let g = fs.engineGimbalModel {
+            let c2 = g.columns.2
+            let c3 = g.columns.3 + Vec4(fs.cameraWorld.float, 0)
+            key.z = (c2.x * 1000).rounded() + (c2.z * 1000).rounded() * 0.001
+            key.w = (c3.x * 100).rounded() + (c3.y * 100).rounded() * 7 + (c3.z * 100).rounded() * 0.0001
+        }
+        if !shadowValid {
+            for k in shadowSlices.indices { shadowSlices[k].rendered = false }
+            shadowValid = true
+        }
+        let shadowPlan = planShadows(fs: fs, proj: proj, sceneKey: key, fu: &fu)
+        if !shadowPlan.slices.isEmpty {
+            encodeShadows(cb, fs: fs, fu: fu, plan: shadowPlan, terrainItems: terrainItems,
+                          trees: treesOn ? (treeGrid.near, treeGrid.far, natureG) : nil)
         }
 
         // ---------- main HDR pass ----------
@@ -537,8 +533,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             drawScene(enc, fs: fs, shadowPass: false)
             // whole-world terrain (TSR): cube-sphere patches, each drawn camera-relative (double offset on the CPU)
             if outdoor, let ec = fs.earthCentre, let tr = terrain, let tpso = terrainPipeline(samples: msaa) {
-                let items = tr.update(camera: fs.cameraWorld, earthCentre: ec, viewProj: fu.viewProj, projYScale: proj.columns.1.y,
-                                      screenHeight: Float(hdr.height), quality: quality)
+                let items = terrainItems
                 if !items.isEmpty {
                     var tpar = terrainParams(fs: fs, earthCentre: ec)
                     enc.setRenderPipelineState(tpso)
@@ -590,7 +585,6 @@ final class Renderer: NSObject, MTKViewDelegate {
                 }
             }
             // instanced grass around the camera (skipped high above the ground)
-            let camHeight: Double = fs.earthCentre != nil ? fs.cameraAltitude : fs.cameraWorld.y
             if outdoor && camHeight < 150 && fs.siteFade > 0.99, let gp = grassPipeline(samples: msaa) {
                 let n = q.grassCells
                 let cell = q.grassCell
@@ -618,17 +612,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setCullMode(.back)
             }
             // South-Texas scrub trees: near instanced meshes + far impostors around the camera (skipped high up)
-            if outdoor && camHeight < 2500 && fs.siteFade > 0.99, let tm = treeMesh, let tp = treePipeline(samples: msaa),
-               let ip = treeImpostorPipeline(samples: msaa) {
-                let cell: Float = 16
-                let camXZ = SIMD2<Float>(Float(fs.cameraWorld.x), Float(fs.cameraWorld.z))
-                let c = (camXZ / cell).rounded(.toNearestOrAwayFromZero) * cell
-                let nearHalf = Float(q.treeNear) * cell * 0.5
-                let farHalf = Float(q.treeFar) * cell * 0.5
-                let tmisc = Vec4(Float(fs.time.truncatingRemainder(dividingBy: 1000)), fs.wind.x, fs.wind.z, q.treeDensity)
-                let tlod = Vec4(nearHalf * 0.55, nearHalf * 0.85, farHalf * 0.95, 0)
-                var near = TreeParams(grid: Vec4(c.x, c.y, cell, Float(q.treeNear)), misc: tmisc, lod: tlod)
-                var far = TreeParams(grid: Vec4(c.x, c.y, cell, Float(q.treeFar)), misc: tmisc, lod: tlod)
+            if treesOn, let tm = treeMesh, let tp = treePipeline(samples: msaa), let ip = treeImpostorPipeline(samples: msaa) {
+                var near = treeGrid.near
+                var far = treeGrid.far
                 enc.setCullMode(.none)
                 enc.setRenderPipelineState(tp)
                 enc.setVertexBuffer(tm.vertexBuffer, offset: 0, index: 0)

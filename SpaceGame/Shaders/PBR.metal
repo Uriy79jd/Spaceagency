@@ -5,7 +5,6 @@ struct PBRVOut {
     float3 worldPos;      // camera-relative
     float3 normal;
     float4 uv;
-    float4 shadowPos;
     float ao;
     float detail;
     float3 localPos;
@@ -20,7 +19,6 @@ vertex PBRVOut pbrVertex(VertexIn in [[stage_in]],
     o.worldPos = wp.xyz;
     o.normal = normalize((d.normalMatrix * float4(in.normal.xyz, 0.0)).xyz);
     o.uv = in.uv;
-    o.shadowPos = f.lightViewProj * wp;
     o.ao = in.position.w;
     o.detail = in.normal.w;
     o.localPos = in.position.xyz;
@@ -44,7 +42,6 @@ vertex PBRVOut pbrVertexInstanced(VertexIn in [[stage_in]],
     o.worldPos = wp.xyz;
     o.normal = normalize((d.normalMatrix * float4(nl, 0.0)).xyz);
     o.uv = float4(in.uv.x * x.n1.w, in.uv.y * x.n0.w, in.uv.z, in.uv.w);
-    o.shadowPos = f.lightViewProj * wp;
     o.ao = in.position.w;
     o.detail = in.normal.w;
     o.localPos = lp.xyz;
@@ -76,29 +73,6 @@ inline float3 perturbNormal(float3 N, float3 p, float h) {
     float3 n = abs(det) * N - grad;
     float l = length(n);
     return l > 1e-6 ? n / l : N;
-}
-
-constant float2 poisson16[16] = {
-    float2(-0.94201624, -0.39906216), float2(0.94558609, -0.76890725), float2(-0.094184101, -0.92938870), float2(0.34495938, 0.29387760),
-    float2(-0.91588581, 0.45771432), float2(-0.81544232, -0.87912464), float2(-0.38277543, 0.27676845), float2(0.97484398, 0.75648379),
-    float2(0.44323325, -0.97511554), float2(0.53742981, -0.47373420), float2(-0.26496911, -0.41893023), float2(0.79197514, 0.19090188),
-    float2(-0.24188840, 0.99706507), float2(-0.81409955, 0.91437590), float2(0.19984126, 0.78641367), float2(0.14383161, -0.14100790)
-};
-
-inline float shadowFactor(depth2d<float> sm, float4 sp, float texel, float2 px, int taps) {
-    constexpr sampler cmp(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less_equal);
-    float3 p = sp.xyz / sp.w;
-    float2 uv = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || p.z > 1.0) return 1.0;
-    // fixed Poisson disc + hardware bilinear compare: smooth penumbra without a per-pixel rotated dither
-    float2x2 rot = float2x2(float2(1.0, 0.0), float2(0.0, 1.0));
-    float radius = texel * 1.8;
-    float s = 0.0;
-    for (int i = 0; i < taps; i++) {
-        float2 o = rot * poisson16[i] * radius;
-        s += sm.sample_compare(cmp, uv + o, p.z - 0.0012);
-    }
-    return s / float(taps);
 }
 
 inline float3 temperTint(float h) {
@@ -218,7 +192,7 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
                             constant FrameUniforms& f [[buffer(1)]],
                             constant DrawUniforms& d [[buffer(2)]],
                             constant FrostUniforms& fr [[buffer(3)]],
-                            depth2d<float> shadowMap [[texture(0)]],
+                            depth2d_array<float> shadowMap [[texture(0)]],
                             texturecube<float> envMap [[texture(1)]],
                             texture2d<float> detailTex [[texture(2)]],
                             texture2d<float> padDiff [[texture(3)]],
@@ -629,8 +603,10 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         float3 L = normalize(f.lightDir.xyz);
         float NoL = clamp(dot(N, L), 0.0, 1.0);
         if (NoL > 0.0) {
-            int taps = f.misc.w > 1.5 ? 16 : (f.misc.w > 0.5 ? 12 : 8);
-            float sh = shadowFactor(shadowMap, in.shadowPos, f.misc.x, in.position.xy, taps);
+            // cascaded sun shadow: 8 / 12 / 16 taps by tier (QualityLevel.shadowTaps → shadowMisc.y), normal offset
+            // along the geometric normal
+            int taps = int(f.shadowMisc.y + 0.5);
+            float sh = cascadedShadow(shadowMap, in.worldPos, Ng, NoL, in.position.xy, taps, f);
             float3 H = normalize(L + V);
             float NoH = clamp(dot(N, H), 0.0, 1.0);
             float VoH = clamp(dot(V, H), 0.0, 1.0);

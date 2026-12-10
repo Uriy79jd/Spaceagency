@@ -221,16 +221,12 @@ inline float3 treeFog(float3 col, float3 worldPos, constant FrameUniforms& f) {
 
 fragment float4 treeFragment(TreeOut in [[stage_in]],
                              constant FrameUniforms& f [[buffer(1)]],
-                             depth2d<float> shadowMap [[texture(0)]],
+                             depth2d_array<float> shadowMap [[texture(0)]],
                              texturecube<float> envMap [[texture(1)]]) {
-    constexpr sampler cmp(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less_equal);
     float3 V = normalize(-in.worldPos + float3(0.0, 1e-4, 0.0));
     float3 N = normalize(in.normal + float3(0.0, 1e-4, 0.0));
     if (dot(N, V) < 0.0) N = -N;                                         // two-sided
-    float3 sp = in.shadowPos.xyz / max(in.shadowPos.w, 1e-4);
-    float2 suv = float2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5);
-    float sh = 1.0;
-    if (suv.x > 0.0 && suv.x < 1.0 && suv.y > 0.0 && suv.y < 1.0 && sp.z < 1.0) sh = shadowMap.sample_compare(cmp, suv, sp.z - 0.002);
+    float sh = cascadedShadow(shadowMap, in.worldPos, N, 1.0, in.position.xy, 1, f);   // gfx: cascaded sun shadow
     // leaf-cluster variation (world-space, stable): clumps of lighter / darker foliage
     float3 albedo = in.color;
     if (in.leaf > 0.5) {
@@ -265,4 +261,49 @@ fragment float4 treeImpostorFragment(TreeOut in [[stage_in]],
     float ao = 0.55 + 0.45 * clamp(cq.y * 0.5 + 0.6, 0.0, 1.0);
     float3 col = treeLight(albedo, N, V, in.worldPos, ao, 1.0, 1.0, f, envMap);
     return float4(treeFog(col, in.worldPos, f), cov);
+}
+
+// ---- gfx branch (cascaded shadows, Renderer+Shadows.encodeTreeCasters): far impostors cast a sun-facing,
+// alpha-tested silhouette. Near meshes cast through treeVertex itself (viewProj = the light matrix). Self-contained
+// block: the GLB tree branch can replace it with its own caster list.
+struct TreeShadowOut {
+    float4 position [[position]];
+    float2 quad;
+    float leaf;
+};
+
+vertex TreeShadowOut treeImpostorShadowVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                              constant FrameUniforms& f [[buffer(1)]],
+                                              constant TreeParams& g [[buffer(2)]],
+                                              const device float4* gl [[buffer(3)]],
+                                              constant NatureGround& ng [[buffer(4)]]) {
+    TreeShadowOut o;
+    TreeInst t = treeInstance(iid, g, gl, ng);
+    float dist = length(t.root - f.cameraWorld.xz);
+    float k = smoothstep(g.lod.x, g.lod.y, dist) * (1.0 - smoothstep(g.lod.z * 0.85, g.lod.z, dist));
+    o.quad = float2(0.0); o.leaf = 0.0;
+    if (!t.valid || k < 0.01) { o.position = float4(0.0, 0.0, -2.0, 1.0); return o; }
+    float2 c = float2(float(vid & 1u), float((vid >> 1u) & 1u));
+    float w = mix(8.6, 7.4, t.oak) * t.scale * k;
+    float h = mix(6.0, 5.8, t.oak) * t.scale * k;
+    float3 base = float3(t.root.x, t.groundY - t.sink * 0.6, t.root.y);
+    float3 L = f.lightDir.xyz;
+    float2 side = normalize(float2(L.z, -L.x) + float2(1e-4, 0.0));      // across the sun, upright
+    float3 wp = base + float3(side.x, 0.0, side.y) * (c.x - 0.5) * w + float3(0.0, c.y * (h + t.sink * 0.6) - 0.15, 0.0);
+    o.position = f.viewProj * float4(wp - f.cameraWorld.xyz, 1.0);
+    o.quad = float2(c.x * 2.0 - 1.0, c.y);
+    o.leaf = 2.0 + t.oak + floor(t.seed * 64.0) * 4.0;
+    return o;
+}
+
+fragment void treeImpostorShadowFragment(TreeShadowOut in [[stage_in]]) {
+    float oak = clamp(fract(in.leaf * 0.25) * 4.0 - 2.0, 0.0, 1.0);
+    float seed = floor(in.leaf * 0.25) / 64.0;
+    float2 q = in.quad;
+    float crownY = mix(0.62, 0.58, oak);
+    float2 cq = float2(q.x / mix(0.98, 0.92, oak), (q.y - crownY) / mix(0.36, 0.42, oak));
+    float edge = vnoise2(float2(atan2(cq.y, cq.x) * 2.2 + seed * 40.0, seed * 13.0)) * 0.35 + vnoise2(q * 9.0 + seed * 21.0) * 0.18;
+    float crown = 1.0 - length(cq) + edge - 0.18;
+    bool trunk = abs(q.x) < 0.06 && q.y < crownY;
+    if (crown < 0.0 && !trunk) discard_fragment();                       // alpha test at the silhouette's half-coverage
 }

@@ -15,6 +15,13 @@ included verbatim; where published constants or a published fit are used, the so
   (1.35 there) to keep the contrast of this game's previous ACES composite.
 - The EDR highlight extension (`edrGain`) is this project's own.
 
+## Cascaded shadow maps (`Renderer/Renderer+Shadows.swift`, `Shaders/ShaderCommon.h` `cascadedShadow`)
+
+- Practical split scheme (log / uniform blend): Zhang et al., "Parallel-Split Shadow Maps" (2006).
+- Bounding-sphere cascades with texel-snapped centres for shimmer-free shadows: Valient, "Stable Rendering of Cascaded
+  Shadow Maps" (ShaderX6, 2008); the same approach is used by Godot 4.x (`RendererSceneRenderRD`, MIT) — technique
+  reference only, no code taken.
+
 ## Godot Engine (technique reference)
 
 Godot 4.x is used as a technique reference only (no code ported). Its licence, for completeness:

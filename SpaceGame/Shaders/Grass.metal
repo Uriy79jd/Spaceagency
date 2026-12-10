@@ -115,31 +115,27 @@ vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     col = mix(col, float3(0.08, 0.07, 0.05), clamp(scorch, 0.0, 0.8));
     o.color = col;
     o.ao = 0.45 + 0.55 * t;
-    o.shadowPos = f.lightViewProj * float4(rel3, 1.0);
+    o.shadowPos = float4(0.0);                        // cascaded shadows are looked up per pixel (ShaderCommon.h)
     return o;
 }
 
 fragment float4 grassFragment(GrassOut in [[stage_in]],
                               constant FrameUniforms& f [[buffer(1)]],
-                              depth2d<float> shadowMap [[texture(0)]],
+                              depth2d_array<float> shadowMap [[texture(0)]],
                               texturecube<float> envMap [[texture(1)]]) {
     // Build 180 rendered the grass near-black: the two-sided flip (front_facing) pointed the normal of every
     // blade seen from its "back" downward/away from the sun, near-vertical blades got almost no N·L, and the
     // only ambient was 0.35 × the zenith sky (no image-based irradiance like the PBR ground) → ~10× darker
     // than the ground around it. Now: canopy normal facing the viewer, wrapped diffuse + translucency,
     // env-map irradiance (same as the ground) and a ground-bounce term.
-    constexpr sampler cmp(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less_equal);
     constexpr sampler envS(filter::linear, mip_filter::linear);
     float3 V = normalize(-in.worldPos + float3(0.0, 1e-4, 0.0));
     float3 N = normalize(in.normal + float3(0.0, 1e-4, 0.0));
     if (dot(N, V) < 0.0) N = normalize(float3(-N.x, N.y, -N.z));     // face the viewer, keep it pointing up
     N = normalize(mix(N, float3(0.0, 1.0, 0.0), 0.45));                  // grass canopy: half-way to the ground normal
     float3 L = normalize(f.lightDir.xyz);
-    // one-tap shadow (bilinear compare)
-    float3 sp = in.shadowPos.xyz / max(in.shadowPos.w, 1e-4);
-    float2 suv = float2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5);
-    float sh = 1.0;
-    if (suv.x > 0.0 && suv.x < 1.0 && suv.y > 0.0 && suv.y < 1.0 && sp.z < 1.0) sh = shadowMap.sample_compare(cmp, suv, sp.z - 0.002);
+    // one-tap cascaded shadow (bilinear compare), offset along the ground normal
+    float sh = cascadedShadow(shadowMap, in.worldPos, float3(0.0, 1.0, 0.0), max(L.y, 0.0), in.position.xy, 1, f);
     float ndl = clamp((dot(N, L) + 0.35) / 1.35, 0.0, 1.0);               // wrapped diffuse
     float trans = pow(max(dot(-V, L), 0.0), 3.0) * 0.5;                   // light through thin blades
     float3 sun = f.lightColor.rgb * f.lightDir.w * (ndl + trans) * sh;

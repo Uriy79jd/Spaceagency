@@ -267,7 +267,12 @@ extension Renderer {
     }
 
     func buildPipelines() {
-        shadowPipeline = makeRender("shadowVertex", nil, colors: [], depth: Renderer.depthFormat, vertexDesc: true)
+        // cascaded shadows (Renderer+Shadows): depth only into the depth16Unorm array
+        shadowPipeline = makeRender("shadowVertex", nil, colors: [], depth: Renderer.shadowFormat, vertexDesc: true)
+        terrainShadowPipeline = makeRender("terrainShadowVertex", "terrainShadowFragment", colors: [], depth: Renderer.shadowFormat)
+        treeShadowPipeline = makeRender("treeVertex", nil, colors: [], depth: Renderer.shadowFormat, vertexDesc: true)
+        treeImpostorShadowPipeline = makeRender("treeImpostorShadowVertex", "treeImpostorShadowFragment", colors: [],
+                                                depth: Renderer.shadowFormat)
         aoApplyPipeline = makeRender("fullscreenVertex", "aoApplyFragment", colors: [Renderer.hdrFormat], depth: .invalid) { d in
             guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
@@ -398,7 +403,7 @@ extension Renderer {
         dw.isDepthWriteEnabled = true
         depthWrite = device.makeDepthStencilState(descriptor: dw)
         let dsh = MTLDepthStencilDescriptor()
-        dsh.depthCompareFunction = .less
+        dsh.depthCompareFunction = .greater                // reversed orthographic shadow depth, cleared to 0
         dsh.isDepthWriteEnabled = true
         depthShadow = device.makeDepthStencilState(descriptor: dsh)
         let ds = MTLDepthStencilDescriptor()
@@ -417,6 +422,8 @@ extension Renderer {
         // optional features: a missing pipeline skips that feature's draw (every use is `if let`); say so once
         let optional: [(String, Bool)] = [
             ("shadows", shadowPipeline != nil),
+            ("terrain shadows", terrainShadowPipeline != nil),
+            ("tree shadows", treeShadowPipeline != nil && treeImpostorShadowPipeline != nil),
             ("ssao", ssaoPipeline != nil && aoApplyPipeline != nil),
             ("plume", plumePipeline != nil),
             ("plume jets", plumeJetPipeline != nil),

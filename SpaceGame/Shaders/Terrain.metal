@@ -40,7 +40,7 @@ vertex TerrainVOut terrainVertex(uint vid [[vertex_id]],
     o.position = f.viewProj * wp;
     o.worldPos = wp.xyz;
     o.normal = v.nrm.xyz;
-    o.shadowPos = f.lightViewProj * wp;
+    o.shadowPos = float4(0.0);                         // cascaded shadows are looked up per pixel (ShaderCommon.h)
     o.h = v.pos.w;
     o.slope = v.nrm.w;
     return o;
@@ -98,23 +98,10 @@ inline bool inBox(float3 p, float4 lo, float4 hi) {
     return lo.w > 0.5 && all(p > lo.xyz) && all(p < hi.xyz);
 }
 
-inline float terrainShadow(depth2d<float> sm, float4 sp, float texel) {
-    constexpr sampler cmp(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less_equal);
-    float3 p = sp.xyz / sp.w;
-    float2 uv = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || p.z > 1.0) return 1.0;
-    float r = texel * 1.5, s = 0.0;
-    s += sm.sample_compare(cmp, uv + float2(-r, -r), p.z - 0.0012);
-    s += sm.sample_compare(cmp, uv + float2( r, -r), p.z - 0.0012);
-    s += sm.sample_compare(cmp, uv + float2(-r,  r), p.z - 0.0012);
-    s += sm.sample_compare(cmp, uv + float2( r,  r), p.z - 0.0012);
-    return s * 0.25;
-}
-
 fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
                                 constant FrameUniforms& f [[buffer(1)]],
                                 constant TerrainParams& tp [[buffer(3)]],
-                                depth2d<float> shadowMap [[texture(0)]],
+                                depth2d_array<float> shadowMap [[texture(0)]],
                                 texturecube<float> envMap [[texture(1)]]) {
     // pits / trenches below the pad plane: the site meshes provide their walls and floors
     if (inBox(in.worldPos, tp.cut0Min, tp.cut0Max) || inBox(in.worldPos, tp.cut1Min, tp.cut1Max)) discard_fragment();
@@ -228,7 +215,7 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         float3 L = normalize(f.lightDir.xyz);
         float NoL = clamp(dot(N, L), 0.0, 1.0);
         if (NoL > 0.0) {
-            float sh = terrainShadow(shadowMap, in.shadowPos, f.misc.x);
+            float sh = cascadedShadow(shadowMap, in.worldPos, normalize(in.normal), NoL, in.position.xy, 4, f);
             float3 H = normalize(L + V);
             float NoH = clamp(dot(N, H), 0.0, 1.0);
             float VoH = clamp(dot(V, H), 0.0, 1.0);
@@ -255,4 +242,29 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
     float3 hz = skyRadiance(normalize(float3(in.worldPos.x, 0.0, in.worldPos.z) + float3(0.0, 0.03, 0.0)), f.sky.x, f.sky.y, f.sky.z, f.sunDir.xyz);
     color = mix(color, hz, fogO * 0.7);
     return float4(color, 1.0);
+}
+
+// ---- shadow casters (Renderer+Shadows, view cascades): patch depth from the sun, the pits / trenches cut out so the
+// terrain over the flame trench does not roof it over in shadow ----
+struct TerrainShadowOut {
+    float4 position [[position]];
+    float3 worldPos;            // camera-relative
+};
+
+vertex TerrainShadowOut terrainShadowVertex(uint vid [[vertex_id]],
+                                            const device TerrainVertex* verts [[buffer(0)]],
+                                            constant FrameUniforms& f [[buffer(1)]],
+                                            constant TerrainDraw& d [[buffer(2)]]) {
+    TerrainVertex v = verts[vid];
+    psStitch(vid, (const device float4*)verts, d.edges, v.pos, v.nrm);
+    float4 wp = float4(v.pos.xyz + d.offset.xyz, 1.0);
+    TerrainShadowOut o;
+    o.position = f.lightViewProj * wp;
+    o.worldPos = wp.xyz;
+    return o;
+}
+
+fragment void terrainShadowFragment(TerrainShadowOut in [[stage_in]],
+                                    constant TerrainParams& tp [[buffer(3)]]) {
+    if (inBox(in.worldPos, tp.cut0Min, tp.cut0Max) || inBox(in.worldPos, tp.cut1Min, tp.cut1Max)) discard_fragment();
 }
