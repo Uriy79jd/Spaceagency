@@ -77,12 +77,13 @@ extension Renderer {
     /// MSAA sample count for a quality level: 1 on the simulator, and 1 when the main pipeline cannot be built at
     /// the level's count (the core pipeline at 1 sample is guaranteed by init).
     private func effectiveMSAA(_ q: QualityLevel) -> Int {
-        if isSimulator || q.msaa <= 1 { return 1 }
-        if pbrPipeline(samples: q.msaa) == nil {
-            disable("msaa \(q.msaa)x", "PBR pipeline at \(q.msaa) samples failed; rendering without MSAA")
+        let want = msaaForUpscaler(q)
+        if isSimulator || want <= 1 { return 1 }
+        if pbrPipeline(samples: want) == nil {
+            disable("msaa \(want)x", "PBR pipeline at \(want) samples failed; rendering without MSAA")
             return 1
         }
-        return q.msaa
+        return want
     }
 
     func rebuildTargets(drawableSize: CGSize) {
@@ -90,7 +91,7 @@ extension Renderer {
         let scale = min(q.renderScale / max(drawableScale, 1), 1)
         let w = Int(Float(drawableSize.width) * scale)
         let h = Int(Float(drawableSize.height) * scale)
-        let msaa = effectiveMSAA(q)
+        let msaa = effectiveMSAA(q)                       // 1 under the temporal upscaler (Renderer+Upscale)
         if msaa > 1 {
             hdrMSAA = makeTex(Renderer.hdrFormat, w, h, usage: .renderTarget, samples: msaa, memoryless: true)
             depthMSAA = makeTex(Renderer.depthFormat, w, h, usage: .renderTarget, samples: msaa, memoryless: true)
@@ -106,6 +107,8 @@ extension Renderer {
         builtMSAA = hdrMSAA != nil ? msaa : 1
         hdr = makeTex(Renderer.hdrFormat, w, h, usage: [.renderTarget, .shaderRead])
         depth = makeTex(Renderer.depthFormat, w, h, usage: [.renderTarget, .shaderRead])
+        // MetalFX to the native drawable size (temporal: + motion / reactive targets, builtMotion)
+        buildUpscaler(renderW: w, renderH: h, outW: Int(drawableSize.width), outH: Int(drawableSize.height))
         let hw = max(w / 2, 1), hh = max(h / 2, 1)
         distort = makeTex(Renderer.distortFormat, hw, hh, usage: [.renderTarget, .shaderRead])
         trans = makeTex(Renderer.hdrFormat, hw, hh, usage: [.renderTarget, .shaderRead])
@@ -126,9 +129,7 @@ extension Renderer {
         for i in 0..<max(bloomDown.count - 1, 0) {
             if let t = makeTex(Renderer.hdrFormat, bloomDown[i].width, bloomDown[i].height, usage: [.shaderRead, .shaderWrite]) { bloomUp.append(t) }
         }
-        if shadowMap?.width != q.shadowSize {
-            shadowMap = makeTex(Renderer.depthFormat, q.shadowSize, q.shadowSize, usage: [.renderTarget, .shaderRead])
-        }
+        allocateShadowArray(q)                              // cascaded sun shadows (Renderer+Shadows)
         if engine.particles.capacity != q.particleCap {
             engine.particles.capacity = min(q.particleCap, QualityLevel.maxParticles)
             engine.particles.reset()

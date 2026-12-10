@@ -3,9 +3,11 @@
 // ASTC KTX textures). A compute pass (encodeTreeCull, before the shadow pass) culls the tree grid into per-LOD
 // instance lists + indirect draw arguments; drawAssetTrees draws 4 real-geometry LODs (wood, then alpha-tested
 // leaves) with dithered cross-fades, each LOD only where its baked error is under ~1 px (screen-space error);
-// drawTreeShadows adds the casters inside the sun-shadow box; the far tree shadow map (prepareTreeShadow /
-// renderTreeShadowMap) covers the whole tree range so far trees keep their shadows (terrain, grass, PBR, trees read it).
-// Fallback (asset missing / no ASTC): the procedural TreeMesh near + impostor far path, exactly as before.
+// the far tree shadow map (prepareTreeShadow / renderTreeShadowMap) carries ALL GLB tree shadows over the whole tree
+// range at 0.6–0.84 m texels (terrain, grass, PBR, trees read it, min() with the cascades; the GLB trees do not cast
+// into the cascades, so no pixel is darkened twice). Build 194 merge with the cascaded-shadow / MetalFX round.
+// Fallback (asset missing / no ASTC): the procedural TreeMesh near + impostor far path (Renderer.draw, gfx motion
+// vectors, cascade casters in Renderer+Shadows).
 // Depends on: Renderer stored state (treeAsset, pipelines), QualityLevel tree settings, FrameState.
 import Foundation
 import Metal
@@ -110,16 +112,17 @@ extension Renderer {
     // MARK: pipelines
 
     func treeAssetPipelines(samples: Int) -> (wood: MTLRenderPipelineState, leaf: MTLRenderPipelineState)? {
-        if let p = treeAssetPSOs[samples] { return p }
+        let key = mainKey(samples)
+        if let p = treeAssetPSOs[key] { return p }
         let w = makeRender("treeAssetVertex", "treeAssetWoodFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat,
-                           samples: samples, vertexDesc: true)
+                           samples: samples, vertexDesc: true, motionTarget: builtMotion, writesMotion: true)
         let l = makeRender("treeAssetVertex", "treeAssetLeafFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat,
-                           samples: samples, vertexDesc: true) { d in
+                           samples: samples, vertexDesc: true, motionTarget: builtMotion, writesMotion: true) { d in
             d.isAlphaToCoverageEnabled = samples > 1          // sharpened-alpha coverage: anti-aliased leaf edges, no sorting
         }
         var r: (wood: MTLRenderPipelineState, leaf: MTLRenderPipelineState)? = nil
         if let w = w, let l = l { r = (w, l) }
-        treeAssetPSOs[samples] = r
+        treeAssetPSOs[key] = r
         return r
     }
 
@@ -161,7 +164,7 @@ extension Renderer {
         treeCullParams = TreeCullParams(grid: Vec4(c.x, c.y, cell, Float(n)),
                                         misc: Vec4(time, fs.wind.x, fs.wind.z, q.treeDensity),
                                         lodDist: Vec4(lodPx.x, lodPx.y, lodPx.z, farEdge),
-                                        opts: Vec4(0.12, 1, Float(msaa), treeShadowRefresh ? 1 : 0),
+                                        opts: Vec4(0.12, 0, Float(msaa), treeShadowRefresh ? 1 : 0),
                                         lodErr: Vec4(e.x, e.y, e.z, fu.treeShadow.y),
                                         lodPx: Vec4(TreeCull.maxErrorPx, 0, 0, 0))
         let one = MTLSize(width: 1, height: 1, depth: 1)
@@ -214,13 +217,6 @@ extension Renderer {
         }
         enc.setCullMode(.back)
         return true
-    }
-
-    /// Shadow pass: the casters inside the sun box (static pose, the shadow map is cached), leaves alpha-tested.
-    func drawTreeShadows(_ enc: MTLRenderCommandEncoder, fu: inout FrameUniforms) {
-        guard treeCullActive, let a = treeAsset, let pso = treeShadowPipelines() else { return }
-        var lvp = fu.lightViewProj
-        encodeTreeCasters(enc, a: a, pso: pso, fu: &fu, lvp: &lvp, lists: [TreeCull.lodCount])
     }
 
     /// Instanced + indirect caster draws of the given lists (wood depth-only, then alpha-tested leaves).
@@ -301,7 +297,13 @@ extension Renderer {
             if !treeShadowValid { fu.treeShadow.x = 0 }
             return
         }
-        enc.setDepthStencilState(depthShadow)
+        if treeShadowDepth == nil {
+            let dd = MTLDepthStencilDescriptor()
+            dd.depthCompareFunction = .lessEqual               // forward depth (treeFarShadow compares less_equal)
+            dd.isDepthWriteEnabled = true
+            treeShadowDepth = device.makeDepthStencilState(descriptor: dd)
+        }
+        enc.setDepthStencilState(treeShadowDepth)
         enc.setFrontFacing(.counterClockwise)
         enc.setCullMode(.none)
         enc.setDepthBias(0.0, slopeScale: 1.5, clamp: 0.0)
@@ -312,34 +314,13 @@ extension Renderer {
         treeShadowValid = true
     }
 
-    /// Fallback: the procedural TreeMesh near ring + impostor far ring (the pre-asset path, unchanged).
-    func drawProceduralTrees(_ enc: MTLRenderCommandEncoder, fu: inout FrameUniforms, natureG: inout NatureGround, fs: FrameState,
-                             q: QualityLevel, msaa: Int, shadowMap: MTLTexture) {
-        guard let tm = treeMesh, let tp = treePipeline(samples: msaa), let ip = treeImpostorPipeline(samples: msaa) else { return }
-        let cell: Float = 16
-        let camXZ = SIMD2<Float>(Float(fs.cameraWorld.x), Float(fs.cameraWorld.z))
-        let c = (camXZ / cell).rounded(.toNearestOrAwayFromZero) * cell
-        let nearHalf = Float(q.treeNear) * cell * 0.5
-        let farHalf = Float(q.treeFar) * cell * 0.5
-        let tmisc = Vec4(Float(fs.time.truncatingRemainder(dividingBy: 1000)), fs.wind.x, fs.wind.z, q.treeDensity)
-        let tlod = Vec4(nearHalf * 0.55, nearHalf * 0.85, farHalf * 0.95, 0)
-        var near = TreeParams(grid: Vec4(c.x, c.y, cell, Float(q.treeNear)), misc: tmisc, lod: tlod)
-        var far = TreeParams(grid: Vec4(c.x, c.y, cell, Float(q.treeFar)), misc: tmisc, lod: tlod)
-        enc.setCullMode(.none)
-        enc.setRenderPipelineState(tp)
-        enc.setVertexBuffer(tm.vertexBuffer, offset: 0, index: 0)
-        enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-        enc.setVertexBytes(&near, length: MemoryLayout<TreeParams>.stride, index: 2)
-        enc.setVertexBuffer(natureGroundBuffer, offset: 0, index: 3)
-        enc.setVertexBytes(&natureG, length: MemoryLayout<NatureGround>.stride, index: 4)
-        enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-        enc.setFragmentTexture(shadowMap, index: 0)
-        enc.setFragmentTexture(envSpec, index: 1)
-        enc.drawIndexedPrimitives(type: .triangle, indexCount: tm.indexCount, indexType: .uint32, indexBuffer: tm.indexBuffer,
-                                  indexBufferOffset: 0, instanceCount: q.treeNear * q.treeNear)
-        enc.setRenderPipelineState(ip)
-        enc.setVertexBytes(&far, length: MemoryLayout<TreeParams>.stride, index: 2)
-        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: q.treeFar * q.treeFar)
-        enc.setCullMode(.back)
+    /// 1×1 depth texture for slot 6 when the far tree shadow map is off (treeFarShadow returns 1 before sampling it).
+    func treeShadowDummyTexture() -> MTLTexture? {
+        if let t = treeShadowDummy { return t }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Renderer.depthFormat, width: 1, height: 1, mipmapped: false)
+        d.usage = [.renderTarget, .shaderRead]
+        d.storageMode = .private
+        treeShadowDummy = device.makeTexture(descriptor: d)
+        return treeShadowDummy
     }
 }

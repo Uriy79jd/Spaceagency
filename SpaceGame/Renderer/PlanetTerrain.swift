@@ -58,6 +58,7 @@ final class PlanetTerrain {
         var draw: TerrainDraw
         let wet: Bool               // some vertex below the ocean threshold (PlanetSurface.oceanEps): the ocean pass draws it too
         let centre: SIMD3<Float>    // patch centre, Earth-centred (float: only used for radial directions)
+        var bound: Float = 0        // bounding-sphere radius (m) about the patch centre (shadow-caster culling)
     }
 
     private final class Patch {
@@ -177,7 +178,7 @@ final class PlanetTerrain {
             let off = (earthCentre + p.centre - camera).float
             let edges = PlanetTerrain.edgeSteps(n, leafLevel)
             items.append(DrawItem(buffer: p.buffer, draw: TerrainDraw(offset: SIMD4<Float>(off, Float(geometry(n).spacing)), edges: edges),
-                                  wet: p.wet, centre: p.centre.float))
+                                  wet: p.wet, centre: p.centre.float, bound: Float(p.bound)))
         }
         dispatch(requests)
         evict(capacity: t.budget * 3 + 64)

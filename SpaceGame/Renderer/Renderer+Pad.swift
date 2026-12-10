@@ -111,15 +111,17 @@ extension Renderer {
     }
 
     func padInstancedPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = padInstancedPipelines[samples] { return p }
-        let p = makeRender("pbrVertexInstanced", "pbrFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true)
-        padInstancedPipelines[samples] = p
+        let key = mainKey(samples)
+        if let p = padInstancedPipelines[key] { return p }
+        let p = makeRender("pbrVertexInstanced", "pbrFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples,
+                           vertexDesc: true, motionTarget: builtMotion, writesMotion: true)
+        padInstancedPipelines[key] = p
         return p
     }
 
     func padShadowPipeline() -> MTLRenderPipelineState? {
         if padInstancedShadowPipeline == nil {
-            padInstancedShadowPipeline = makeRender("shadowVertexInstanced", nil, colors: [], depth: Renderer.depthFormat, vertexDesc: true)
+            padInstancedShadowPipeline = makeRender("shadowVertexInstanced", nil, colors: [], depth: Renderer.shadowFormat, vertexDesc: true)
         }
         return padInstancedShadowPipeline
     }
@@ -166,7 +168,8 @@ extension Renderer {
             if b.impostor && !farTower { continue }                      // far impostor replaces the lattice groups
             let model = b.mover == .none ? padModel : padModel * padMoverTransform(b.mover, fs.pad)
             let w: Float = b.kind == .deflectorSteel ? steelWet : wet
-            drawMesh(enc, b.mesh, model: model, extraZW: SIMD2<Float>(w, 0), site: dither)
+            drawMesh(enc, b.mesh, model: model, extraZW: SIMD2<Float>(w, 0), site: dither,
+                     motionKey: b.mover == .none ? nil : MotionKey.padMover + b.mover.rawValue)
         }
         guard let restore = padRestorePipeline,
               let pso = shadowPass ? padShadowPipeline() : padInstancedPipeline(samples: builtMSAA) else { return }
@@ -174,6 +177,14 @@ extension Renderer {
         let nm = padModel.upperLeftNormalMatrix
         for g in padGroups {
             if shadowPass && !g.castsShadow { continue }
+            if shadowPass, let cs = shadowCullSphere {
+                // cascaded shadows: skip member groups that cannot reach this slice (Renderer+Shadows.castsInto)
+                let t4: Vec4 = padModel.columns.3
+                let mid: Vec3 = (g.lo + g.hi) * 0.5
+                let gc = Vec3(t4.x + mid.x, t4.y + mid.y, t4.z + mid.z)
+                let gr: Float = simd_length(g.hi - g.lo) * 0.5
+                if !Renderer.castsInto(gc, gr, centre: cs.centre, radius: cs.radius) { continue }
+            }
             let q: Vec3 = simd_clamp(camPad, g.lo, g.hi)
             let dist: Float = simd_length(camPad - q)
             if dist > g.lodFar * scale { continue }
@@ -187,6 +198,7 @@ extension Renderer {
             du.params = Vec4(mat.metallic, mat.roughness, mat.kind.rawValue, 0)
             du.emissive = Vec4(mat.emissive, 293)
             du.extra = Vec4(dither ? -1 : 0, 0, g.wetSteel ? steelWet : wet, 0)
+            du.prevModel = padModel                         // static members: camera motion only (motion vectors)
             enc.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
             enc.setVertexBuffer(g.instances, offset: 0, index: 4)
             enc.setVertexBytes(&du, length: MemoryLayout<DrawUniforms>.stride, index: 2)

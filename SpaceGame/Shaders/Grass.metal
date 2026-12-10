@@ -10,6 +10,7 @@ struct GrassParams {
     float4 grid;       // xy grid centre (world xz), z cell size (m), w cells per side
     float4 blast;      // xy impingement point (world xz), z wall-jet radius (m), w ground factor 0..1
     float4 misc;       // x time, y wind x, z wind z, w blast y (height of the hit point)
+    float4 prev;       // x previous frame's time (motion vectors: the sway one frame earlier), yzw unused
 };
 
 struct GrassOut {
@@ -19,6 +20,7 @@ struct GrassOut {
     float3 color;
     float ao;
     float4 shadowPos;
+    float3 prevRel [[function_constant(kMotion)]];   // last frame's position (wind sway at the previous time)
 };
 
 inline bool onConcrete(float2 p) {
@@ -30,6 +32,31 @@ inline bool onConcrete(float2 p) {
     if (p.x > -492.0 && p.x < -308.0 && p.y > 62.0 && p.y < 156.0) return true;   // TSR pad apron + trench (LaunchPadLayout)
     if (p.x > -302.0 && p.x < -250.0 && p.y > 58.0 && p.y < 104.0) return true;   // GSE tank farm slab
     return false;
+}
+
+// Blade vertex (world) at a given time: wind sway + exhaust blast flutter. Called twice when motion vectors are on.
+inline float3 grassBladePos(float time, float2 root, float2 face, float2 across, float width, float side, float height,
+                            float t, float r1, float r2, float groundY, constant GrassParams& g, thread float2& bdirOut) {
+    // wind sway (gusting, travelling across the field)
+    float2 wind = g.misc.yz;
+    float gust = 0.6 + 0.4 * sin(dot(root, float2(0.11, 0.07)) - time * 1.7) + 0.25 * sin(root.x * 0.9 + time * 3.1 + r1 * 6.0);
+    float2 bendDir = wind * 0.08 * gust + face * (0.12 + 0.1 * r2);
+    // exhaust blast: radial outward bend + flattening within the wall-jet reach
+    float2 rel = root - g.blast.xy;
+    float rr = max(length(rel), 0.01);
+    float reach = max(g.blast.z, 1.0) * 1.6;
+    float blast = g.blast.w * (1.0 - smoothstep(reach * 0.25, reach, rr)) * step(abs(g.blast.w), 1.0);
+    blast *= 1.0 - smoothstep(25.0, 70.0, g.misc.w);       // only when the hit point is near the ground
+    float flutter = 0.75 + 0.25 * sin(time * 23.0 + r1 * 40.0);
+    bendDir += rel / rr * blast * 2.4 * flutter;
+    float bend = clamp(length(bendDir), 0.0, 1.45);
+    float2 bdir = length(bendDir) > 1e-4 ? bendDir / length(bendDir) : face;
+    // curved blade: horizontal offset grows ~t², height drops as it bends over
+    float ang = bend * t * 1.1;
+    float2 off = bdir * height * sin(ang) * t;
+    float y = height * t * cos(ang) * (1.0 - 0.55 * blast * t);
+    bdirOut = bdir;
+    return float3(root.x + off.x + across.x * width * side, groundY - 0.03 + y, root.y + off.y + across.y * width * side);
 }
 
 vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
@@ -69,6 +96,7 @@ vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     if (onConcrete(root) || height < 0.02) {
         o.position = float4(0.0, 0.0, -2.0, 1.0);          // degenerate, clipped
         o.worldPos = float3(0.0); o.normal = float3(0.0, 1.0, 0.0); o.color = float3(0.0); o.ao = 1.0; o.shadowPos = float4(0.0);
+        if (kMotion) o.prevRel = float3(0.0);
         return o;
     }
     // blade: 7-vertex strip, 3 segments + tip
@@ -80,27 +108,13 @@ vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     float yaw = r4 * 6.2831853;
     float2 face = float2(cos(yaw), sin(yaw));
     float2 across = float2(-face.y, face.x);
-    // wind sway (gusting, travelling across the field)
-    float time = g.misc.x;
-    float2 wind = g.misc.yz;
-    float gust = 0.6 + 0.4 * sin(dot(root, float2(0.11, 0.07)) - time * 1.7) + 0.25 * sin(root.x * 0.9 + time * 3.1 + r1 * 6.0);
-    float2 bendDir = wind * 0.08 * gust + face * (0.12 + 0.1 * r2);
-    // exhaust blast: radial outward bend + flattening within the wall-jet reach
-    float2 rel = root - g.blast.xy;
-    float rr = max(length(rel), 0.01);
-    float reach = max(g.blast.z, 1.0) * 1.6;
-    float blast = g.blast.w * (1.0 - smoothstep(reach * 0.25, reach, rr)) * step(abs(g.blast.w), 1.0);
-    blast *= 1.0 - smoothstep(25.0, 70.0, g.misc.w);       // only when the hit point is near the ground
-    float flutter = 0.75 + 0.25 * sin(time * 23.0 + r1 * 40.0);
-    bendDir += rel / rr * blast * 2.4 * flutter;
-    float bend = clamp(length(bendDir), 0.0, 1.45);
-    float2 bdir = length(bendDir) > 1e-4 ? bendDir / length(bendDir) : face;
-    // curved blade: horizontal offset grows ~t², height drops as it bends over
-    float ang = bend * t * 1.1;
-    float2 off = bdir * height * sin(ang) * t;
-    float y = height * t * cos(ang) * (1.0 - 0.55 * blast * t);
-    float3 wp = float3(root.x + off.x + across.x * width * side, gs.y - 0.03 + y, root.y + off.y + across.y * width * side);
+    float2 bdir;
+    float3 wp = grassBladePos(g.misc.x, root, face, across, width, side, height, t, r1, r2, gs.y, g, bdir);
     float3 rel3 = wp - f.cameraWorld.xyz;
+    if (kMotion) {
+        float2 bdirPrev;
+        o.prevRel = grassBladePos(g.prev.x, root, face, across, width, side, height, t, r1, r2, gs.y, g, bdirPrev) - f.cameraWorld.xyz;
+    }
     o.position = f.viewProj * float4(rel3, 1.0);
     o.worldPos = rel3;
     float3 nrm = normalize(float3(face.x, 0.4 + 0.6 * t, face.y) + float3(bdir.x, 0.0, bdir.y) * 0.3);
@@ -115,33 +129,26 @@ vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     col = mix(col, float3(0.08, 0.07, 0.05), clamp(scorch, 0.0, 0.8));
     o.color = col;
     o.ao = 0.45 + 0.55 * t;
-    o.shadowPos = f.lightViewProj * float4(rel3, 1.0);
+    o.shadowPos = float4(0.0);                        // cascaded shadows are looked up per pixel (ShaderCommon.h)
     return o;
 }
 
-fragment float4 grassFragment(GrassOut in [[stage_in]],
-                              constant FrameUniforms& f [[buffer(1)]],
-                              depth2d<float> shadowMap [[texture(0)]],
-                              texturecube<float> envMap [[texture(1)]],
-                              depth2d<float> treeShadowMap [[texture(6)]]) {
+inline float4 grassShade(GrassOut in, constant FrameUniforms& f, depth2d_array<float> shadowMap, texturecube<float> envMap,
+                         depth2d<float> treeShadowMap) {
     // Build 180 rendered the grass near-black: the two-sided flip (front_facing) pointed the normal of every
     // blade seen from its "back" downward/away from the sun, near-vertical blades got almost no N·L, and the
     // only ambient was 0.35 × the zenith sky (no image-based irradiance like the PBR ground) → ~10× darker
     // than the ground around it. Now: canopy normal facing the viewer, wrapped diffuse + translucency,
     // env-map irradiance (same as the ground) and a ground-bounce term.
-    constexpr sampler cmp(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less_equal);
     constexpr sampler envS(filter::linear, mip_filter::linear);
     float3 V = normalize(-in.worldPos + float3(0.0, 1e-4, 0.0));
     float3 N = normalize(in.normal + float3(0.0, 1e-4, 0.0));
     if (dot(N, V) < 0.0) N = normalize(float3(-N.x, N.y, -N.z));     // face the viewer, keep it pointing up
     N = normalize(mix(N, float3(0.0, 1.0, 0.0), 0.45));                  // grass canopy: half-way to the ground normal
     float3 L = normalize(f.lightDir.xyz);
-    // one-tap shadow (bilinear compare)
-    float3 sp = in.shadowPos.xyz / max(in.shadowPos.w, 1e-4);
-    float2 suv = float2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5);
-    float sh = 1.0;
-    if (suv.x > 0.0 && suv.x < 1.0 && suv.y > 0.0 && suv.y < 1.0 && sp.z < 1.0) sh = shadowMap.sample_compare(cmp, suv, sp.z - 0.002);
-    sh = min(sh, treeFarShadow(treeShadowMap, f, in.worldPos, float3(0.0, 1.0, 0.0)));   // under the scrub trees
+    // one-tap cascaded shadow (bilinear compare), offset along the ground normal
+    float sh = cascadedShadow(shadowMap, in.worldPos, float3(0.0, 1.0, 0.0), max(L.y, 0.0), in.position.xy, 1, f);
+    sh = min(sh, treeFarShadow(treeShadowMap, f, in.worldPos, float3(0.0, 1.0, 0.0)));   // GLB trees: far tree shadow map (trees do not cast into the cascades)
     float ndl = clamp((dot(N, L) + 0.35) / 1.35, 0.0, 1.0);               // wrapped diffuse
     float trans = pow(max(dot(-V, L), 0.0), 3.0) * 0.5;                   // light through thin blades
     float3 sun = f.lightColor.rgb * f.lightDir.w * (ndl + trans) * sh;
@@ -165,4 +172,15 @@ fragment float4 grassFragment(GrassOut in [[stage_in]],
     float3 hz = skyRadiance(normalize(float3(in.worldPos.x, 0.0, in.worldPos.z) + float3(0.0, 0.03, 0.0)), f.sky.x, f.sky.y, f.sky.z, f.sunDir.xyz);
     col = mix(col, hz, fogO * 0.7);
     return float4(col, 1.0);
+}
+
+fragment MotionOut grassFragment(GrassOut in [[stage_in]],
+                                 constant FrameUniforms& f [[buffer(1)]],
+                                 depth2d_array<float> shadowMap [[texture(0)]],
+                                 texturecube<float> envMap [[texture(1)]],
+                                 depth2d<float> treeShadowMap [[texture(6)]]) {
+    MotionOut o;
+    o.color = grassShade(in, f, shadowMap, envMap, treeShadowMap);
+    if (kMotion) o.motion = motionOf(in.worldPos, in.prevRel, f);
+    return o;
 }

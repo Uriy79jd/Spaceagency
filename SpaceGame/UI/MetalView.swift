@@ -1,6 +1,7 @@
 import SwiftUI
 import MetalKit
 import UIKit
+import QuartzCore
 
 /// MTKView with the editor's touch camera: one-finger orbit, two-finger pan, pinch zoom, tap to select.
 final class GameMTKView: MTKView, UIGestureRecognizerDelegate {
@@ -155,8 +156,21 @@ struct MetalView: UIViewRepresentable {
         v.engine = engine
         v.installGestures()
         v.installLifecycleObservers()
+        GameSettings.displayPotentialHeadroom = Double(UIScreen.main.potentialEDRHeadroom)
         do {
             let r = try Renderer(view: v, engine: engine)
+            // EDR (Renderer+HDR): the screen's headroom, read once per frame on the main thread (draw(in:))
+            r.displayHeadroom = { [weak v] in
+                let screen: UIScreen = v?.window?.windowScene?.screen ?? UIScreen.main
+                return (Float(screen.potentialEDRHeadroom), Float(screen.currentEDRHeadroom))
+            }
+            // EDR on: rgba16Float drawable (set by the renderer) in extended-linear Display P3, 1.0 = SDR white;
+            // off: the default SDR layer (bgra8Unorm, no colour space = sRGB as before)
+            r.applyDisplayMode = { [weak v] edr in
+                guard let layer = v?.layer as? CAMetalLayer else { return }
+                layer.wantsExtendedDynamicRangeContent = edr
+                layer.colorspace = edr ? CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) : nil
+            }
             context.coordinator.renderer = r
             v.delegate = r
         } catch {

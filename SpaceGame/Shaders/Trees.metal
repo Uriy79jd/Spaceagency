@@ -107,6 +107,7 @@ struct TreeOut {
     float2 quad;               // impostor: quad coordinates (-1…1, 0…1); near: unused
     float leaf;                // 1 canopy, 0 wood
     float4 shadowPos;
+    float3 prevRel [[function_constant(kMotion)]];   // gfx: last frame's position (motion vectors)
 };
 
 inline float3 leafColor(float oak, float v) {
@@ -128,6 +129,7 @@ vertex TreeOut treeVertex(VertexIn in [[stage_in]], uint iid [[instance_id]],
         o.position = float4(0.0, 0.0, -2.0, 1.0);
         o.worldPos = float3(0.0); o.normal = float3(0.0, 1.0, 0.0); o.color = float3(0.0); o.ao = 1.0;
         o.quad = float2(0.0); o.leaf = 0.0; o.shadowPos = float4(0.0);
+        if (kMotion) o.prevRel = float3(0.0);
         return o;
     }
     float3 p = in.position.xyz;
@@ -163,6 +165,16 @@ vertex TreeOut treeVertex(VertexIn in [[stage_in]], uint iid [[instance_id]],
     o.quad = float2(0.0);
     o.leaf = canopy ? 1.0 : 0.0;
     o.shadowPos = f.lightViewProj * float4(rel, 1.0);
+    if (kMotion) {
+        // gfx: the same sway one frame earlier (TreeParams.lod.w = previous time) for the motion vectors
+        float tp = g.lod.w;
+        float gustP = 0.55 + 0.45 * sin(dot(t.root, float2(0.05, 0.031)) - tp * 0.9) + 0.2 * sin(tp * 2.3 + t.seed * 20.0);
+        float2 leanP = wind * 0.035 * gustP * sw * t.scale * 6.0 / (1.0 + t.oak);
+        float2 pre = p.xz - lean - flutter;
+        float flutterP = canopy ? 0.06 * sin(tp * 7.0 + dot(pre, float2(1.3, 0.7)) + t.seed * 30.0) * sw : 0.0;
+        float2 dxz = (leanP + flutterP) - (lean + flutter);
+        o.prevRel = rel + float3(dxz.x, 0.0, dxz.y);
+    }
     return o;
 }
 
@@ -180,6 +192,7 @@ vertex TreeOut treeImpostorVertex(uint vid [[vertex_id]], uint iid [[instance_id
         o.position = float4(0.0, 0.0, -2.0, 1.0);
         o.worldPos = float3(0.0); o.normal = float3(0.0, 1.0, 0.0); o.color = float3(0.0); o.ao = 1.0;
         o.quad = float2(0.0); o.leaf = 0.0; o.shadowPos = float4(0.0);
+        if (kMotion) o.prevRel = float3(0.0);
         return o;
     }
     float2 c = float2(float(vid & 1u), float((vid >> 1u) & 1u));      // 0..1
@@ -198,6 +211,7 @@ vertex TreeOut treeImpostorVertex(uint vid [[vertex_id]], uint iid [[instance_id
     o.quad = float2(c.x * 2.0 - 1.0, c.y);
     o.leaf = 2.0 + t.oak + floor(t.seed * 64.0) * 4.0;            // impostor marker + species + a stable seed
     o.shadowPos = float4(0.0);
+    if (kMotion) o.prevRel = rel;                                      // gfx: no sway on impostors
     return o;
 }
 
@@ -230,18 +244,11 @@ inline float3 treeFog(float3 col, float3 worldPos, constant FrameUniforms& f) {
     return mix(col, hz, fogO * 0.7);
 }
 
-fragment float4 treeFragment(TreeOut in [[stage_in]],
-                             constant FrameUniforms& f [[buffer(1)]],
-                             depth2d<float> shadowMap [[texture(0)]],
-                             texturecube<float> envMap [[texture(1)]]) {
-    constexpr sampler cmp(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less_equal);
+inline float4 treeShade(TreeOut in, constant FrameUniforms& f, depth2d_array<float> shadowMap, texturecube<float> envMap) {
     float3 V = normalize(-in.worldPos + float3(0.0, 1e-4, 0.0));
     float3 N = normalize(in.normal + float3(0.0, 1e-4, 0.0));
     if (dot(N, V) < 0.0) N = -N;                                         // two-sided
-    float3 sp = in.shadowPos.xyz / max(in.shadowPos.w, 1e-4);
-    float2 suv = float2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5);
-    float sh = 1.0;
-    if (suv.x > 0.0 && suv.x < 1.0 && suv.y > 0.0 && suv.y < 1.0 && sp.z < 1.0) sh = shadowMap.sample_compare(cmp, suv, sp.z - 0.002);
+    float sh = cascadedShadow(shadowMap, in.worldPos, N, 1.0, in.position.xy, 1, f);   // gfx: cascaded sun shadow
     // leaf-cluster variation (world-space, stable): clumps of lighter / darker foliage
     float3 albedo = in.color;
     if (in.leaf > 0.5) {
@@ -254,9 +261,7 @@ fragment float4 treeFragment(TreeOut in [[stage_in]],
 }
 
 // Impostor silhouette: irregular crown (blob + noise edge) on a short dark trunk; alpha-to-coverage edge.
-fragment float4 treeImpostorFragment(TreeOut in [[stage_in]],
-                                     constant FrameUniforms& f [[buffer(1)]],
-                                     texturecube<float> envMap [[texture(1)]]) {
+inline float4 treeImpostorShade(TreeOut in, constant FrameUniforms& f, texturecube<float> envMap) {
     float oak = fract(in.leaf * 0.25) * 4.0 - 2.0;            // decode species (0…1)
     oak = clamp(oak, 0.0, 1.0);
     float seed = floor(in.leaf * 0.25) / 64.0;
@@ -268,6 +273,8 @@ fragment float4 treeImpostorFragment(TreeOut in [[stage_in]],
     float trunk = (abs(q.x) < 0.06 && q.y < crownY) ? 1.0 : 0.0;
     float cov = max(smoothstep(-0.04, 0.04, crown), trunk);
     if (cov < 0.02) discard_fragment();
+    // gfx: under the temporal upscaler (no MSAA / alpha-to-coverage) a jittered alpha test the upscaler resolves
+    if (f.taa.y > 0.5 && cov < fract(ign(in.position.xy) + f.scene.y)) discard_fragment();
     float3 V = normalize(-in.worldPos + float3(0.0, 1e-4, 0.0));
     // fake crown normal from the silhouette (lit top, darker underside)
     float3 side = normalize(float3(in.normal.z, 0.0, -in.normal.x) + float3(1e-4, 0.0, 0.0));
@@ -276,6 +283,71 @@ fragment float4 treeImpostorFragment(TreeOut in [[stage_in]],
     float ao = 0.55 + 0.45 * clamp(cq.y * 0.5 + 0.6, 0.0, 1.0);
     float3 col = treeLight(albedo, N, V, in.worldPos, ao, 1.0, 1.0, f, envMap);
     return float4(treeFog(col, in.worldPos, f), cov);
+}
+
+// ---- gfx branch: motion-vector wrappers (MotionOut: colour + motion when kMotion) ----
+fragment MotionOut treeFragment(TreeOut in [[stage_in]],
+                                constant FrameUniforms& f [[buffer(1)]],
+                                depth2d_array<float> shadowMap [[texture(0)]],
+                                texturecube<float> envMap [[texture(1)]]) {
+    MotionOut o;
+    o.color = treeShade(in, f, shadowMap, envMap);
+    if (kMotion) o.motion = motionOf(in.worldPos, in.prevRel, f);
+    return o;
+}
+
+fragment MotionOut treeImpostorFragment(TreeOut in [[stage_in]],
+                                        constant FrameUniforms& f [[buffer(1)]],
+                                        texturecube<float> envMap [[texture(1)]]) {
+    MotionOut o;
+    o.color = treeImpostorShade(in, f, envMap);
+    if (kMotion) o.motion = motionOf(in.worldPos, in.prevRel, f);
+    return o;
+}
+
+// ---- gfx branch (cascaded shadows, Renderer+Shadows.encodeTreeCasters): far impostors cast a sun-facing,
+// alpha-tested silhouette. Near meshes cast through treeVertex itself (viewProj = the light matrix). Self-contained
+// block: the GLB tree branch can replace it with its own caster list.
+struct TreeImpShadowOut {
+    float4 position [[position]];
+    float2 quad;
+    float leaf;
+};
+
+vertex TreeImpShadowOut treeImpostorShadowVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                              constant FrameUniforms& f [[buffer(1)]],
+                                              constant TreeParams& g [[buffer(2)]],
+                                              const device float4* gl [[buffer(3)]],
+                                              constant NatureGround& ng [[buffer(4)]]) {
+    TreeImpShadowOut o;
+    TreeInst t = treeInstance(iid, g.grid, g.misc, gl, ng);
+    float dist = length(t.root - f.cameraWorld.xz);
+    float k = smoothstep(g.lod.x, g.lod.y, dist) * (1.0 - smoothstep(g.lod.z * 0.85, g.lod.z, dist));
+    o.quad = float2(0.0); o.leaf = 0.0;
+    if (!t.valid || k < 0.01) { o.position = float4(0.0, 0.0, -2.0, 1.0); return o; }
+    float2 c = float2(float(vid & 1u), float((vid >> 1u) & 1u));
+    float w = mix(8.6, 7.4, t.oak) * t.scale * k;
+    float h = mix(6.0, 5.8, t.oak) * t.scale * k;
+    float3 base = float3(t.root.x, t.groundY - t.sink * 0.6, t.root.y);
+    float3 L = f.lightDir.xyz;
+    float2 side = normalize(float2(L.z, -L.x) + float2(1e-4, 0.0));      // across the sun, upright
+    float3 wp = base + float3(side.x, 0.0, side.y) * (c.x - 0.5) * w + float3(0.0, c.y * (h + t.sink * 0.6) - 0.15, 0.0);
+    o.position = f.viewProj * float4(wp - f.cameraWorld.xyz, 1.0);
+    o.quad = float2(c.x * 2.0 - 1.0, c.y);
+    o.leaf = 2.0 + t.oak + floor(t.seed * 64.0) * 4.0;
+    return o;
+}
+
+fragment void treeImpostorShadowFragment(TreeImpShadowOut in [[stage_in]]) {
+    float oak = clamp(fract(in.leaf * 0.25) * 4.0 - 2.0, 0.0, 1.0);
+    float seed = floor(in.leaf * 0.25) / 64.0;
+    float2 q = in.quad;
+    float crownY = mix(0.62, 0.58, oak);
+    float2 cq = float2(q.x / mix(0.98, 0.92, oak), (q.y - crownY) / mix(0.36, 0.42, oak));
+    float edge = vnoise2(float2(atan2(cq.y, cq.x) * 2.2 + seed * 40.0, seed * 13.0)) * 0.35 + vnoise2(q * 9.0 + seed * 21.0) * 0.18;
+    float crown = 1.0 - length(cq) + edge - 0.18;
+    bool trunk = abs(q.x) < 0.06 && q.y < crownY;
+    if (crown < 0.0 && !trunk) discard_fragment();                       // alpha test at the silhouette's half-coverage
 }
 
 // =====================================================================================================
@@ -445,7 +517,7 @@ struct TreeAssetOut {
     float3 tint [[flat]];
     float2 keep [[flat]];       // dither window [x, y)
     float haze [[flat]];
-    float4 shadowPos;
+    float3 prevRel [[function_constant(kMotion)]];   // b194: same pose one frame earlier (motion vectors for MetalFX)
 };
 
 vertex TreeAssetOut treeAssetVertex(VertexIn in [[stage_in]], uint iid [[instance_id]],
@@ -472,16 +544,11 @@ vertex TreeAssetOut treeAssetVertex(VertexIn in [[stage_in]], uint iid [[instanc
     }
     o.keep = ti.c.xy;
     o.haze = ti.c.w;
-    o.shadowPos = f.lightViewProj * float4(ps.rel, 1.0);
+    if (kMotion) {
+        // sway at the previous frame time (time − frame dt), placed in THIS frame's camera-relative space
+        o.prevRel = treeAssetPose(in, ti, f.cameraWorld.xyz, g.misc.x - f.camDelta.w, g.misc.yz, true).rel;
+    }
     return o;
-}
-
-inline float treeShadow1(float4 shadowPos, depth2d<float> shadowMap) {
-    constexpr sampler cmp(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less_equal);
-    float3 sp = shadowPos.xyz / max(shadowPos.w, 1e-4);
-    float2 suv = float2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5);
-    if (suv.x > 0.0 && suv.x < 1.0 && suv.y > 0.0 && suv.y < 1.0 && sp.z < 1.0) return shadowMap.sample_compare(cmp, suv, sp.z - 0.002);
-    return 1.0;
 }
 
 inline float3 treePlumeLight(float3 albedo, float3 pos, constant FrameUniforms& f) {
@@ -509,13 +576,9 @@ inline float3 treeAssetFog(float3 col, float3 worldPos, float haze, constant Fra
 /// Baked AO doubles as the crown's self-shadowing (the shadow map rarely reaches the trees).
 inline float treeSelfShadow(float ao) { return mix(0.3, 1.0, smoothstep(0.25, 0.85, ao)); }
 
-fragment float4 treeAssetLeafFragment(TreeAssetOut in [[stage_in]],
-                                      constant FrameUniforms& f [[buffer(1)]],
-                                      constant TreeCullParams& g [[buffer(3)]],
-                                      depth2d<float> shadowMap [[texture(0)]],
-                                      texturecube<float> envMap [[texture(1)]],
-                                      texture2d<float> leafTex [[texture(2)]],
-                                      depth2d<float> treeShadowMap [[texture(6)]]) {
+inline float4 treeAssetLeafShade(TreeAssetOut in, constant FrameUniforms& f, constant TreeCullParams& g,
+                                 depth2d_array<float> shadowMap, texturecube<float> envMap, texture2d<float> leafTex,
+                                 depth2d<float> treeShadowMap) {
     constexpr sampler ls(filter::linear, mip_filter::linear, address::clamp_to_edge, max_anisotropy(4));
     constexpr sampler envS(filter::linear, mip_filter::linear);
     float4 tx = leafTex.sample(ls, in.uv);                 // before any discard: implicit derivatives stay defined
@@ -528,7 +591,7 @@ fragment float4 treeAssetLeafFragment(TreeAssetOut in [[stage_in]],
     float3 V = normalize(-in.worldPos + float3(0.0, 1e-4, 0.0));
     float3 N = normalize(in.normal);                     // bent outward per card: the crown shades as one volume
     float3 L = normalize(f.lightDir.xyz);
-    float sh = min(treeShadow1(in.shadowPos, shadowMap), treeFarShadow(treeShadowMap, f, in.worldPos, N));
+    float sh = min(cascadedShadow(shadowMap, in.worldPos, N, 1.0, in.position.xy, 1, f), treeFarShadow(treeShadowMap, f, in.worldPos, N));
     float3 albedo = tx.rgb * in.tint;
     float ndl = dot(N, L);
     float wrap = saturate((ndl + 0.45) / 1.45);
@@ -545,13 +608,9 @@ fragment float4 treeAssetLeafFragment(TreeAssetOut in [[stage_in]],
     return float4(treeAssetFog(col, in.worldPos, in.haze, f), cov);
 }
 
-fragment float4 treeAssetWoodFragment(TreeAssetOut in [[stage_in]],
-                                      constant FrameUniforms& f [[buffer(1)]],
-                                      depth2d<float> shadowMap [[texture(0)]],
-                                      texturecube<float> envMap [[texture(1)]],
-                                      texture2d<float> trunkTex [[texture(2)]],
-                                      texture2d<float> twigTex [[texture(3)]],
-                                      depth2d<float> treeShadowMap [[texture(6)]]) {
+inline float4 treeAssetWoodShade(TreeAssetOut in, constant FrameUniforms& f, depth2d_array<float> shadowMap,
+                                 texturecube<float> envMap, texture2d<float> trunkTex, texture2d<float> twigTex,
+                                 depth2d<float> treeShadowMap) {
     constexpr sampler bs(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
     constexpr sampler envS(filter::linear, mip_filter::linear);
     float4 a = trunkTex.sample(bs, in.uv);
@@ -563,13 +622,40 @@ fragment float4 treeAssetWoodFragment(TreeAssetOut in [[stage_in]],
     float3 N = normalize(in.normal);
     if (dot(N, V) < 0.0) N = -N;                         // trunk is two-sided; mirrored instances flip winding
     float3 L = normalize(f.lightDir.xyz);
-    float sh = min(treeShadow1(in.shadowPos, shadowMap), treeFarShadow(treeShadowMap, f, in.worldPos, N));
+    float sh = min(cascadedShadow(shadowMap, in.worldPos, N, 1.0, in.position.xy, 1, f), treeFarShadow(treeShadowMap, f, in.worldPos, N));
     float lam = saturate((dot(N, L) + 0.15) / 1.15);
     float3 col = albedo * f.lightColor.rgb * f.lightDir.w * sh * (lam * treeSelfShadow(in.ao)) / M_PI_F;
     float mips = max(f.misc.y - 1.0, 1.0);
     col += albedo * envMap.sample(envS, N, level(mips)).rgb * f.sky.w * in.ao;
     col += treePlumeLight(albedo, in.worldPos, f);
     return float4(treeAssetFog(col, in.worldPos, in.haze, f), 1.0);
+}
+
+// ---- b194: MotionOut wrappers (colour + motion when kMotion) for the asset trees ----
+fragment MotionOut treeAssetLeafFragment(TreeAssetOut in [[stage_in]],
+                                         constant FrameUniforms& f [[buffer(1)]],
+                                         constant TreeCullParams& g [[buffer(3)]],
+                                         depth2d_array<float> shadowMap [[texture(0)]],
+                                         texturecube<float> envMap [[texture(1)]],
+                                         texture2d<float> leafTex [[texture(2)]],
+                                         depth2d<float> treeShadowMap [[texture(6)]]) {
+    MotionOut o;
+    o.color = treeAssetLeafShade(in, f, g, shadowMap, envMap, leafTex, treeShadowMap);
+    if (kMotion) o.motion = motionOf(in.worldPos, in.prevRel, f);
+    return o;
+}
+
+fragment MotionOut treeAssetWoodFragment(TreeAssetOut in [[stage_in]],
+                                         constant FrameUniforms& f [[buffer(1)]],
+                                         depth2d_array<float> shadowMap [[texture(0)]],
+                                         texturecube<float> envMap [[texture(1)]],
+                                         texture2d<float> trunkTex [[texture(2)]],
+                                         texture2d<float> twigTex [[texture(3)]],
+                                         depth2d<float> treeShadowMap [[texture(6)]]) {
+    MotionOut o;
+    o.color = treeAssetWoodShade(in, f, shadowMap, envMap, trunkTex, twigTex, treeShadowMap);
+    if (kMotion) o.motion = motionOf(in.worldPos, in.prevRel, f);
+    return o;
 }
 
 // ---- sun shadow casters (static pose: both shadow maps are cached) ----

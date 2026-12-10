@@ -45,16 +45,35 @@ extension Renderer {
 
     private func fn(_ name: String) -> MTLFunction? { library.makeFunction(name: name) }
 
+    /// Shader function specialised for the main-pass motion target (ShaderCommon.h `kMotion`, function constant 20).
+    /// Every render pipeline goes through here: functions without the constant ignore it.
+    private func fn(_ name: String, motion: Bool) -> MTLFunction? {
+        let cv = MTLFunctionConstantValues()
+        var m = motion
+        cv.setConstantValue(&m, type: .bool, index: 20)
+        do { return try library.makeFunction(name: name, constantValues: cv) } catch {
+            logOnce("fnc." + name + (motion ? ".m" : ""), "shader function \(name) (kMotion \(motion)) failed: \(error)")
+            return nil
+        }
+    }
+
+    /// Pipeline cache key for the main pass: MSAA samples + whether the targets carry the motion attachment.
+    func mainKey(_ samples: Int) -> Int { samples + (builtMotion ? 1000 : 0) }
+
+    /// `motionTarget`: the main pass has colour 1 = motion (rg16Float, temporal upscaler); `writesMotion`: this pipeline
+    /// writes it (its fragment returns MotionOut); others keep the attachment with an empty write mask.
     func makeRender(_ v: String, _ f: String?, colors: [MTLPixelFormat], depth: MTLPixelFormat, samples: Int = 1,
-                            vertexDesc: Bool = false, configure: ((MTLRenderPipelineDescriptor) -> Void)? = nil) -> MTLRenderPipelineState? {
+                            vertexDesc: Bool = false, motionTarget: Bool = false, writesMotion: Bool = false,
+                            configure: ((MTLRenderPipelineDescriptor) -> Void)? = nil) -> MTLRenderPipelineState? {
         let d = MTLRenderPipelineDescriptor()
-        guard let vf = fn(v) else {
+        let mo = motionTarget && writesMotion
+        guard let vf = fn(v, motion: mo) else {
             logOnce("fn." + v, "shader function \(v) missing: pipeline \(v)/\(f ?? "-") skipped")
             return nil
         }
         d.vertexFunction = vf
         if let f = f {
-            guard let ff = fn(f) else {
+            guard let ff = fn(f, motion: mo) else {
                 logOnce("fn." + f, "shader function \(f) missing: pipeline \(v)/\(f) skipped")
                 return nil
             }
@@ -65,8 +84,13 @@ extension Renderer {
         d.rasterSampleCount = samples
         if vertexDesc { d.vertexDescriptor = vertexDescriptor }
         configure?(d)
+        if motionTarget, colors.count == 1 {
+            d.colorAttachments[1].pixelFormat = Renderer.motionFormat
+            d.colorAttachments[1].isBlendingEnabled = false
+            d.colorAttachments[1].writeMask = writesMotion ? .all : []
+        }
         do { return try device.makeRenderPipelineState(descriptor: d) } catch {
-            logOnce("pso.\(v)/\(f ?? "-")/\(samples)", "pipeline \(v)/\(f ?? "-") ×\(samples) failed: \(error)")
+            logOnce("pso.\(v)/\(f ?? "-")/\(samples)/\(motionTarget)", "pipeline \(v)/\(f ?? "-") ×\(samples) failed: \(error)")
             return nil
         }
     }
@@ -129,106 +153,118 @@ extension Renderer {
     }
 
     func pbrPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = pbrPipelines[samples] { return p }
-        let p = makeRender("pbrVertex", "pbrFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true)
-        pbrPipelines[samples] = p
+        let key = mainKey(samples)
+        if let p = pbrPipelines[key] { return p }
+        let p = makeRender("pbrVertex", "pbrFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true, motionTarget: builtMotion, writesMotion: true)
+        pbrPipelines[key] = p
         return p
     }
 
     /// Builder x-ray hulls (Renderer+SceneDraw.drawCraftXray): the PBR shaders with premultiplied-alpha blending
     /// (PBR.metal returns colour × alpha, alpha for DrawUniforms.extra.x ≥ 2), depth-tested, no depth write.
     func pbrXrayPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = pbrXrayPipelines[samples] { return p }
-        let p = makeRender("pbrVertex", "pbrFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true) { d in
+        let key = mainKey(samples)
+        if let p = pbrXrayPipelines[key] { return p }
+        let p = makeRender("pbrVertex", "pbrFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true, motionTarget: builtMotion, writesMotion: false) { d in
             guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
             c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
         }
-        pbrXrayPipelines[samples] = p
+        pbrXrayPipelines[key] = p
         return p
     }
 
     /// Reentry heating on the vehicle's own meshes (ReentryHeat.metal): same vertex layout as the PBR pass, additive
     /// HDR (rgb only), depth-tested ≥ against the opaque pass (depthLine), no depth write.
     func heatPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = heatPipelines[samples] { return p }
-        let p = makeRender("heatVertex", "heatFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples,
-                           vertexDesc: true) { d in
+        let key = mainKey(samples)
+        if let p = heatPipelines[key] { return p }
+        let p = makeRender("heatVertex", "heatFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true,
+                           motionTarget: builtMotion, writesMotion: false) { d in
             guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
             c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
         }
-        heatPipelines[samples] = p
+        heatPipelines[key] = p
         return p
     }
 
     func grassPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = grassPipelines[samples] { return p }
-        let p = makeRender("grassVertex", "grassFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
-        grassPipelines[samples] = p
+        let key = mainKey(samples)
+        if let p = grassPipelines[key] { return p }
+        let p = makeRender("grassVertex", "grassFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, motionTarget: builtMotion, writesMotion: true)
+        grassPipelines[key] = p
         return p
     }
 
     func treePipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = treePipelines[samples] { return p }
-        let p = makeRender("treeVertex", "treeFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true)
-        treePipelines[samples] = p
+        let key = mainKey(samples)
+        if let p = treePipelines[key] { return p }
+        let p = makeRender("treeVertex", "treeFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true, motionTarget: builtMotion, writesMotion: true)
+        treePipelines[key] = p
         return p
     }
 
     func treeImpostorPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = treeImpostorPipelines[samples] { return p }
-        let p = makeRender("treeImpostorVertex", "treeImpostorFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+        let key = mainKey(samples)
+        if let p = treeImpostorPipelines[key] { return p }
+        let p = makeRender("treeImpostorVertex", "treeImpostorFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, motionTarget: builtMotion, writesMotion: true) { d in
             d.isAlphaToCoverageEnabled = samples > 1          // soft silhouette edge with MSAA, no sorting needed
         }
-        treeImpostorPipelines[samples] = p
+        treeImpostorPipelines[key] = p
         return p
     }
 
     func orbitLinePipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = orbitLinePipelines[samples] { return p }
-        let p = makeRender("orbitLineVertex", "orbitLineFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+        let key = mainKey(samples)
+        if let p = orbitLinePipelines[key] { return p }
+        let p = makeRender("orbitLineVertex", "orbitLineFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, motionTarget: builtMotion, writesMotion: false) { d in
             guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
-            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+            // alpha = scene mask (Post.metal composite): UI lines clear it, so EDR never lifts them above UI white
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         }
-        orbitLinePipelines[samples] = p
+        orbitLinePipelines[key] = p
         return p
     }
 
     /// Steering rings (SteeringRings.metal): additive glowing lines, no depth test, drawn last in the main pass.
     func ringPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = ringPipelines[samples] { return p }
-        let p = makeRender("steeringRingVertex", "steeringRingFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+        let key = mainKey(samples)
+        if let p = ringPipelines[key] { return p }
+        let p = makeRender("steeringRingVertex", "steeringRingFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, motionTarget: builtMotion, writesMotion: false) { d in
             guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
             // premultiplied alpha: thin translucent lines (Juno), not additive glow
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+            // alpha = scene mask (see orbitLinePipeline): ring coverage clears it
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         }
-        ringPipelines[samples] = p
+        ringPipelines[key] = p
         return p
     }
 
     func terrainPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = terrainPipelines[samples] { return p }
-        let p = makeRender("terrainVertex", "terrainFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
-        terrainPipelines[samples] = p
+        let key = mainKey(samples)
+        if let p = terrainPipelines[key] { return p }
+        let p = makeRender("terrainVertex", "terrainFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, motionTarget: builtMotion, writesMotion: true)
+        terrainPipelines[key] = p
         return p
     }
 
     /// Ocean surface pipelines: premultiplied-alpha blend over the seafloor (src one, dst 1 − src alpha), depth .greater + write.
     func oceanPipeline(grid: Bool, samples: Int) -> MTLRenderPipelineState? {
-        if let p = (grid ? oceanGridPipelines : oceanPatchPipelines)[samples] { return p }
+        let key = mainKey(samples)
+        if let p = (grid ? oceanGridPipelines : oceanPatchPipelines)[key] { return p }
         let p = makeRender(grid ? "oceanGridVertex" : "oceanPatchVertex", "oceanFragment", colors: [Renderer.hdrFormat],
-                           depth: Renderer.depthFormat, samples: samples) { d in
+                           depth: Renderer.depthFormat, samples: samples, motionTarget: builtMotion, writesMotion: true) { d in
             guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.rgbBlendOperation = .add
@@ -238,14 +274,15 @@ extension Renderer {
             c.sourceAlphaBlendFactor = .one
             c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         }
-        if grid { oceanGridPipelines[samples] = p } else { oceanPatchPipelines[samples] = p }
+        if grid { oceanGridPipelines[key] = p } else { oceanPatchPipelines[key] = p }
         return p
     }
 
     /// Under-water fog layers (Ocean.metal oceanFogVertex/Fragment): premultiplied-alpha blend, drawn with depthLine.
     func oceanFogPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = oceanFogPipelines[samples] { return p }
-        let p = makeRender("oceanFogVertex", "oceanFogFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+        let key = mainKey(samples)
+        if let p = oceanFogPipelines[key] { return p }
+        let p = makeRender("oceanFogVertex", "oceanFogFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, motionTarget: builtMotion, writesMotion: false) { d in
             guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
             c.sourceRGBBlendFactor = .one
@@ -253,19 +290,25 @@ extension Renderer {
             c.sourceAlphaBlendFactor = .one
             c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         }
-        oceanFogPipelines[samples] = p
+        oceanFogPipelines[key] = p
         return p
     }
 
     func skyPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = skyPipelines[samples] { return p }
-        let p = makeRender("skyVertex", "skyFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
-        skyPipelines[samples] = p
+        let key = mainKey(samples)
+        if let p = skyPipelines[key] { return p }
+        let p = makeRender("skyVertex", "skyFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, motionTarget: builtMotion, writesMotion: true)
+        skyPipelines[key] = p
         return p
     }
 
     func buildPipelines() {
-        shadowPipeline = makeRender("shadowVertex", nil, colors: [], depth: Renderer.depthFormat, vertexDesc: true)
+        // cascaded shadows (Renderer+Shadows): depth only into the depth16Unorm array
+        shadowPipeline = makeRender("shadowVertex", nil, colors: [], depth: Renderer.shadowFormat, vertexDesc: true)
+        terrainShadowPipeline = makeRender("terrainShadowVertex", "terrainShadowFragment", colors: [], depth: Renderer.shadowFormat)
+        treeShadowPipeline = makeRender("treeVertex", nil, colors: [], depth: Renderer.shadowFormat, vertexDesc: true)
+        treeImpostorShadowPipeline = makeRender("treeImpostorShadowVertex", "treeImpostorShadowFragment", colors: [],
+                                                depth: Renderer.shadowFormat)
         aoApplyPipeline = makeRender("fullscreenVertex", "aoApplyFragment", colors: [Renderer.hdrFormat], depth: .invalid) { d in
             guard let c = d.colorAttachments[0] else { return }
             c.isBlendingEnabled = true
@@ -373,6 +416,8 @@ extension Renderer {
                                         depth: .invalid, configure: transBlend)
         compositePipeline = makeRender("fullscreenVertex", "compositeFragment", colors: [.rgba8Unorm], depth: .invalid)
         compositeDrawablePipeline = makeRender("fullscreenVertex", "compositeFragment", colors: [.bgra8Unorm], depth: .invalid)
+        reactivePipeline = makeRender("fullscreenVertex", "reactiveMaskFragment", colors: [Renderer.reactiveFormat], depth: .invalid)
+        compositeEDRPipeline = makeRender("fullscreenVertex", "compositeFragment", colors: [Renderer.edrDrawableFormat], depth: .invalid)
         particleSpawnPipeline = makeCompute("particleSpawn")
         particleUpdatePipeline = makeCompute("particleUpdate")
         natureGroundPipeline = makeCompute("natureGroundKernel")
@@ -395,7 +440,7 @@ extension Renderer {
         dw.isDepthWriteEnabled = true
         depthWrite = device.makeDepthStencilState(descriptor: dw)
         let dsh = MTLDepthStencilDescriptor()
-        dsh.depthCompareFunction = .less
+        dsh.depthCompareFunction = .greater                // reversed orthographic shadow depth, cleared to 0
         dsh.isDepthWriteEnabled = true
         depthShadow = device.makeDepthStencilState(descriptor: dsh)
         let ds = MTLDepthStencilDescriptor()
@@ -414,6 +459,8 @@ extension Renderer {
         // optional features: a missing pipeline skips that feature's draw (every use is `if let`); say so once
         let optional: [(String, Bool)] = [
             ("shadows", shadowPipeline != nil),
+            ("terrain shadows", terrainShadowPipeline != nil),
+            ("tree shadows", treeShadowPipeline != nil && treeImpostorShadowPipeline != nil),
             ("ssao", ssaoPipeline != nil && aoApplyPipeline != nil),
             ("plume", plumePipeline != nil),
             ("plume jets", plumeJetPipeline != nil),
@@ -428,6 +475,7 @@ extension Renderer {
             ("volumetric noise", noiseBasePipeline != nil && noiseDetailPipeline != nil),
             ("material detail", materialDetailPipeline != nil),
             ("fxaa", fxaaPipeline != nil && compositePipeline != nil),
+            ("edr output", compositeEDRPipeline != nil),
             ("environment map", envGenPipeline != nil && envPrefilterPipeline != nil),
             ("auto exposure", lumPipeline != nil),
             ("bloom", bloomDownPipeline != nil && bloomUpPipeline != nil),

@@ -6,6 +6,7 @@ enum GameSettings {
     enum Key {
         static let quality = "set.quality"            // "auto", "low", "mid", "high"
         static let fpsCap = "set.fpsCap"              // 30 / 60
+        static let hdr = "set.hdr"                    // Bool: EDR (HDR) output where the display supports it (on by default)
         static let music = "musicVolume"              // 0…1 (SynthAudio reads it at launch)
         static let sfx = "sfxVolume"                  // 0…1
         static let haptics = "set.haptics"            // Bool
@@ -32,6 +33,12 @@ enum GameSettings {
         }
     }
     static var fpsCap: Int { let v = d.integer(forKey: Key.fpsCap); return v == 30 ? 30 : 60 }
+    /// HDR / EDR output (Settings → Graphics). On by default; the renderer still falls back to SDR when the display
+    /// has no EDR headroom, on the Low tier and in Low Power Mode (Renderer+HDR).
+    static var hdr: Bool { d.object(forKey: Key.hdr) as? Bool ?? true }
+    /// Potential EDR headroom of the screen the game runs on (1 = SDR only). Written by MetalView (UIKit) when the view
+    /// is made; Settings reads it to say whether the HDR toggle can do anything here.
+    static var displayPotentialHeadroom: Double = 1
     static var haptics: Bool { d.object(forKey: Key.haptics) as? Bool ?? true }
     static var uiScaleName: String { d.string(forKey: Key.uiScale) ?? "medium" }
     /// Multiplier for UI sizes (fonts, paddings, panel widths).

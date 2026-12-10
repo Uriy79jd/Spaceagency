@@ -5,10 +5,10 @@ struct PBRVOut {
     float3 worldPos;      // camera-relative
     float3 normal;
     float4 uv;
-    float4 shadowPos;
     float ao;
     float detail;
     float3 localPos;
+    float3 prevRel [[function_constant(kMotion)]];   // last frame's position, this frame's camera-relative space
 };
 
 vertex PBRVOut pbrVertex(VertexIn in [[stage_in]],
@@ -20,10 +20,10 @@ vertex PBRVOut pbrVertex(VertexIn in [[stage_in]],
     o.worldPos = wp.xyz;
     o.normal = normalize((d.normalMatrix * float4(in.normal.xyz, 0.0)).xyz);
     o.uv = in.uv;
-    o.shadowPos = f.lightViewProj * wp;
     o.ao = in.position.w;
     o.detail = in.normal.w;
     o.localPos = in.position.xyz;
+    if (kMotion) o.prevRel = (d.prevModel * float4(in.position.xyz, 1.0)).xyz;
     return o;
 }
 
@@ -44,10 +44,10 @@ vertex PBRVOut pbrVertexInstanced(VertexIn in [[stage_in]],
     o.worldPos = wp.xyz;
     o.normal = normalize((d.normalMatrix * float4(nl, 0.0)).xyz);
     o.uv = float4(in.uv.x * x.n1.w, in.uv.y * x.n0.w, in.uv.z, in.uv.w);
-    o.shadowPos = f.lightViewProj * wp;
     o.ao = in.position.w;
     o.detail = in.normal.w;
     o.localPos = lp.xyz;
+    if (kMotion) o.prevRel = (d.prevModel * lp).xyz;
     return o;
 }
 
@@ -76,29 +76,6 @@ inline float3 perturbNormal(float3 N, float3 p, float h) {
     float3 n = abs(det) * N - grad;
     float l = length(n);
     return l > 1e-6 ? n / l : N;
-}
-
-constant float2 poisson16[16] = {
-    float2(-0.94201624, -0.39906216), float2(0.94558609, -0.76890725), float2(-0.094184101, -0.92938870), float2(0.34495938, 0.29387760),
-    float2(-0.91588581, 0.45771432), float2(-0.81544232, -0.87912464), float2(-0.38277543, 0.27676845), float2(0.97484398, 0.75648379),
-    float2(0.44323325, -0.97511554), float2(0.53742981, -0.47373420), float2(-0.26496911, -0.41893023), float2(0.79197514, 0.19090188),
-    float2(-0.24188840, 0.99706507), float2(-0.81409955, 0.91437590), float2(0.19984126, 0.78641367), float2(0.14383161, -0.14100790)
-};
-
-inline float shadowFactor(depth2d<float> sm, float4 sp, float texel, float2 px, int taps) {
-    constexpr sampler cmp(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less_equal);
-    float3 p = sp.xyz / sp.w;
-    float2 uv = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || p.z > 1.0) return 1.0;
-    // fixed Poisson disc + hardware bilinear compare: smooth penumbra without a per-pixel rotated dither
-    float2x2 rot = float2x2(float2(1.0, 0.0), float2(0.0, 1.0));
-    float radius = texel * 1.8;
-    float s = 0.0;
-    for (int i = 0; i < taps; i++) {
-        float2 o = rot * poisson16[i] * radius;
-        s += sm.sample_compare(cmp, uv + o, p.z - 0.0012);
-    }
-    return s / float(taps);
 }
 
 inline float3 temperTint(float h) {
@@ -214,19 +191,14 @@ inline void applyTankFrost(thread MaterialSample& m, thread float& h, float3 lp,
     frostCoat(m, h, lp, clamp(opac, 0.0, 1.0), aged, flake, strength);
 }
 
-fragment float4 pbrFragment(PBRVOut in [[stage_in]],
-                            constant FrameUniforms& f [[buffer(1)]],
-                            constant DrawUniforms& d [[buffer(2)]],
-                            constant FrostUniforms& fr [[buffer(3)]],
-                            depth2d<float> shadowMap [[texture(0)]],
-                            texturecube<float> envMap [[texture(1)]],
-                            texture2d<float> detailTex [[texture(2)]],
-                            texture2d<float> padDiff [[texture(3)]],
-                            texture2d<float> padNor [[texture(4)]],
-                            texture2d<float> padArm [[texture(5)]],
-                            depth2d<float> treeShadowMap [[texture(6)]]) {
+inline float4 pbrShade(PBRVOut in, constant FrameUniforms& f, constant DrawUniforms& d, constant FrostUniforms& fr,
+                       depth2d_array<float> shadowMap, texturecube<float> envMap, texture2d<float> detailTex,
+                       texture2d<float> padDiff, texture2d<float> padNor, texture2d<float> padArm,
+                       depth2d<float> treeShadowMap) {
     constexpr sampler envS(filter::linear, mip_filter::linear);
-    constexpr sampler detS(filter::linear, mip_filter::linear, address::repeat);
+    // material detail: trilinear + anisotropic, LOD-biased for the temporal upscaler's render scale (f.taa.x < 0) so
+    // far surfaces keep their texture detail after upscaling
+    constexpr sampler detS(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(8));
     // flat site meshes fade out (screen-door dither) as the camera climbs onto the round Earth
     if (d.extra.x < -0.5 && f.earthMisc.x < 0.999) {
         if (ign(in.position.xy) >= f.earthMisc.x) discard_fragment();
@@ -266,8 +238,8 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         m.ao *= 1.0 - 0.5 * joint;
         h = -joint * 0.01 + (n3 - 0.5) * 0.0015 + (n2 - 0.5) * 0.002;
         // procedural detail map: crack network (more cracking / spalling in the blast zone), grain
-        float4 dt = detailTex.sample(detS, p * 0.07);
-        float4 dg = detailTex.sample(detS, p * 0.9);
+        float4 dt = detailTex.sample(detS, p * 0.07, bias(f.taa.x));
+        float4 dg = detailTex.sample(detS, p * 0.9, bias(f.taa.x));
         float blast = 1.0 - smoothstep(4.0, 14.0, length(p - f.pad.xy));
         float crack = dt.g * (0.55 + 0.45 * blast);
         m.albedo *= (1.0 - 0.45 * crack) * (0.9 + 0.2 * dg.a);
@@ -304,7 +276,7 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         m.metallic = mix(m.metallic, 0.45, heatZone * 0.5);
         // blue-gold heat discoloration of the bare alloy under the burnt coating (straw → bronze → purple → blue
         // going down the bell), streaky along the flow
-        float4 dn = detailTex.sample(detS, float2(in.uv.x * 0.6, lp.y * 0.25));
+        float4 dn = detailTex.sample(detS, float2(in.uv.x * 0.6, lp.y * 0.25), bias(f.taa.x));
         float tintH = clamp((-1.9 - lp.y) / 1.15 + 0.25 * (dn.b - 0.5), 0.0, 1.0);
         float bare = smoothstep(0.35, 0.65, dn.b + 0.35 * (1.0 - smoothstep(-2.0, -2.8, lp.y))) * step(lp.y, -1.9);
         float3 tint = float3(0.62, 0.60, 0.56) * temperTint(tintH);
@@ -355,8 +327,8 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
     } else if (kind == 5) {
         // ---- brushed / machined metal: circumferential brushing, roughness variation, temper tint ----
         float3 lp = in.localPos;
-        float brush = detailTex.sample(detS, float2(uv.x * 0.8, uv.y * 3.0)).r;
-        float n1 = detailTex.sample(detS, lp.xz * 0.7 + lp.y * 0.31).b;
+        float brush = detailTex.sample(detS, float2(uv.x * 0.8, uv.y * 3.0), bias(f.taa.x)).r;
+        float n1 = detailTex.sample(detS, lp.xz * 0.7 + lp.y * 0.31, bias(f.taa.x)).b;
         m.aniso = 1.0;
         m.rough = clamp(m.rough + 0.08 * (brush - 0.5) + 0.08 * (n1 - 0.5), 0.05, 0.95);
         h += (brush - 0.5) * 0.0002;
@@ -411,7 +383,7 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         float3 p = wpAbs;
         float3 lp = in.localPos;
         // circumferential brushing (streaks along u = arc length), weld seams: rings every 1.8 m, vertical every ~3.5 m
-        float4 dtk = detailTex.sample(detS, float2(in.uv.x * 0.35, in.uv.y * 0.12));
+        float4 dtk = detailTex.sample(detS, float2(in.uv.x * 0.35, in.uv.y * 0.12), bias(f.taa.x));
         float brush = dtk.r;
         m.rough = clamp(m.rough + 0.10 * (brush - 0.5) + 0.06 * (dtk.b - 0.5), 0.12, 0.5);
         m.aniso = 1.0;
@@ -438,8 +410,8 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
     } else if (kind == 14) {
         // ---- builder tank skin: brushed stainless (frost in flight: applyTankFrost, per-tank liquid levels) ----
         float3 lp = in.localPos;
-        float brush = detailTex.sample(detS, float2(uv.x * 0.8, uv.y * 3.0)).r;
-        float n1 = detailTex.sample(detS, lp.xz * 0.7 + lp.y * 0.31).b;
+        float brush = detailTex.sample(detS, float2(uv.x * 0.8, uv.y * 3.0), bias(f.taa.x)).r;
+        float n1 = detailTex.sample(detS, lp.xz * 0.7 + lp.y * 0.31, bias(f.taa.x)).b;
         m.aniso = 1.0;
         m.rough = clamp(m.rough + 0.08 * (brush - 0.5) + 0.08 * (n1 - 0.5), 0.05, 0.95);
         h += (brush - 0.5) * 0.0002;
@@ -465,7 +437,7 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         float n1 = fbm2(p * 0.35, 4);
         float n2 = fbm2(p * 3.1, 3);
         m.albedo *= 0.82 + 0.28 * n1 + 0.1 * (n2 - 0.5);
-        float4 dt = detailTex.sample(detS, p * 0.07);
+        float4 dt = detailTex.sample(detS, p * 0.07, bias(f.taa.x));
         m.albedo *= 1.0 - 0.4 * dt.g;
         h -= dt.g * 0.004;
         float ring = smoothstep(0.03, 0.0, abs(r - 9.2) - 0.3) + smoothstep(0.03, 0.0, abs(r - 2.6) - 0.18);
@@ -514,7 +486,7 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         h = form * 0.004 + (n2 - 0.5) * 0.004;
         m.rough = clamp(m.rough + 0.1 * (streak - 0.5), 0.6, 1.0);
         m.ao *= 0.85 + 0.15 * streak;
-        float lc = detailTex.sample(detS, float2(horiz, p.y) * 0.11).g;
+        float lc = detailTex.sample(detS, float2(horiz, p.y) * 0.11, bias(f.taa.x)).g;
         m.albedo *= 1.0 - 0.4 * lc;
         h -= lc * 0.004;
     } else if (kind == 15 || kind == 17) {
@@ -555,10 +527,10 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         else if (an.x > an.z) { tuv = float2(p.z, p.y); T = float3(0, 0, Ng.x > 0.0 ? -1.0 : 1.0); B = float3(0, 1, 0); }
         else { tuv = float2(p.x, p.y); T = float3(Ng.z > 0.0 ? 1.0 : -1.0, 0, 0); B = float3(0, 1, 0); }
         tuv /= 2.5;
-        constexpr sampler texS(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
-        float3 dif = padDiff.sample(texS, tuv).rgb;
-        float3 arm = padArm.sample(texS, tuv).rgb;
-        float3 nt = padNor.sample(texS, tuv).xyz * 2.0 - 1.0;
+        constexpr sampler texS(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(8));
+        float3 dif = padDiff.sample(texS, tuv, bias(f.taa.x)).rgb;
+        float3 arm = padArm.sample(texS, tuv, bias(f.taa.x)).rgb;
+        float3 nt = padNor.sample(texS, tuv, bias(f.taa.x)).xyz * 2.0 - 1.0;
         // macro variation so the 2.5 m tile never reads as a repeat
         float mac = fbm2(p.xz * 0.045 + p.y * 0.03, 3);
         m.albedo = dif * (d.baseColor.rgb / 0.55) * (0.86 + 0.28 * mac);
@@ -630,9 +602,11 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         float3 L = normalize(f.lightDir.xyz);
         float NoL = clamp(dot(N, L), 0.0, 1.0);
         if (NoL > 0.0) {
-            int taps = f.misc.w > 1.5 ? 16 : (f.misc.w > 0.5 ? 12 : 8);
-            float sh = shadowFactor(shadowMap, in.shadowPos, f.misc.x, in.position.xy, taps);
-            sh = min(sh, treeFarShadow(treeShadowMap, f, in.worldPos, N));   // scrub trees (far tree shadow map)
+            // cascaded sun shadow: 8 / 12 / 16 taps by tier (QualityLevel.shadowTaps → shadowMisc.y), normal offset
+            // along the geometric normal
+            int taps = int(f.shadowMisc.y + 0.5);
+            float sh = cascadedShadow(shadowMap, in.worldPos, Ng, NoL, in.position.xy, taps, f);
+            sh = min(sh, treeFarShadow(treeShadowMap, f, in.worldPos, N));   // GLB scrub trees (far tree shadow map; not in the cascades)
             float3 H = normalize(L + V);
             float NoH = clamp(dot(N, H), 0.0, 1.0);
             float VoH = clamp(dot(V, H), 0.0, 1.0);
@@ -766,6 +740,23 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
     return float4(color, 1.0);
 }
 
+fragment MotionOut pbrFragment(PBRVOut in [[stage_in]],
+                               constant FrameUniforms& f [[buffer(1)]],
+                               constant DrawUniforms& d [[buffer(2)]],
+                               constant FrostUniforms& fr [[buffer(3)]],
+                               depth2d_array<float> shadowMap [[texture(0)]],
+                               texturecube<float> envMap [[texture(1)]],
+                               texture2d<float> detailTex [[texture(2)]],
+                               texture2d<float> padDiff [[texture(3)]],
+                               texture2d<float> padNor [[texture(4)]],
+                               texture2d<float> padArm [[texture(5)]],
+                               depth2d<float> treeShadowMap [[texture(6)]]) {
+    MotionOut o;
+    o.color = pbrShade(in, f, d, fr, shadowMap, envMap, detailTex, padDiff, padNor, padArm, treeShadowMap);
+    if (kMotion) o.motion = motionOf(in.worldPos, in.prevRel, f);
+    return o;
+}
+
 // ---------- sky ----------
 vertex FSQOut fullscreenVertex(uint vid [[vertex_id]]) {
     FSQOut o;
@@ -785,9 +776,7 @@ vertex SkyVOut skyVertex(uint vid [[vertex_id]]) {
     return o;
 }
 
-fragment float4 skyFragment(SkyVOut in [[stage_in]], constant FrameUniforms& f [[buffer(1)]]) {
-    float4 w = f.invViewProj * float4(in.ndc, 1.0, 1.0);
-    float3 d = normalize(w.xyz / w.w);
+inline float4 skyShade(float3 d, constant FrameUniforms& f) {
     float3 s = f.sunDir.xyz;
     if (f.earth.w > 0.0) {
         float3 c = earthSkyRadiance(d, f);                                // round Earth + limb + stars (TSR)
@@ -803,4 +792,14 @@ fragment float4 skyFragment(SkyVOut in [[stage_in]], constant FrameUniforms& f [
     float3 tr = sunTransmittance(s.y, hm, 6371000.0);
     c += sunDiskRadiance(d, s, f.sunDir.w, tr, exp(-hm / 8000.0)) * smoothstep(-0.004, 0.0, d.y);   // flat ground hides it
     return float4(c, 1.0);
+}
+
+fragment MotionOut skyFragment(SkyVOut in [[stage_in]], constant FrameUniforms& f [[buffer(1)]]) {
+    float4 w = f.invViewProj * float4(in.ndc, 1.0, 1.0);
+    float3 d = normalize(w.xyz / w.w);
+    MotionOut o;
+    o.color = skyShade(d, f);
+    // at infinity only the camera's rotation moves the sky
+    if (kMotion) o.motion = motionUV(f.viewProjNoJitter * float4(d, 0.0), f.prevViewProj * float4(d, 0.0));
+    return o;
 }

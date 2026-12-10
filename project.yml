@@ -7,7 +7,12 @@ targets:
   SpaceGame:
     type: application
     platform: iOS
-    sources: [SpaceGame]
+    sources:
+      - path: SpaceGame
+        excludes: ["Resources/Trees/**"]
+      # baked GLB tree (Tools/TreeBake): .tmsh + ASTC .ktx copied flat into the bundle root (Bundle.main.url(forResource:))
+      - path: SpaceGame/Resources/Trees
+        buildPhase: resources
     info:
       path: Info.plist
       properties:

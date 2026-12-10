@@ -265,11 +265,13 @@ kernel void bloomUpsample(texture2d<float> low [[texture(0)]],
     dst.write(float4(base.sample(s, uv).rgb + c, 1.0), gid);
 }
 
-// ---------------- composite: exposure, bloom, heat haze, ACES (saturation-preserving for emission), grain ----------------
+// ---------------- composite: exposure, bloom, heat haze, AgX (hue-keeping for saturated emission), grain, SDR / EDR ----------------
 struct CompositeParams {
     float4 p;   // x exposure, y bloom strength, z time, w haze strength
-    float4 q;   // x bloom levels, y vignette, z fxaa on, w saturation keep for saturated emission (0 = plain ACES)
+    float4 q;   // x bloom levels, y vignette, z fxaa on, w hue keep for saturated emission (0 = plain AgX)
     float4 r;   // sun flare: xy sun uv (y down), z flare gain (0 = off), w aspect (w / h)
+    float4 s;   // display: x mode (0 SDR bgra8 sRGB-encoded, 1 EDR rgba16F extended-linear Display P3), y EDR headroom
+                //          (≥ 1, × SDR white), z AgX look (0 base, 1 punchy), w AgX pre-exposure (calibrated vs the old ACES)
 };
 
 // Flare-lite: visibility from the HDR buffer itself (a ring of taps on the solar disk, so geometry, the planet limb
@@ -310,42 +312,73 @@ inline float3 sunFlare(texture2d<float> hdr, sampler s, float2 uv, constant Comp
     return col * vis * gain * c.p.x;
 }
 
-inline float3 acesFitted(float3 v) {
-    const float3x3 inM = float3x3(float3(0.59719, 0.07600, 0.02840), float3(0.35458, 0.90834, 0.13383), float3(0.04823, 0.01566, 0.83777));
-    const float3x3 outM = float3x3(float3(1.60475, -0.10208, -0.00327), float3(-0.53108, 1.10813, -0.07276), float3(-0.07367, -0.00605, 1.07602));
-    v = inM * v;
-    float3 a = v * (v + 0.0245786) - 0.000090537;
-    float3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
-    v = a / b;
-    return clamp(outM * v, 0.0, 1.0);
+// ---------------- AgX display transform (Troy Sobotka's AgX; polynomial fit of its default contrast after
+// Benjamin Wrensch's "minimal AgX"; see docs/THIRD_PARTY_NOTICES.md). Scene-linear Rec.709 in → display-encoded
+// (≈ 2.2 gamma) Rec.709 0…1 out. Base and "punchy" looks (ASC CDL in the AgX log domain).
+constant float kAgxMinEv = -12.47393;
+constant float kAgxMaxEv = 4.026069;
+inline float3 agxContrast(float3 x) {
+    float3 x2 = x * x;
+    float3 x4 = x2 * x2;
+    return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
 }
-// ACES (fitted) desaturates bright, saturated emission toward white/cream: a magenta sheath at a few × the
-// exposure comes out pale peach. For strongly saturated pixels blend toward a hue-preserving curve (the same
-// shoulder applied to the max channel, ratios kept), so the blue core and magenta sheath keep their colour while
-// near-white diamonds and everything with ordinary saturation (sky, ground, steel) still get plain ACES.
-inline float acesCurve(float x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
-inline float3 tonemapSaturated(float3 v, float keep) {
-    float3 a = acesFitted(v);
+inline float3 agxEncode(float3 v, float look) {
+    // inset (columns): pulls saturated primaries in so bright emission rolls toward white gracefully
+    const float3x3 inset = float3x3(float3(0.842479062253094, 0.0423282422610123, 0.0423756549057051),
+                                    float3(0.0784335999999992, 0.878468636469772, 0.0784336),
+                                    float3(0.0792237451477643, 0.0791661274605434, 0.879142973793104));
+    const float3x3 outset = float3x3(float3(1.19687900512017, -0.0528968517574562, -0.0529716355144438),
+                                     float3(-0.0980208811401368, 1.15190312990417, -0.0980434501171241),
+                                     float3(-0.0990297440797205, -0.0989611768448433, 1.15107367264116));
+    float3 x = inset * max(v, float3(1e-10));
+    x = clamp(log2(x), kAgxMinEv, kAgxMaxEv);
+    x = (x - kAgxMinEv) / (kAgxMaxEv - kAgxMinEv);
+    x = agxContrast(x);
+    if (look > 0.5) {
+        // punchy: saturation 1.4, power 1.5 (Blender's punchy uses 1.35; 1.5 with pre-exposure 1.4 puts blacks,
+        // mid-grey and highlights within a few % of the old ACES composite, so the scene reads neither washed nor dim)
+        float l = dot(x, float3(0.2126, 0.7152, 0.0722));
+        x = pow(max(x, 0.0), float3(1.5));
+        x = l + 1.4 * (x - l);
+    }
+    return clamp(outset * x, 0.0, 1.0);
+}
+// Saturated emission (blue core, magenta sheath, orange reentry plasma): blend toward a hue-preserving version (the
+// AgX grey curve on the max channel, channel ratios kept) so a coloured jet stays coloured instead of going pastel.
+inline float3 agxTonemap(float3 v, float keep, float look) {
+    float3 a = agxEncode(v, look);
     float m = max(v.r, max(v.g, v.b));
     if (keep <= 0.0 || m <= 1e-5) return a;
     float n = min(v.r, min(v.g, v.b));
     float sat = (m - n) / m;
-    float3 h = v * (acesCurve(m) / m);
-    // let the very brightest saturated emission still roll gently toward white (bloom core), not clip to pure hue
-    h = mix(h, float3(acesCurve(m)), smoothstep(6.0, 40.0, m) * 0.5);
+    float g = agxEncode(float3(m), look).g;                    // display-encoded grey for the max channel
+    float3 h = pow(max(v / m, 0.0), float3(1.0 / 2.2)) * g;    // ratios kept in display-linear, re-encoded
+    h = mix(h, float3(g), smoothstep(6.0, 40.0, m) * 0.5);     // the very brightest still rolls toward white
     float w = keep * smoothstep(0.45, 0.85, sat);
     return mix(a, h, w);
 }
-inline float3 linearToSRGB(float3 c) {
-    float3 lo = c * 12.92;
-    float3 hi = 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055;
-    return select(hi, lo, c <= 0.0031308);
+// EDR: AgX's SDR image below the knee (identical mid-tones, UI white stays SDR white = 1.0), then a smooth gain on
+// the brightest scene light up to the display's headroom: sun disc, plume, reentry plasma, white-hot nozzles.
+// Exposed scene luminance 1.0 (≈ a sunlit white surface) is the knee; 5 stops above it reach the full headroom.
+// Monotonic: the gain only grows with luminance and AgX's own curve is monotonic.
+inline float edrGain(float lum, float headroom) {
+    if (headroom <= 1.0001) return 1.0;
+    float t = clamp(log2(max(lum, 1e-6)) / 5.0, 0.0, 1.0);
+    t = t * t * (3.0 - 2.0 * t);
+    return 1.0 + (headroom - 1.0) * t;
+}
+inline float3 rec709ToDisplayP3(float3 c) {
+    const float3x3 m = float3x3(float3(0.8224621, 0.0331941, 0.0170827),
+                                float3(0.1775380, 0.9668058, 0.0723974),
+                                float3(0.0, 0.0, 0.9105199));
+    return m * c;
 }
 
 fragment float4 compositeFragment(FSQOut in [[stage_in]],
                                   texture2d<float> hdr [[texture(0)]],
                                   texture2d<float> bloom [[texture(1)]],
                                   texture2d<float> distort [[texture(2)]],
+                                  texture2d<float> maskTex [[texture(3)]],      // render-size HDR: alpha = scene mask
                                   constant CompositeParams& c [[buffer(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     float2 uv = in.uv;
@@ -357,16 +390,28 @@ fragment float4 compositeFragment(FSQOut in [[stage_in]],
         float2 n = float2(vnoise2(uv * float2(90.0, 50.0) + float2(0.0, t * 6.0)), vnoise2(uv * float2(80.0, 60.0) + float2(t * 5.0, 3.7))) - 0.5;
         uv += n * hz * 0.012;
     }
-    float3 col = hdr.sample(s, uv).rgb * c.p.x;
+    float4 hs = hdr.sample(s, uv);
+    float3 col = hs.rgb * c.p.x;
+    // hdr alpha = scene mask: the Metal UI drawn into the 3-D pass (steering rings, orbit lines) clears it, so that
+    // UI never goes above SDR white on an EDR screen (pipelines: Renderer+Pipelines ring / orbit-line alpha blend).
+    // Read from the render-size image (the upscaler's output alpha is not guaranteed).
+    float sceneMask = clamp(maskTex.sample(s, uv).a, 0.0, 1.0);
     col += bloom.sample(s, uv).rgb * (c.p.y / max(c.q.x, 1.0));
     col += min(sunFlare(hdr, s, in.uv, c), float3(8.0));
     float2 vc = in.uv - 0.5;
     col *= 1.0 - c.q.y * dot(vc, vc) * 1.4;
-    col = tonemapSaturated(col * 0.9, c.q.w);
-    float3 srgb = linearToSRGB(col);
+    col *= c.s.w;                                               // AgX pre-exposure
+    float3 enc = agxTonemap(col, c.q.w, c.s.z);                 // display-encoded 0…1 (SDR image)
     float grain = (hash21(in.position.xy + fract(c.p.z) * 517.0) - 0.5) / 255.0;
-    srgb += grain;
-    return float4(srgb, dot(srgb, float3(0.299, 0.587, 0.114)));
+    enc += grain;
+    if (c.s.x < 0.5) {
+        // SDR: bgra8Unorm drawable, encoded values written as they are (alpha = luma for FXAA)
+        return float4(enc, dot(enc, float3(0.299, 0.587, 0.114)));
+    }
+    // EDR: rgba16Float drawable, extended-linear Display P3, 1.0 = SDR (UI) white
+    float3 lin = pow(max(enc, 0.0), float3(2.2));
+    lin *= mix(1.0, edrGain(luminance(col), c.s.y), sceneMask);
+    return float4(rec709ToDisplayP3(lin), 1.0);
 }
 
 // ---------------- FXAA (3.11-style, simplified) ----------------
@@ -485,4 +530,14 @@ fragment float4 temporalResolveFragment(FSQOut in [[stage_in]],
     if (any(puv < 0.0) || any(puv > 1.0)) return filt;
     float4 h = clamp(hist.sample(ls, puv), lo, hi);
     return mix(h, filt, tp.p.x);
+}
+
+// ---------------- reactive mask for the temporal upscaler (Renderer+Upscale) ----------------
+// The translucent layer (premultiplied plume / steam / plasma / crash FX, half res) flickers and moves on its own:
+// where it covers the scene the upscaler should lean on the current frame instead of the reprojected history.
+fragment float4 reactiveMaskFragment(FSQOut in [[stage_in]], texture2d<float> trans [[texture(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float4 t = trans.sample(s, in.uv);
+    float r = clamp(t.a * 1.25 + luminance(t.rgb) * 0.02, 0.0, 0.9);
+    return float4(r, r, r, r);
 }
