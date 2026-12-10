@@ -26,7 +26,9 @@ struct FrameUniforms {
     var earthMisc = Vec4.zero    // x site fade, y star visibility
     var sunDir = Vec4.zero       // xyz unit toward the sun, w angular radius (rad); mirrors ShaderCommon.h (same order)
     var selA = Vec4.zero         // tapped TSR part cylinder end a (camera-relative), w radius
-    var selB = Vec4.zero         // end b, w pulse (0 = none). Mirrors ShaderCommon.h, keep LAST
+    var selB = Vec4.zero         // end b, w pulse (0 = none). Mirrors ShaderCommon.h (same order)
+    var treeLightViewProj = matrix_identity_float4x4   // far tree shadow map (Renderer+Trees), camera-relative
+    var treeShadow = Vec4.zero   // x on, y texel (m), z 1 / size. Mirrors ShaderCommon.h, keep LAST
 }
 
 struct DrawUniforms {
@@ -197,6 +199,33 @@ struct NatureGround {
     var earth = Vec4.zero     // xy Earth centre world (x, z), z world y of the datum under the pad, w R
 }
 
+/// Mirrors TreeCullParams in Shaders/ShaderCommon.h (asset-tree cull pass, Trees.metal).
+struct TreeCullParams {
+    var grid = Vec4.zero      // xy grid centre (world xz, snapped), z cell size (m), w cells per side
+    var misc = Vec4.zero      // x time, y wind x, z wind z, w density
+    var lodDist = Vec4.zero   // xyz LOD1…3 error × 0.5 · H · P11 (px at 1 m, unit tree), w far edge (m, horizontal)
+    var opts = Vec4.zero      // x cross-fade band fraction, y near sun-box casters on, z MSAA samples, w far-shadow refresh
+    var lodErr = Vec4.zero    // xyz LOD1…3 geometric error (m), w far tree-shadow texel (m)
+    var lodPx = Vec4.zero     // x allowed screen error (px)
+}
+
+/// Mirrors TreeInstance in Shaders/ShaderCommon.h. Written and read only by the GPU; the CPU sizes the lists.
+struct TreeInstance {
+    var a = Vec4.zero
+    var b = Vec4.zero
+    var c = Vec4.zero
+}
+
+/// Constants shared with ShaderCommon.h (TREE_LOD_COUNT, TREE_LIST_COUNT, TREE_LIST_CAP).
+enum TreeCull {
+    static let lodCount = 4
+    static let listCount = 9           // 0…3 view LODs, 4 near sun-box casters, 5…8 far tree-shadow casters by LOD
+    static let farShadowList = 5
+    static let maxErrorPx: Float = 1           // a coarser LOD only where its geometric error projects under this
+    static let listCap = 8192
+    static let argsStride = 20         // MTLDrawIndexedPrimitivesIndirectArguments (5 × UInt32)
+}
+
 /// Mirrors GrassParams in Shaders/Grass.metal.
 struct GrassParams {
     var grid = Vec4.zero
@@ -221,8 +250,8 @@ struct QualityLevel {
     var cloudLightSteps: Int = 2
     var grassCells: Int = 220          // blades per side of the camera-centred grass patch
     var grassCell: Float = 0.32        // m between blades
-    var treeNear: Int = 28             // near-mesh tree grid cells per side (16 m cells)
-    var treeFar: Int = 100             // impostor grid cells per side
+    var treeNear: Int = 28             // procedural fallback only: near-mesh tree grid cells per side (16 m cells)
+    var treeFar: Int = 100             // tree grid cells per side (asset: the culled grid; fallback: impostors)
     var treeDensity: Float = 0.8       // fraction of eligible (clumped) cells that hold a tree
     var coreSteps: Int = 24            // full-res shock-core / Mach-diamond march (thin cylinder only)
     var plasmaSteps: Int = 16          // reentry: noise octaves = plasmaSteps / 8 (Low 1, Med 2, High 3)

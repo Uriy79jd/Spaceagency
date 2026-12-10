@@ -57,7 +57,8 @@ extension Renderer {
         bayPlatform = gpu(MegaBayMesh.platform())
         weldRing = GPUMesh(device: device, data: MeshBuilder.torus(major: 1, minor: 0.018, majorSegments: 96, minorSegments: 6),
                            material: Material(baseColor: Vec3(1, 0.7, 0.4), metallic: 0, roughness: 0.5, kind: .emissive), castsShadow: false)
-        treeMesh = GPUMesh(device: device, data: TreeMesh.build(), material: .darkSteel, castsShadow: false)
+        treeMesh = GPUMesh(device: device, data: TreeMesh.build(), material: .darkSteel, castsShadow: false)   // fallback
+        loadTreeAsset()                                   // baked tree_small_02 (Renderer+Trees); nil → procedural
     }
 
     // MARK: targets

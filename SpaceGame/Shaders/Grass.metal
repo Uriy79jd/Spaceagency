@@ -122,7 +122,8 @@ vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
 fragment float4 grassFragment(GrassOut in [[stage_in]],
                               constant FrameUniforms& f [[buffer(1)]],
                               depth2d<float> shadowMap [[texture(0)]],
-                              texturecube<float> envMap [[texture(1)]]) {
+                              texturecube<float> envMap [[texture(1)]],
+                              depth2d<float> treeShadowMap [[texture(6)]]) {
     // Build 180 rendered the grass near-black: the two-sided flip (front_facing) pointed the normal of every
     // blade seen from its "back" downward/away from the sun, near-vertical blades got almost no N·L, and the
     // only ambient was 0.35 × the zenith sky (no image-based irradiance like the PBR ground) → ~10× darker
@@ -140,6 +141,7 @@ fragment float4 grassFragment(GrassOut in [[stage_in]],
     float2 suv = float2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5);
     float sh = 1.0;
     if (suv.x > 0.0 && suv.x < 1.0 && suv.y > 0.0 && suv.y < 1.0 && sp.z < 1.0) sh = shadowMap.sample_compare(cmp, suv, sp.z - 0.002);
+    sh = min(sh, treeFarShadow(treeShadowMap, f, in.worldPos, float3(0.0, 1.0, 0.0)));   // under the scrub trees
     float ndl = clamp((dot(N, L) + 0.35) / 1.35, 0.0, 1.0);               // wrapped diffuse
     float trans = pow(max(dot(-V, L), 0.0), 3.0) * 0.5;                   // light through thin blades
     float3 sun = f.lightColor.rgb * f.lightDir.w * (ndl + trans) * sh;

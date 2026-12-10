@@ -58,6 +58,21 @@ final class Renderer: NSObject, MTKViewDelegate {
     var treePipelines: [Int: MTLRenderPipelineState?] = [:]
     var treeImpostorPipelines: [Int: MTLRenderPipelineState?] = [:]
     var treeMesh: GPUMesh?
+    // asset trees (Renderer+Trees.swift): baked tree_small_02 mesh / textures, cull kernels, per-sample-count pipelines
+    var treeAsset: TreeAssetGPU?
+    var treeCullResetPipeline: MTLComputePipelineState?
+    var treeCullPipeline: MTLComputePipelineState?
+    var treeArgsPipeline: MTLComputePipelineState?
+    var treeAssetPSOs: [Int: (wood: MTLRenderPipelineState, leaf: MTLRenderPipelineState)?] = [:]
+    var treeShadowPSOs: (wood: MTLRenderPipelineState, leaf: MTLRenderPipelineState)?
+    var treeShadowPSOsTried = false
+    var treeCullParams = TreeCullParams()
+    var treeCullActive = false                    // the cull ran this frame (its lists / arguments are valid)
+    var treeShadowTex: MTLTexture?                // far tree shadow map (cached, world-anchored texels)
+    var treeShadowKey = SIMD4<Float>(repeating: .nan)
+    var treeShadowValid = false
+    var treeShadowRefresh = false                 // redrawn this frame
+    var treeShadowFrames = 0
     var shadowPipeline: MTLRenderPipelineState?
     var aoApplyPipeline: MTLRenderPipelineState?
     var plumePipeline: MTLRenderPipelineState?
@@ -441,6 +456,35 @@ final class Renderer: NSObject, MTKViewDelegate {
                 if let b = raw.baseAddress { sk.vertexBuffer.contents().copyMemory(from: b, byteCount: min(raw.count, sk.vertexBuffer.length)) }
             }
         }
+        // ---------- nature ground lattice (trees / grass sit on PlanetSurface.height, the terrain's own function) ----------
+        // + the asset-tree cull (Renderer+Trees), before the shadow pass so the sun box gets its casters
+        var natureG = NatureGround()                       // grid.w = 0: flat site, ground y = 0
+        let wantLattice = outdoor && fs.earthCentre != nil && fs.cameraAltitude < 2_500 && fs.siteFade > 0.99
+        let wantTrees = treeAsset != nil && treesVisible(fs)
+        treeCullActive = false
+        prepareTreeShadow(&fu, fs: fs, q: q, visible: wantTrees)
+        if wantLattice || wantTrees, let cenc = cb.makeComputeCommandEncoder() {
+            if wantLattice, let ec = fs.earthCentre, let np = natureGroundPipeline, let nb = natureGroundBuffer {
+                let N = Renderer.natureNodes
+                let sp = Renderer.natureSpacing
+                let camXZ = SIMD2<Float>(Float(fs.cameraWorld.x), Float(fs.cameraWorld.z))
+                let snapped = (camXZ / sp).rounded(.toNearestOrAwayFromZero) * sp
+                let origin = snapped - SIMD2<Float>(repeating: Float(N / 2) * sp)
+                let R = PlanetSurface.radius
+                natureG = NatureGround(grid: Vec4(origin.x, origin.y, sp, Float(N)),
+                                       earth: Vec4(Float(ec.x), Float(ec.z), Float(ec.y + R), Float(R)))
+                cenc.setComputePipelineState(np)
+                cenc.setBuffer(nb, offset: 0, index: 0)
+                cenc.setBytes(&natureG, length: MemoryLayout<NatureGround>.stride, index: 1)
+                let tg = MTLSize(width: 8, height: 8, depth: 1)
+                let groups = MTLSize(width: (N + 7) / 8, height: (N + 7) / 8, depth: 1)
+                cenc.dispatchThreadgroups(groups, threadsPerThreadgroup: tg)
+            }
+            if wantTrees { encodeTreeCull(cenc, fu: &fu, natureG: &natureG, fs: fs, q: q, msaa: builtMSAA) }
+            cenc.endEncoding()
+        }
+        renderTreeShadowMap(cb, fu: &fu)                   // far tree shadow map, when the camera moved far enough
+
         // ---------- shadow pass (only when the engine moved / scene changed: the sun and stand are static) ----------
         var key = SIMD4<Float>(fs.outdoor ? 1 : 0, fs.engineFixedModel == nil ? 0 : 1, 0, 0) + fs.vehicleKey * 1e-3
         if let g = fs.engineGimbalModel {
@@ -466,28 +510,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setDepthBias(0.002, slopeScale: 2.0, clamp: 0.01)
             enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
             drawScene(enc, fs: fs, shadowPass: true)
+            drawTreeShadows(enc, fu: &fu)                  // asset trees in the sun box (alpha-tested leaves)
             enc.endEncoding()
-        }
-
-        // ---------- nature ground lattice (trees / grass sit on PlanetSurface.height, the terrain's own function) ----------
-        var natureG = NatureGround()                       // grid.w = 0: flat site, ground y = 0
-        if outdoor, let ec = fs.earthCentre, fs.cameraAltitude < 2_500, fs.siteFade > 0.99,
-           let np = natureGroundPipeline, let nb = natureGroundBuffer, let cenc = cb.makeComputeCommandEncoder() {
-            let N = Renderer.natureNodes
-            let sp = Renderer.natureSpacing
-            let camXZ = SIMD2<Float>(Float(fs.cameraWorld.x), Float(fs.cameraWorld.z))
-            let snapped = (camXZ / sp).rounded(.toNearestOrAwayFromZero) * sp
-            let origin = snapped - SIMD2<Float>(repeating: Float(N / 2) * sp)
-            let R = PlanetSurface.radius
-            natureG = NatureGround(grid: Vec4(origin.x, origin.y, sp, Float(N)),
-                                   earth: Vec4(Float(ec.x), Float(ec.z), Float(ec.y + R), Float(R)))
-            cenc.setComputePipelineState(np)
-            cenc.setBuffer(nb, offset: 0, index: 0)
-            cenc.setBytes(&natureG, length: MemoryLayout<NatureGround>.stride, index: 1)
-            let tg = MTLSize(width: 8, height: 8, depth: 1)
-            let groups = MTLSize(width: (N + 7) / 8, height: (N + 7) / 8, depth: 1)
-            cenc.dispatchThreadgroups(groups, threadsPerThreadgroup: tg)
-            cenc.endEncoding()
         }
 
         // ---------- main HDR pass ----------
@@ -523,6 +547,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setFragmentTexture(envSpec, index: 1)
             enc.setFragmentTexture(materialDetailTex, index: 2)
             bindPadTextures(enc)                           // pad concrete (PBR kind 16): textures 3…5
+            enc.setFragmentTexture(fu.treeShadow.x > 0.5 ? treeShadowTex : shadowMap, index: 6)   // far tree shadows (PBR, terrain, grass, trees)
             padRestorePipeline = pso
             drawScene(enc, fs: fs, shadowPass: false)
             // whole-world terrain (TSR): cube-sphere patches, each drawn camera-relative (double offset on the CPU)
@@ -607,34 +632,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 7, instanceCount: n * n)
                 enc.setCullMode(.back)
             }
-            // South-Texas scrub trees: near instanced meshes + far impostors around the camera (skipped high up)
-            if outdoor && camHeight < 2500 && fs.siteFade > 0.99, let tm = treeMesh, let tp = treePipeline(samples: msaa),
-               let ip = treeImpostorPipeline(samples: msaa) {
-                let cell: Float = 16
-                let camXZ = SIMD2<Float>(Float(fs.cameraWorld.x), Float(fs.cameraWorld.z))
-                let c = (camXZ / cell).rounded(.toNearestOrAwayFromZero) * cell
-                let nearHalf = Float(q.treeNear) * cell * 0.5
-                let farHalf = Float(q.treeFar) * cell * 0.5
-                let tmisc = Vec4(Float(fs.time.truncatingRemainder(dividingBy: 1000)), fs.wind.x, fs.wind.z, q.treeDensity)
-                let tlod = Vec4(nearHalf * 0.55, nearHalf * 0.85, farHalf * 0.95, 0)
-                var near = TreeParams(grid: Vec4(c.x, c.y, cell, Float(q.treeNear)), misc: tmisc, lod: tlod)
-                var far = TreeParams(grid: Vec4(c.x, c.y, cell, Float(q.treeFar)), misc: tmisc, lod: tlod)
-                enc.setCullMode(.none)
-                enc.setRenderPipelineState(tp)
-                enc.setVertexBuffer(tm.vertexBuffer, offset: 0, index: 0)
-                enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-                enc.setVertexBytes(&near, length: MemoryLayout<TreeParams>.stride, index: 2)
-                enc.setVertexBuffer(natureGroundBuffer, offset: 0, index: 3)
-                enc.setVertexBytes(&natureG, length: MemoryLayout<NatureGround>.stride, index: 4)
-                enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-                enc.setFragmentTexture(shadowMap, index: 0)
-                enc.setFragmentTexture(envSpec, index: 1)
-                enc.drawIndexedPrimitives(type: .triangle, indexCount: tm.indexCount, indexType: .uint32, indexBuffer: tm.indexBuffer,
-                                          indexBufferOffset: 0, instanceCount: q.treeNear * q.treeNear)
-                enc.setRenderPipelineState(ip)
-                enc.setVertexBytes(&far, length: MemoryLayout<TreeParams>.stride, index: 2)
-                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: q.treeFar * q.treeFar)
-                enc.setCullMode(.back)
+            // South-Texas scrub trees: the baked tree asset (4 real-geometry LODs, culled on the GPU); the procedural
+            // TreeMesh + impostors only if the asset could not be loaded (Renderer+Trees)
+            if treesVisible(fs) && !drawAssetTrees(enc, fu: &fu, msaa: msaa, shadowMap: shadowMap) {
+                drawProceduralTrees(enc, fu: &fu, natureG: &natureG, fs: fs, q: q, msaa: msaa, shadowMap: shadowMap)
             }
             // orbit line (TSR): the active vehicle's Kepler orbit around the round Earth, additive, depth-tested
             if !fs.orbitLine.isEmpty, let lp = orbitLinePipeline(samples: msaa) {

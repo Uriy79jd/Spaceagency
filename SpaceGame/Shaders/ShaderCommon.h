@@ -29,6 +29,8 @@ struct FrameUniforms {
     float4 sunDir;           // xyz unit vector toward the sun (world = camera-relative directions), w angular radius (rad). Set from Renderer.sunDirection; lightDir.xyz equals it
     float4 selA;             // tapped TSR part (capped cylinder): xyz end a, camera-relative; w radius (m)
     float4 selB;             // xyz end b, camera-relative; w blue pulse 0..1 (0 = no selection). Appended after sunDir
+    float4x4 treeLightViewProj; // far tree shadow map (Renderer+Trees): camera-relative ortho over the whole tree range
+    float4 treeShadow;       // x 1 = far tree shadows on, y texel size (m), z 1 / map size, w unused. Appended after selB
 };
 // Depth buffer convention: REVERSED-Z with an infinite far plane (1 = near, 0 = infinitely far / nothing drawn).
 
@@ -680,6 +682,42 @@ struct NatureGround {
     float4 grid;    // xy world xz of node (0,0), z node spacing (m), w nodes per side (0 = flat site, no planet)
     float4 earth;   // xy Earth centre world (x, z), z world y of the datum under the pad (Earth centre y + R), w R
 };
+
+// Asset trees (Poly Haven tree_small_02, Trees.metal): a compute pass culls the tree grid every frame into per-LOD
+// instance lists + indirect draw arguments. Mirrored byte-for-byte in Renderer/ShaderTypes.swift.
+#define TREE_LOD_COUNT 4
+#define TREE_LIST_COUNT 9          // 0…3 view LODs, 4 near sun-box casters, 5…8 far tree-shadow casters by LOD
+#define TREE_LIST_CAP 8192u        // instances per list (TreeCull.listCap)
+struct TreeCullParams {
+    float4 grid;    // xy grid centre (world xz, snapped to cells), z cell size (m), w cells per side
+    float4 misc;    // x time, y wind x, z wind z, w density 0..1
+    float4 lodDist; // xyz LOD1…3 geometric error × px per metre at 1 m (0.5 · H · P11): the LOD's error in pixels at 1 m for a
+                    // unit-scale tree; the cull switches to it where that, × size / distance, is under lodPx. w far edge (m, horizontal)
+    float4 opts;    // x cross-fade band (fraction of the switch distance), y near sun-box casters on, z MSAA samples, w far-shadow refresh (1)
+    float4 lodErr;  // xyz LOD1…3 geometric error (m, model scale; Tools/TreeBake p99 surface distance), w far tree-shadow texel (m)
+    float4 lodPx;   // x allowed screen error (px), yzw unused
+};
+struct TreeInstance {
+    float4 a;       // xyz world position of the trunk base (sunk into the ground), w size scale
+    float4 b;       // x yaw (rad), y oak 0…1 (0 = mesquite), z seed 0…1, w mirror (+1 / −1 along model x)
+    float4 c;       // x dither keep-from, y dither keep-below (screen noise in [x, y) is drawn), z camera distance (m), w far-edge haze 0…1
+};
+
+/// Far tree shadow: one cached orthographic map over the whole tree draw range (world-anchored texels), so trees
+/// shadow themselves, each other and the ground out to the horizon. Normal + light offset by ~a texel (no acne), 4 taps.
+inline float treeFarShadow(depth2d<float> tsm, constant FrameUniforms& f, float3 rel, float3 N) {
+    if (f.treeShadow.x < 0.5) return 1.0;
+    constexpr sampler cmp(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less_equal);
+    float t = f.treeShadow.y;
+    float3 p = rel + N * (0.6 * t) + normalize(f.lightDir.xyz) * (0.5 * t);
+    float4 q = f.treeLightViewProj * float4(p, 1.0);
+    float2 uv = float2(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || q.z <= 0.0 || q.z >= 1.0) return 1.0;
+    float r = f.treeShadow.z * 0.75;
+    float s = tsm.sample_compare(cmp, uv + float2(-r, -r), q.z) + tsm.sample_compare(cmp, uv + float2(r, -r), q.z)
+            + tsm.sample_compare(cmp, uv + float2(-r, r), q.z) + tsm.sample_compare(cmp, uv + float2(r, r), q.z);
+    return s * 0.25;
+}
 
 struct NatureSample {
     float y;        // ground world y

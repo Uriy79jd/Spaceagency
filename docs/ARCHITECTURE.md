@@ -17,7 +17,8 @@ Engine/     GameEngine (mode routing, fixed-step loop, FrameState, UI push), Bui
 Physics/    SIM CORE: Foundation + simd only. RaptorSim, TV1Flight, FlightSim (+ CraftFlight), Craft, saves
   Propulsion/ EngineSpec (engine model), PropellantData, FlightTank (+ PropellantMassSample), Slosh, FlightSegment+Tanks
   Orbit/      orbital mechanics: CelestialBody (Earth, Moon ephemeris, gravity + J2), OrbitalElements + Kepler, SOI, ManeuverPlanner
-Parts/      part definitions, assemblies, EngineLook, procedural mesh builders (Foundation + simd)
+Parts/      part definitions, assemblies, EngineLook, procedural mesh builders, TreeAsset (.tmsh / KTX parsers) (Foundation + simd)
+Resources/  bundled art (CC0, see CREDITS.md): pad concrete textures, Trees/ (baked tree mesh + ASTC textures)
 Audio/      SynthAudio (AVAudioEngine) fed through the lock-free SynthControlBridge; UI sounds
 ```
 
@@ -164,3 +165,19 @@ inertia, slosh force); per-stage Δv / burn time come out in `FlightTelemetry.st
   (`Renderer/DebrisMesh.swift`) in the opaque pass, the fire takes `plumeLight1`, shake / boom / haptic arrive at
   d / 343 m/s. Audio is synthesized (`SynthDSP.crashVoice` via the bridge's `.boom` trigger + `fire` control).
 - Harness: `th crash` (`tools/tsr_harness/crash_tests.swift`).
+
+## Trees: one scanned tree, real geometry at every distance (`Renderer+Trees`, `Trees.metal`)
+
+- **Asset**: Poly Haven tree_small_02 (CC0, credit in `CREDITS.md`) baked offline by `Tools/TreeBake/bake_tree.py` into
+  `Resources/Trees/` (`tree_small_02.tmsh`: 4 LODs 2,977 / 1,487 / 619 / 269 tris, each with its measured geometric
+  error; `tree_bark_*.ktx`, `tree_leaves.ktx`: ASTC sRGB with a baked mip chain, leaf alpha coverage-preserved per mip).
+  Parsed by `Parts/TreeAsset.swift` (Foundation only). No billboards or impostors.
+- **Cull** (compute, before the shadow pass): `treeCullKernel` hashes every cell of the camera-centred 16 m grid (same
+  placement as before), frustum-culls it and picks the LOD by **screen-space error** (a coarser LOD only where its
+  error projects under 1 px at the current resolution / FOV), writing per-LOD instance lists + indirect arguments.
+  Neighbouring LODs dither-cross-fade; the draw-distance edge dithers out inside the haze.
+- **Shadows**: the near sun box gets the trees as casters; a cached **far tree shadow map** over the whole tree range
+  (world-anchored texels, redrawn after ~64 m of camera travel) shadows trees, terrain, grass and PBR ground out to
+  the horizon (`treeFarShadow` in ShaderCommon.h, `FrameUniforms.treeLightViewProj / treeShadow`).
+- **Fallback**: if the asset or ASTC is unavailable the old procedural `TreeMesh` + impostor path draws instead.
+- Preview without a device: `Tools/TreeBake/preview_tree.py` renders the baked tree with the shader's lighting math.
