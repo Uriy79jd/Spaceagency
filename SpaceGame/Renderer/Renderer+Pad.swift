@@ -111,9 +111,11 @@ extension Renderer {
     }
 
     func padInstancedPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = padInstancedPipelines[samples] { return p }
-        let p = makeRender("pbrVertexInstanced", "pbrFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true)
-        padInstancedPipelines[samples] = p
+        let key = mainKey(samples)
+        if let p = padInstancedPipelines[key] { return p }
+        let p = makeRender("pbrVertexInstanced", "pbrFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples,
+                           vertexDesc: true, motionTarget: builtMotion, writesMotion: true)
+        padInstancedPipelines[key] = p
         return p
     }
 
@@ -166,7 +168,8 @@ extension Renderer {
             if b.impostor && !farTower { continue }                      // far impostor replaces the lattice groups
             let model = b.mover == .none ? padModel : padModel * padMoverTransform(b.mover, fs.pad)
             let w: Float = b.kind == .deflectorSteel ? steelWet : wet
-            drawMesh(enc, b.mesh, model: model, extraZW: SIMD2<Float>(w, 0), site: dither)
+            drawMesh(enc, b.mesh, model: model, extraZW: SIMD2<Float>(w, 0), site: dither,
+                     motionKey: b.mover == .none ? nil : MotionKey.padMover + b.mover.rawValue)
         }
         guard let restore = padRestorePipeline,
               let pso = shadowPass ? padShadowPipeline() : padInstancedPipeline(samples: builtMSAA) else { return }
@@ -195,6 +198,7 @@ extension Renderer {
             du.params = Vec4(mat.metallic, mat.roughness, mat.kind.rawValue, 0)
             du.emissive = Vec4(mat.emissive, 293)
             du.extra = Vec4(dither ? -1 : 0, 0, g.wetSteel ? steelWet : wet, 0)
+            du.prevModel = padModel                         // static members: camera motion only (motion vectors)
             enc.setVertexBuffer(mesh.vertexBuffer, offset: 0, index: 0)
             enc.setVertexBuffer(g.instances, offset: 0, index: 4)
             enc.setVertexBytes(&du, length: MemoryLayout<DrawUniforms>.stride, index: 2)

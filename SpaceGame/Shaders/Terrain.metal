@@ -98,11 +98,8 @@ inline bool inBox(float3 p, float4 lo, float4 hi) {
     return lo.w > 0.5 && all(p > lo.xyz) && all(p < hi.xyz);
 }
 
-fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
-                                constant FrameUniforms& f [[buffer(1)]],
-                                constant TerrainParams& tp [[buffer(3)]],
-                                depth2d_array<float> shadowMap [[texture(0)]],
-                                texturecube<float> envMap [[texture(1)]]) {
+inline float4 terrainShade(TerrainVOut in, constant FrameUniforms& f, constant TerrainParams& tp,
+                           depth2d_array<float> shadowMap, texturecube<float> envMap) {
     // pits / trenches below the pad plane: the site meshes provide their walls and floors
     if (inBox(in.worldPos, tp.cut0Min, tp.cut0Max) || inBox(in.worldPos, tp.cut1Min, tp.cut1Max)) discard_fragment();
 
@@ -242,6 +239,17 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
     float3 hz = skyRadiance(normalize(float3(in.worldPos.x, 0.0, in.worldPos.z) + float3(0.0, 0.03, 0.0)), f.sky.x, f.sky.y, f.sky.z, f.sunDir.xyz);
     color = mix(color, hz, fogO * 0.7);
     return float4(color, 1.0);
+}
+
+fragment MotionOut terrainFragment(TerrainVOut in [[stage_in]],
+                                   constant FrameUniforms& f [[buffer(1)]],
+                                   constant TerrainParams& tp [[buffer(3)]],
+                                   depth2d_array<float> shadowMap [[texture(0)]],
+                                   texturecube<float> envMap [[texture(1)]]) {
+    MotionOut o;
+    o.color = terrainShade(in, f, tp, shadowMap, envMap);
+    if (kMotion) o.motion = motionOf(in.worldPos, in.worldPos, f);      // static ground: camera motion only
+    return o;
 }
 
 // ---- shadow casters (Renderer+Shadows, view cascades): patch depth from the sun, the pits / trenches cut out so the

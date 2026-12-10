@@ -28,6 +28,7 @@ struct OceanVOut {
     float2 xz;           // undisplaced camera-relative world (x, z): the swell phase coordinate
     float h;             // seafloor height (m, < 0 below sea level)
     float nearGrid;      // 1 = near wave grid, 0 = far patch
+    float3 prevRel [[function_constant(kMotion)]];   // last frame's surface point (previous swell), this frame's camera space
 };
 
 constant float kOceanEps = -0.1;          // PlanetSurface.oceanEps
@@ -56,6 +57,7 @@ vertex OceanVOut oceanPatchVertex(uint vid [[vertex_id]],
     o.xz = wp.xz;
     o.h = pos.w;
     o.nearGrid = 0.0;
+    if (kMotion) o.prevRel = wp;                       // far water is flat: camera motion only
     return o;
 }
 
@@ -63,7 +65,8 @@ vertex OceanVOut oceanPatchVertex(uint vid [[vertex_id]],
 vertex OceanVOut oceanGridVertex(uint vid [[vertex_id]],
                                  constant FrameUniforms& f [[buffer(1)]],
                                  constant OceanParams& op [[buffer(3)]],
-                                 constant float4* wv [[buffer(4)]]) {
+                                 constant float4* wv [[buffer(4)]],
+                                 constant float4* wvPrev [[buffer(5)]]) {   // last frame's wave table (motion vectors)
     float L = op.grid.x;
     float rings = op.grid.y;
     uint S = uint(op.grid.z);
@@ -83,8 +86,15 @@ vertex OceanVOut oceanGridVertex(uint vid [[vertex_id]],
     float spacing = max(max(2.0 * L * ring / rings, r * (2.0 * M_PI_F / float(S))), 0.25);
     float fade = (1.0 - smoothstep(op.grid.w * L, 0.92 * L, r)) * smoothstep(0.1, 4.0, -h) * op.misc.z;
     float3 dsp = psWaveDisplacement(xz, wv, int(op.wave.y), spacing) * fade;
+    float3 base = wp;
     wp += t1 * dsp.x + up * dsp.y + t2 * dsp.z;
     OceanVOut o;
+    if (kMotion) {
+        // the same water point one frame earlier: last frame's table is phased to last frame's camera, so its
+        // swell coordinate is this point's xz plus the camera's horizontal motion
+        float3 dp = psWaveDisplacement(xz + f.camDelta.xz, wvPrev, int(op.wave.y), spacing) * fade;
+        o.prevRel = base + t1 * dp.x + up * dp.y + t2 * dp.z;
+    }
     o.position = f.viewProj * float4(wp, 1.0);
     o.worldPos = wp;
     o.xz = xz;
@@ -93,10 +103,7 @@ vertex OceanVOut oceanGridVertex(uint vid [[vertex_id]],
     return o;
 }
 
-fragment float4 oceanFragment(OceanVOut in [[stage_in]],
-                              constant FrameUniforms& f [[buffer(1)]],
-                              constant OceanParams& op [[buffer(3)]],
-                              constant float4* wv [[buffer(4)]]) {
+inline float4 oceanShade(OceanVOut in, constant FrameUniforms& f, constant OceanParams& op, constant float4* wv) {
     if (in.h > kOceanEps) discard_fragment();           // land, beach, pad plane (−0.05 m): no water
     float3 wp = in.worldPos;
     float L = op.grid.x;
@@ -221,6 +228,16 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     float3 hz = skyRadiance(normalize(float3(wp.x, 0.0, wp.z) + float3(0.0, 0.03, 0.0)), f.sky.x, f.sky.y, f.sky.z, s);
     rgb = mix(rgb, hz * alpha, fogO * 0.7);
     return float4(rgb, alpha);
+}
+
+fragment MotionOut oceanFragment(OceanVOut in [[stage_in]],
+                                 constant FrameUniforms& f [[buffer(1)]],
+                                 constant OceanParams& op [[buffer(3)]],
+                                 constant float4* wv [[buffer(4)]]) {
+    MotionOut o;
+    o.color = oceanShade(in, f, op, wv);
+    if (kMotion) o.motion = motionOf(in.worldPos, in.prevRel, f);
+    return o;
 }
 
 // ---- under water: simple blue fog tint (camera below the wave surface) ----

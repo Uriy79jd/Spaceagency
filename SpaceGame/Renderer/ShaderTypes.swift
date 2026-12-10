@@ -45,7 +45,12 @@ struct FrameUniforms {
     var cascadeTexel5 = Vec4.zero
     var cascadeTexel6 = Vec4.zero
     var shadowMisc = Vec4.zero                  // x view cascade count, y PBR taps, z blend band, w dithered blend
-    var shadowSubject = Vec4.zero               // xyz subject centre (camera-relative), w slice 0 valid. Keep LAST
+    var shadowSubject = Vec4.zero               // xyz subject centre (camera-relative), w slice 0 valid
+    // temporal upscaling / motion vectors (Renderer+Upscale.swift); same order as ShaderCommon.h
+    var viewProjNoJitter = matrix_identity_float4x4   // this frame's camera-relative view-projection without the jitter
+    var prevViewProj = matrix_identity_float4x4       // last frame's unjittered view-projection on CURRENT camera-relative positions
+    var camDelta = Vec4.zero                    // xyz camera − previous camera (m), w frame dt (s)
+    var taa = Vec4.zero                         // x texture LOD bias, y 1 = temporal upscaler, zw jitter (px). Keep LAST
 
     static let shadowSlices = 7                 // SHADOW_MAX_SLICES
 
@@ -68,8 +73,9 @@ struct FrameUniforms {
     }
 }
 /// FrameUniforms is setBytes'd everywhere: it must stay under 4 KB and match ShaderCommon.h byte for byte
-/// (5 × float4x4 + 19 × float4 = 624 B, then 7 × float4x4 + 11 × float4 = 624 B for the shadow cascades → 1248 B).
-let frameUniformsExpectedSize = 1248
+/// (5 × float4x4 + 19 × float4 = 624 B, 7 × float4x4 + 11 × float4 = 624 B for the shadow cascades, 2 × float4x4 +
+/// 2 × float4 = 160 B for the temporal upscaler → 1408 B).
+let frameUniformsExpectedSize = 1408
 
 struct DrawUniforms {
     var model = matrix_identity_float4x4
@@ -78,6 +84,7 @@ struct DrawUniforms {
     var params = Vec4.zero
     var emissive = Vec4.zero
     var extra = Vec4.zero
+    var prevModel = matrix_identity_float4x4   // motion vectors (Renderer+Upscale): last frame's model in this frame's camera-relative space
 }
 
 /// Must match `FrostTank` in ShaderCommon.h (4 × float4 = 64 bytes).
@@ -246,6 +253,7 @@ struct GrassParams {
     var grid = Vec4.zero
     var blast = Vec4.zero
     var misc = Vec4.zero
+    var prev = Vec4.zero      // x previous frame's time (motion vectors)
 }
 
 struct QualityLevel {

@@ -378,6 +378,7 @@ fragment float4 compositeFragment(FSQOut in [[stage_in]],
                                   texture2d<float> hdr [[texture(0)]],
                                   texture2d<float> bloom [[texture(1)]],
                                   texture2d<float> distort [[texture(2)]],
+                                  texture2d<float> maskTex [[texture(3)]],      // render-size HDR: alpha = scene mask
                                   constant CompositeParams& c [[buffer(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     float2 uv = in.uv;
@@ -392,8 +393,9 @@ fragment float4 compositeFragment(FSQOut in [[stage_in]],
     float4 hs = hdr.sample(s, uv);
     float3 col = hs.rgb * c.p.x;
     // hdr alpha = scene mask: the Metal UI drawn into the 3-D pass (steering rings, orbit lines) clears it, so that
-    // UI never goes above SDR white on an EDR screen (pipelines: Renderer+Pipelines ring / orbit-line alpha blend)
-    float sceneMask = clamp(hs.a, 0.0, 1.0);
+    // UI never goes above SDR white on an EDR screen (pipelines: Renderer+Pipelines ring / orbit-line alpha blend).
+    // Read from the render-size image (the upscaler's output alpha is not guaranteed).
+    float sceneMask = clamp(maskTex.sample(s, uv).a, 0.0, 1.0);
     col += bloom.sample(s, uv).rgb * (c.p.y / max(c.q.x, 1.0));
     col += min(sunFlare(hdr, s, in.uv, c), float3(8.0));
     float2 vc = in.uv - 0.5;
@@ -528,4 +530,14 @@ fragment float4 temporalResolveFragment(FSQOut in [[stage_in]],
     if (any(puv < 0.0) || any(puv > 1.0)) return filt;
     float4 h = clamp(hist.sample(ls, puv), lo, hi);
     return mix(h, filt, tp.p.x);
+}
+
+// ---------------- reactive mask for the temporal upscaler (Renderer+Upscale) ----------------
+// The translucent layer (premultiplied plume / steam / plasma / crash FX, half res) flickers and moves on its own:
+// where it covers the scene the upscaler should lean on the current frame instead of the reprojected history.
+fragment float4 reactiveMaskFragment(FSQOut in [[stage_in]], texture2d<float> trans [[texture(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float4 t = trans.sample(s, in.uv);
+    float r = clamp(t.a * 1.25 + luminance(t.rgb) * 0.02, 0.0, 0.9);
+    return float4(r, r, r, r);
 }

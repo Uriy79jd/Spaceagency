@@ -164,3 +164,18 @@ inertia, slosh force); per-stage Δv / burn time come out in `FlightTelemetry.st
   (`Renderer/DebrisMesh.swift`) in the opaque pass, the fire takes `plumeLight1`, shake / boom / haptic arrive at
   d / 343 m/s. Audio is synthesized (`SynthDSP.crashVoice` via the bridge's `.boom` trigger + `fire` control).
 - Harness: `th crash` (`tools/tsr_harness/crash_tests.swift`).
+
+## Graphics: display, shadows, upscaling (gfx-hdr-csm-mfx)
+
+- **Display** (`Renderer+HDR.swift`, `Post.metal compositeFragment`): AgX (punchy, hue-keeping for saturated emission)
+  tonemaps every frame. EDR (rgba16Float drawable, extended-linear Display P3) where the screen has headroom and
+  Settings → HDR is on, except Low tier / Low Power Mode: below the knee the image equals SDR, the brightest scene
+  light is lifted toward the screen's current headroom. HDR alpha is a scene mask: Metal UI (rings, orbit lines) clears
+  it so UI stays at SDR white. MetalView configures the CAMetalLayer through `Renderer.applyDisplayMode`.
+- **Shadows** (`Renderer+Shadows.swift`, `ShaderCommon.h cascadedShadow`): depth16Unorm array, slice 0 = subject box
+  (old focus box), slices 1…6 = view cascades to 8 km on every tier (2.5 × camera height when higher), sphere-fit +
+  texel-snapped in double world coordinates, reversed depth, per-slice bias / normal offset, cached per slice, far
+  cascades staggered on Low / Medium. `FrameUniforms` carries the cascade block (mirrored, 1408 B total, asserted).
+- **Upscaling** (`Renderer+Upscale.swift`): MetalFX temporal (jitter + motion vectors from every opaque pass + reactive
+  mask; MSAA / FXAA off) → spatial → bilinear. Main-pass pipelines are keyed and specialised (`kMotion`, function
+  constant 20) by whether the targets carry the motion attachment; moving draws pass a `motionKey` to `drawMesh`.

@@ -22,6 +22,11 @@ included verbatim; where published constants or a published fit are used, the so
   Shadow Maps" (ShaderX6, 2008); the same approach is used by Godot 4.x (`RendererSceneRenderRD`, MIT) — technique
   reference only, no code taken.
 
+## Temporal upscaling (`Renderer/Renderer+Upscale.swift`)
+
+- Apple MetalFX (`MTLFXTemporalScaler` / `MTLFXSpatialScaler`), system framework.
+- Halton (2, 3) sub-pixel jitter sequence (standard TAA practice).
+
 ## Godot Engine (technique reference)
 
 Godot 4.x is used as a technique reference only (no code ported). Its licence, for completeness:

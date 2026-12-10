@@ -38,6 +38,28 @@ struct FrameUniforms {
     float4 cascadeTexel[SHADOW_MAX_SLICES];       // x world texel (m), y depth units per metre, z normal offset (m), w filter radius (texels)
     float4 shadowMisc;       // x view cascade count, y PBR taps (8 / 12 / 16), z blend band (fraction), w 1 = dithered cascade blend
     float4 shadowSubject;    // xyz subject box centre (camera-relative), w 1 = slice 0 valid
+    // ---- temporal upscaling / motion vectors (Renderer+Upscale.swift). Appended after shadowSubject. ----
+    float4x4 viewProjNoJitter;   // this frame's camera-relative view-projection WITHOUT the sub-pixel jitter
+    float4x4 prevViewProj;       // last frame's unjittered view-projection, applied to CURRENT camera-relative positions
+    float4 camDelta;             // xyz camera − previous camera (world m), w frame dt (s)
+    float4 taa;                  // x texture LOD bias (log2 render / output), y 1 = temporal upscaler on, zw jitter (px)
+};
+
+// Motion vectors (main pass colour 1, rg16Float, only when the temporal upscaler runs: pipelines are specialised with
+// kMotion = true then). Convention (MetalFX motionVectorScale = render size): previous uv − current uv, uv y down.
+constant bool kMotion [[function_constant(20)]];
+inline float2 motionUV(float4 curClip, float4 prevClip) {
+    if (prevClip.w <= 1e-5 || curClip.w <= 1e-5) return float2(0.0);
+    float2 c = curClip.xy / curClip.w, p = prevClip.xy / prevClip.w;
+    return (p - c) * float2(0.5, -0.5);
+}
+/// Motion of a camera-relative point whose previous position (in the CURRENT camera-relative frame) is `prevRel`.
+inline float2 motionOf(float3 curRel, float3 prevRel, constant FrameUniforms& f) {
+    return motionUV(f.viewProjNoJitter * float4(curRel, 1.0), f.prevViewProj * float4(prevRel, 1.0));
+}
+struct MotionOut {
+    float4 color [[color(0)]];
+    float2 motion [[color(1), function_constant(kMotion)]];
 };
 // Depth buffer convention: REVERSED-Z with an infinite far plane (1 = near, 0 = infinitely far / nothing drawn).
 
@@ -48,6 +70,7 @@ struct DrawUniforms {
     float4 params;           // metallic, roughness, kind, highlight
     float4 emissive;         // rgb emissive, w nozzle wall temperature K
     float4 extra;            // x ghost, y thrust fraction
+    float4x4 prevModel;      // last frame's model, in THIS frame's camera-relative space (motion vectors; = model when static)
 };
 
 // Cryogenic tank frost of one draw (PBR fragment buffer 3; TankFrost.swift → GameEngine+Frost → Renderer). Heights `s`

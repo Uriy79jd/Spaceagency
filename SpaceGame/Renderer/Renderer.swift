@@ -10,6 +10,7 @@ import Metal
 import MetalKit
 import simd
 import QuartzCore
+import MetalFX
 
 /// Forward PBR renderer: shadow map (cached while nothing moves) → MSAA HDR scene (sky, PBR) → SSAO →
 /// GPU particle simulation (compute) → HALF-RES translucent layer (volumetric plume + particles) → upsample onto
@@ -228,6 +229,29 @@ final class Renderer: NSObject, MTKViewDelegate {
     var edrActive = false
     var edrHeadroom: Float = 1
 
+    // MetalFX upscaling + motion vectors (Renderer+Upscale)
+    var upscaleMode: UpscaleMode = .none
+    var temporalScaler: MTLFXTemporalScaler?
+    var spatialScaler: MTLFXSpatialScaler?
+    var motionTex: MTLTexture?                 // render size, rg16Float: main-pass colour 1
+    var reactiveTex: MTLTexture?               // render size, r8Unorm: translucent coverage
+    var upscaled: MTLTexture?                  // native size, rgba16Float: what the composite reads
+    var reactivePipeline: MTLRenderPipelineState?
+    /// The current targets carry the motion attachment (main-pass pipelines are keyed and specialised by it).
+    var builtMotion = false
+    var motionPrevModels: [Int: float4x4] = [:]
+    var motionCurModels: [Int: float4x4] = [:]
+    /// translation(previous camera − camera): last frame's camera-relative models → this frame's camera space
+    var motionCamShift = matrix_identity_float4x4
+    var prevViewProjNoJitter = matrix_identity_float4x4
+    var upscaleReset = true
+    var lastUpscaleWarp: Double = 1
+    var lastUpscaleMounted = false
+    var lastUpscaleForward = Vec3(0, 0, -1)
+    var lastUpscaleFovY: Float = 0
+    var prevNatureTime: Float = 0              // grass / tree sway time last frame
+    var prevOceanWaves: [SIMD4<Float>] = []    // ocean wave table last frame
+
     /// Optional features switched off because a resource failed to build (logged once each). Read on the main
     /// thread only (setup / draw).
     var disabledFeatures: Set<String> = []
@@ -268,6 +292,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         vd.layouts[0].stride = MemoryLayout<Vertex>.stride
         vertexDescriptor = vd
         super.init()
+        upscaleMode = chooseUpscaler()                 // MetalFX temporal → spatial → none (Renderer+Upscale)
         view.device = device
         view.colorPixelFormat = .bgra8Unorm
         view.depthStencilPixelFormat = .invalid
@@ -351,12 +376,15 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         // ---------- uniforms ----------
         let aspect = Float(size.width / size.height)
-        let proj = engine.camera.projection(aspect: aspect)
+        let projBase = engine.camera.projection(aspect: aspect)
+        let jitter = frameJitter()                     // temporal upscaler: Halton sub-pixel offset (Renderer+Upscale)
+        let proj = Renderer.jittered(projBase, jitter: jitter, width: hdr.width, height: hdr.height)
         let viewM = fs.view
         var fu = FrameUniforms()
         fu.view = viewM
         fu.proj = proj
         fu.viewProj = proj * viewM
+        fu.viewProjNoJitter = projBase * viewM
         fu.invViewProj = fu.viewProj.inverse
         fu.cameraWorld = Vec4(fs.cameraWorld.float, 1)
         let lightDir = Renderer.sunDirection                     // the one sun: key light, sky, env, flare
@@ -434,6 +462,16 @@ final class Renderer: NSObject, MTKViewDelegate {
         let camJump = simd_length(camDeltaD) > 60          // site switch / reset: drop history
         if camJump { cloudHistoryValid = false; transHistoryValid = false }
         let camDelta = Vec3(Float(camDeltaD.x), Float(camDeltaD.y), Float(camDeltaD.z))
+        // motion vectors: last frame's unjittered view-projection applied to THIS frame's camera-relative positions
+        let resetHistory = shouldResetHistory(fs: fs, camJump: camJump, view: viewM, proj: projBase)
+        if resetHistory || frameIndex == 0 { prevViewProjNoJitter = fu.viewProjNoJitter; motionPrevModels.removeAll() }
+        fu.prevViewProj = prevViewProjNoJitter * float4x4(translation: camDelta)
+        motionCamShift = float4x4(translation: -camDelta)
+        fu.camDelta = Vec4(camDelta, frameDt)
+        fu.taa = Vec4(textureLODBias(), temporalActive ? 1 : 0, jitter.x, jitter.y)
+        let natureTime = Float(fs.time.truncatingRemainder(dividingBy: 1000))
+        let natureTimePrev: Float = resetHistory ? natureTime : prevNatureTime
+        defer { prevViewProjNoJitter = fu.viewProjNoJitter; prevNatureTime = natureTime; endMotionFrame() }
         let pvp = prevViewProj
         defer { prevViewProj = fu.viewProj; prevCamWorld = fs.cameraWorld }
         let hi = histIndex, hiPrev = 1 - histIndex
@@ -515,6 +553,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         mp.colorAttachments[0].loadAction = .clear
         mp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        if builtMotion, let mt = motionTex {                 // temporal upscaler: colour 1 = motion (Renderer+Upscale)
+            mp.colorAttachments[1].texture = mt
+            mp.colorAttachments[1].loadAction = .clear
+            mp.colorAttachments[1].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+            mp.colorAttachments[1].storeAction = .store
+        }
         mp.depthAttachment.loadAction = .clear
         mp.depthAttachment.clearDepth = 0              // reversed-Z: 0 = infinitely far
         var oceanFrame: OceanParams? = nil             // set by the ocean pass; drives the under-water fog
@@ -560,6 +604,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                                                 pixelAngle: pixAng)
                     var waveTable = PlanetOcean.waves(camera: fs.cameraWorld, time: fs.oceanTime)
                     let waveBytes = waveTable.count * MemoryLayout<SIMD4<Float>>.stride
+                    // motion vectors: last frame's table (same size), or this one after a reset
+                    var wavePrev = prevOceanWaves.count == waveTable.count && !resetHistory ? prevOceanWaves : waveTable
+                    prevOceanWaves = waveTable
                     oceanFrame = op
                     enc.setRenderPipelineState(ppso)
                     enc.setCullMode(.none)                       // seen from below when the camera is under water
@@ -569,6 +616,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     enc.setFragmentBytes(&op, length: MemoryLayout<OceanParams>.stride, index: 3)
                     enc.setVertexBytes(&waveTable, length: waveBytes, index: 4)
                     enc.setFragmentBytes(&waveTable, length: waveBytes, index: 4)
+                    enc.setVertexBytes(&wavePrev, length: waveBytes, index: 5)
                     for it in wet {
                         var od = OceanDraw(offset: it.draw.offset, centre: SIMD4<Float>(it.centre, 0), edges: it.draw.edges)
                         enc.setVertexBuffer(it.buffer, offset: 0, index: 0)
@@ -598,7 +646,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let impW = fs.impingement + fs.cameraWorld.float
                 var gpar = GrassParams(grid: Vec4(c.x, c.y, cell, Float(n)),
                                        blast: Vec4(impW.x, impW.z, Float(pl.wallJetRadius), Float(pl.groundFactor) * Float(pl.active)),
-                                       misc: Vec4(Float(fs.time.truncatingRemainder(dividingBy: 1000)), fs.wind.x, fs.wind.z, impW.y))
+                                       misc: Vec4(natureTime, fs.wind.x, fs.wind.z, impW.y),
+                                       prev: Vec4(natureTimePrev, 0, 0, 0))
                 enc.setRenderPipelineState(gp)
                 enc.setCullMode(.none)
                 enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
@@ -615,6 +664,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             if treesOn, let tm = treeMesh, let tp = treePipeline(samples: msaa), let ip = treeImpostorPipeline(samples: msaa) {
                 var near = treeGrid.near
                 var far = treeGrid.far
+                near.lod.w = natureTimePrev                      // motion vectors: sway one frame earlier (Trees.metal)
+                far.lod.w = natureTimePrev
                 enc.setCullMode(.none)
                 enc.setRenderPipelineState(tp)
                 enc.setVertexBuffer(tm.vertexBuffer, offset: 0, index: 0)
@@ -937,6 +988,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.endEncoding()
         }
 
+        // ---------- MetalFX: render-size HDR (+ depth, motion, reactive) → native-size HDR (Renderer+Upscale) ----------
+        if temporalActive { encodeReactive(cb, trans: transOut) }
+        let sceneTex = encodeUpscale(cb, color: hdr, depth: depth, jitter: jitter, reset: resetHistory)
+
         // ---------- auto exposure (metered from the HDR image; read back next frame) ----------
         let measured = max(lumBuffer.contents().load(as: Float.self), 1e-4)
         let targetExp = clampf((fs.outdoor ? 0.19 : 0.16) / measured, 0.04, 2.2)
@@ -994,7 +1049,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         // FXAA needs both the LDR composite and the FXAA pass; without either, composite straight to the drawable
         let useFXAA = (q.fxaa || isSimulator) && compositePipeline != nil && fxaaPipeline != nil
-            && drawableFormat == Renderer.sdrDrawableFormat
+            && drawableFormat == Renderer.sdrDrawableFormat && !temporalActive     // the temporal upscaler anti-aliases
         if useFXAA {
             var sdr = cpar
             sdr.s.x = 0
@@ -1004,9 +1059,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             cp.colorAttachments[0].storeAction = .store
             if let pso = compositePipeline, let enc = cb.makeRenderCommandEncoder(descriptor: cp) {
                 enc.setRenderPipelineState(pso)
-                enc.setFragmentTexture(hdr, index: 0)
+                enc.setFragmentTexture(sceneTex, index: 0)
                 enc.setFragmentTexture(bloomTex, index: 1)
                 enc.setFragmentTexture(distort, index: 2)
+                enc.setFragmentTexture(hdr, index: 3)
                 enc.setFragmentBytes(&sdr, length: MemoryLayout<CompositeParams>.stride, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 enc.endEncoding()
@@ -1024,9 +1080,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                     enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 } else if let pso = drawablePipeline(for: drawableFormat) {
                     enc.setRenderPipelineState(pso)
-                    enc.setFragmentTexture(hdr, index: 0)
+                    enc.setFragmentTexture(sceneTex, index: 0)
                     enc.setFragmentTexture(bloomTex, index: 1)
                     enc.setFragmentTexture(distort, index: 2)
+                    enc.setFragmentTexture(hdr, index: 3)
                     enc.setFragmentBytes(&cpar, length: MemoryLayout<CompositeParams>.stride, index: 0)
                     enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 }

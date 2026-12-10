@@ -42,7 +42,7 @@ extension Renderer {
     func drawMesh(_ enc: MTLRenderCommandEncoder, _ m: GPUMesh, model: float4x4, highlight: Float = 0, ghost: Bool = false,
                           wallTemp: Float = 293, materialOverride: Material? = nil, combustion: Float = 0,
                           extraZW: SIMD2<Float> = .zero, site: Bool = false, propellant: Propellant = .methalox,
-                          frost: FrostDraw? = nil, xray: Float = 0, xrayBack: Bool = false) {
+                          frost: FrostDraw? = nil, xray: Float = 0, xrayBack: Bool = false, motionKey: Int? = nil) {
         let mat = materialOverride ?? m.material
         var du = DrawUniforms()
         du.model = model
@@ -55,6 +55,8 @@ extension Renderer {
         // x-ray hull (builder tanks, PBR.metal): 2 + fade on front faces, 4 + fade on the back-face sub-pass
         let xr: Float = xray > 0 ? (xrayBack ? 4 : 2) + min(xray, 1) : 0
         du.extra = Vec4(xray > 0 ? xr : (ghost ? 1 : (site ? -1 : 0)), combustion, extraZW.x, extraZW.y)
+        // motion vectors (Renderer+Upscale): keyed draws move; the rest are static (camera motion only)
+        du.prevModel = motionPrevModel(motionKey, model)
         enc.setVertexBuffer(m.vertexBuffer, offset: 0, index: 0)
         enc.setVertexBytes(&du, length: MemoryLayout<DrawUniforms>.stride, index: 2)
         enc.setFragmentBytes(&du, length: MemoryLayout<DrawUniforms>.stride, index: 2)
@@ -122,11 +124,12 @@ extension Renderer {
             } else if idx == iStackRvac {
                 liner = EngineLook.bell(.raptor3Vac).liner
             }
+            let mk = MotionKey.stack + idx
             for m in ms where (!shadowPass || m.castsShadow) {
                 if liner == .zero {
-                    drawMesh(enc, m, model: model, frost: frost)
+                    drawMesh(enc, m, model: model, frost: frost, motionKey: mk)
                 } else {
-                    drawMesh(enc, m, model: model, wallTemp: glow.x, combustion: glow.y, extraZW: liner)
+                    drawMesh(enc, m, model: model, wallTemp: glow.x, combustion: glow.y, extraZW: liner, motionKey: mk)
                 }
             }
             if twoSided && !shadowPass { enc.setCullMode(.back) }
@@ -135,7 +138,7 @@ extension Renderer {
             for (m, twoSided, frosted) in tv1Meshes {
                 if twoSided && !shadowPass { enc.setCullMode(.none) }
                 drawMesh(enc, m, model: vm, extraZW: frosted ? SIMD2<Float>(1, fs.vehicleFrost) : .zero,
-                         frost: frosted && !shadowPass ? fs.vehicleFrostDraw : nil)
+                         frost: frosted && !shadowPass ? fs.vehicleFrostDraw : nil, motionKey: MotionKey.tv1)
                 if twoSided && !shadowPass { enc.setCullMode(.back) }
             }
         }
@@ -146,7 +149,7 @@ extension Renderer {
                 defer { if inner && !shadowPass { enc.setCullMode(.back) } }
                 drawMesh(enc, m, model: gimballed ? gim : fixed, highlight: fs.engineHighlight, ghost: fs.engineGhost, wallTemp: fs.wallTemp,
                          combustion: Float(fs.plume.brightness) + Float(fs.plume.flash), extraZW: standLook.bell.liner,
-                         propellant: standLook.model.propellant)
+                         propellant: standLook.model.propellant, motionKey: gimballed ? MotionKey.standGimbal : MotionKey.standFixed)
             }
         }
         // gimbal actuators: housing fixed to the stand, polished rod to the engine
@@ -245,8 +248,9 @@ extension Renderer {
     /// Builder parts (in the bay, or a builder craft in flight) + the weld flash rings.
     private func drawCraft(_ enc: MTLRenderCommandEncoder, fs: FrameState, shadowPass: Bool) {
         guard !fs.craftDraws.isEmpty || !fs.welds.isEmpty else { return }
-        for d in fs.craftDraws {
+        for (ci, d) in fs.craftDraws.enumerated() {
             if shadowPass && d.ghost { continue }
+            let mk = MotionKey.craft + ci
             if !shadowPass && d.xray > 0.002 { continue }          // see-through tanks: drawCraftXray, after the sky
             let list = craftMeshList(d)
             let em: EngineModel = d.part.engine ?? .raptor3
@@ -256,9 +260,9 @@ extension Renderer {
                 if twoSided && !shadowPass { enc.setCullMode(.none) }
                 if d.part.kind == .engine {
                     drawMesh(enc, m, model: d.model, highlight: hl, ghost: d.ghost, wallTemp: d.glow.x, combustion: d.glow.y, extraZW: liner,
-                             propellant: em.propellant)
+                             propellant: em.propellant, motionKey: mk)
                 } else {
-                    drawMesh(enc, m, model: d.model, highlight: hl, ghost: d.ghost, frost: shadowPass ? nil : d.frostDraw)
+                    drawMesh(enc, m, model: d.model, highlight: hl, ghost: d.ghost, frost: shadowPass ? nil : d.frostDraw, motionKey: mk)
                 }
                 if twoSided && !shadowPass { enc.setCullMode(.back) }
             }
@@ -289,7 +293,7 @@ extension Renderer {
 
     /// Crash debris (Renderer/DebrisMesh.swift unit meshes, scaled per piece): hot pieces glow in patches.
     private func drawDebris(_ enc: MTLRenderCommandEncoder, fs: FrameState, shadowPass: Bool) {
-        for d in fs.debrisDraws {
+        for (di, d) in fs.debrisDraws.enumerated() {
             var entry = debrisMeshes[d.kind]
             if entry == nil {
                 let (data, mat, twoSided) = DebrisMesh.build(d.kind)
@@ -300,7 +304,7 @@ extension Renderer {
             }
             guard let (m, twoSided) = entry else { continue }
             if twoSided && !shadowPass { enc.setCullMode(.none) }
-            drawMesh(enc, m, model: d.model, wallTemp: d.wallTemp)
+            drawMesh(enc, m, model: d.model, wallTemp: d.wallTemp, motionKey: MotionKey.debris + di)
             if twoSided && !shadowPass { enc.setCullMode(.back) }
         }
     }
