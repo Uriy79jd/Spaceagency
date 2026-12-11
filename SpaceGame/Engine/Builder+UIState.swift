@@ -45,6 +45,7 @@ extension Builder {
         u.launchProblem = CraftFlightPlan.problem(craft)
         u.preflight = CraftFlightPlan.preflight(craft)
         u.catchPlan = craft.towerCatchPlan()
+        u.heatShield = craft.heatShield
         u.cutaway = cutaway
         u.deployPreview = deployPreview
         for st in stats.stages {

@@ -303,7 +303,7 @@ class Part:
     @property
     def cabinDecks(self): return max(1, int((self.height * 0.78 - self.cabinFloorBase) / 2.45))
 
-def tank(p):
+def tank(p, cover=None):
     r = p.radius; a, h, f = p.aftSkirt, p.height, p.forwardSkirt
     top = a + h + f
     segs = max(32, min(128, int(r * 26)))
@@ -332,6 +332,7 @@ def tank(p):
             for kk, x in enumerate((-0.36, 0.36)):
                 fittings = add(fittings, tube([V(x * r / 2.9, 0.6, r + 0.06), V(x * r / 2.9, top * 0.5, r + 0.06), V(x * r / 2.9, top - 0.3, r + 0.06)],
                                               0.045 - kk * 0.01, 10, 4))
+        if cover is not None: fittings = add(empty(), fittings, Rot((0, 1, 0), PI / 2 - (cover.azimuth + PI)))
     skinMat = {"methalox": cryoSteel, "kerolox": whitePaintC, "hydrolox": sofi}[p.propellant]
     return P(("tankSkin", skin, skinMat), ("tankWelds", welds, weld if p.propellant == "methalox" else skinMat),
              ("tankAft", dark, heatShield), ("tankFittings", fittings, stainlessDark))
@@ -825,3 +826,177 @@ def rcsStyled(style):
         L = 0.16
         noz = add(noz, smallBell(0.028, 0.07, L), T(np.asarray(pos) - ex * L) @ yTo(ex))
     return P(("rcsCowl", body, whitePaintC), ("rcsHeater", trim, mli), ("rcsNozzles", noz, darkSteelM))
+
+# ---------------------------------------------------------------- one-side heat shield tiles + body flap (CraftTileMesh)
+tileBlack = MAT((0.032, 0.032, 0.035), 0.0, 0.74, "paint")
+tileFresh = MAT((0.058, 0.057, 0.060), 0.0, 0.66, "paint")
+TILE_SIZE = 0.32
+TILE_PITCH = 1.5 * TILE_SIZE
+
+def ogive(R, L, cyl, tip):
+    rho = (R * R + L * L) / (2 * R)
+    og = lambda x: math.sqrt(max(rho * rho - x * x, 0)) + R - rho
+    xCut = L
+    for i in range(301):
+        x = L * i / 300
+        if og(x) <= tip: xCut = x; break
+    capH = L - xCut
+    prof = [(tip * math.sin(i / 4 * PI / 2), cyl + xCut + capH * math.cos(i / 4 * PI / 2)) for i in range(5)]
+    prof += [(og(xCut * (1 - i / 24)), cyl + xCut * (1 - i / 24)) for i in range(1, 25)]
+    return prof + [(R, 0.0)]
+
+def nose(p):
+    R, L = p.radius, p.height
+    prof = ogive(R, L, 0, min(0.25, R * 0.08)); segs = max(32, min(128, int(R * 26)))
+    skin = lathe(prof, segs); dark = lathe([(R - 0.04, 0), (0, 0.0)], segs)
+    return P(("noseSkin", skin, stainless), ("noseBase", dark, heatShield))
+
+class TileCover:
+    def __init__(self, azimuth, arc=PI, rowPhase=0.0): self.azimuth, self.arc, self.rowPhase = azimuth, arc, rowPhase
+    @property
+    def flapFace(self): return 1.0 if math.sin(self.azimuth) >= 0 else -1.0
+
+def tileProfile(p):
+    R = p.radius
+    if p.kind == "tank": return [(R, 0.0), (R, p.top)]
+    if p.kind in ("interstage", "decoupler"): return [(R, 0.0), (R, p.height)]
+    if p.kind == "noseCone":
+        og = ogive(R, p.height, 0, min(0.25, R * 0.08))
+        return [q for q in reversed(og) if q[0] >= 0.22 * R]
+    return []
+
+def tileKeepOut(p):
+    r = p.radius
+    if p.kind == "tank" and r > 0.8 and p.top > 3:
+        rw = min(0.34, r * 0.1)
+        return [(getattr(p, "raceway", PI / 2), max(rw / 2 + 0.07, 0.124 * r + 0.06 if r > 1.5 else 0) + 0.06, p.top)]
+    if p.kind == "noseCone" and r > 2: return [(0.0, 0.14, p.height * 0.45), (PI, 0.14, p.height * 0.45)]
+    return []
+
+def tileHash(k, j):
+    h = ((k * 73856093) & 0xFFFFFFFF) ^ ((j * 19349663) & 0xFFFFFFFF)
+    h = ((h ^ (h >> 13)) * 1274126177) & 0xFFFFFFFF
+    h ^= h >> 16
+    return (h & 0xFFFF) / 65536
+
+class _Acc:
+    def __init__(self): self.P, self.N, self.I = [], [], []
+    def v(self, p, n): self.P.append(p); self.N.append(n); return len(self.P) - 1
+    def tri(self, a, b, c, facing):
+        e1 = np.subtract(self.P[b], self.P[a]); e2 = np.subtract(self.P[c], self.P[a])
+        self.I.append((a, b, c) if np.dot(np.cross(e1, e2), facing) >= 0 else (a, c, b))
+    def mesh(self): return G.mk(self.P, self.N, self.I) if self.I else empty()
+
+def _hexTile(acc, pt, tg, nm, theta, a):
+    gap, h1, h0 = 0.93, 0.042, 0.004
+    def at(du, dv, h):
+        r = pt[0] + dv * tg[0]; y = pt[1] + dv * tg[1]; th = theta + du / max(pt[0], 0.2)
+        return np.array(((r + h * nm[0]) * math.cos(th), y + h * nm[1], (r + h * nm[0]) * math.sin(th)))
+    def normal(du):
+        th = theta + du / max(pt[0], 0.2)
+        return norm(np.array((nm[0] * math.cos(th), nm[1], nm[0] * math.sin(th))))
+    nC = normal(0); c0 = acc.v(at(0, 0, h1), nC)
+    corners = [(math.cos(math.radians(30 + 60 * c)) * a * gap, math.sin(math.radians(30 + 60 * c)) * a * gap) for c in range(6)]
+    top = [acc.v(at(du * 0.96, dv * 0.96, h1), normal(du)) for du, dv in corners]
+    for c in range(6): acc.tri(c0, top[c], top[(c + 1) % 6], nC)
+    ring = []
+    for du, dv in corners:
+        side = norm(norm(at(du, dv, h1) - at(0, 0, h1)) * 0.8 + normal(du) * 0.6)
+        ring.append((acc.v(at(du * 0.96, dv * 0.96, h1), side), acc.v(at(du, dv, h0), side)))
+    for c in range(6):
+        (i0, i0b), (i1, i1b) = ring[c], ring[(c + 1) % 6]
+        mu = (corners[c][0] + corners[(c + 1) % 6][0]) / 2; mv = (corners[c][1] + corners[(c + 1) % 6][1]) / 2
+        f = norm(at(mu, mv, h1) - at(0, 0, h1))
+        acc.tri(i0, i0b, i1, f); acc.tri(i1, i0b, i1b, f)
+
+def tiles(p, cover):
+    prof = tileProfile(p)
+    if len(prof) < 2: return []
+    a = TILE_SIZE
+    prof = [np.array(q, float) for q in prof]
+    cum = [0.0]
+    for i in range(1, len(prof)): cum.append(cum[-1] + np.linalg.norm(prof[i] - prof[i - 1]))
+    total = cum[-1]; pitch = 1.5 * a; width = math.sqrt(3) * a
+    s0 = prof[0][1] + cover.rowPhase
+    kLo, kHi = int(math.floor(s0 / pitch)) - 1, int(math.ceil((s0 + total) / pitch)) + 1
+    keep = tileKeepOut(p)
+    centre, half = cover.azimuth, cover.arc / 2
+    dark, fresh = _Acc(), _Acc()
+    for k in range(kLo, kHi + 1):
+        s = k * pitch + pitch / 2 - s0
+        if s < 0 or s >= total: continue
+        i = 0
+        while i < len(prof) - 2 and cum[i + 1] < s: i += 1
+        seg = prof[i + 1] - prof[i]; segL = max(cum[i + 1] - cum[i], 1e-5)
+        pt = prof[i] + seg * ((s - cum[i]) / segL); tg = seg / segL; nm = np.array((tg[1], -tg[0]))
+        if pt[0] <= 0.2: continue
+        odd = 0.5 if k % 2 == 1 else 0.0
+        dth = width / pt[0]; room = half - 0.5 * width / pt[0]
+        if room < 0: continue
+        for j in range(int(math.ceil(-room / dth - odd)), int(math.floor(room / dth - odd)) + 1):
+            th = centre + (j + odd) * dth
+            if any(pt[1] < ky and abs(math.remainder(th - kt, 2 * PI)) * pt[0] < kh + 0.5 * width for kt, kh, ky in keep): continue
+            _hexTile(fresh if tileHash(k, j) < 0.12 else dark, pt, tg, nm, centre + (j + odd) * dth, a)
+    return [("tiles", dark.mesh(), tileBlack), ("tilesFresh", fresh.mesh(), tileFresh)]
+
+def flapOutline(p):
+    S, L = max(p.diameter, 0.6), max(p.height, 1.0)
+    return [(0.28, 0.0), (S, L * 0.12), (S, L * 0.80), (0.28, L)]
+
+def _slab(acc, ol, thick):
+    for side in (1.0, -1.0):
+        ids = [acc.v((q[0], q[1], side * thick(q[0]) / 2), (0, 0, side)) for q in ol]
+        for i in range(1, len(ol) - 1): acc.tri(ids[0], ids[i], ids[i + 1], (0, 0, side))
+    cx = np.mean(np.array(ol), 0)
+    for i in range(len(ol)):
+        a, b = np.array(ol[i]), np.array(ol[(i + 1) % len(ol)]); e = b - a
+        n = np.array((e[1], -e[0]))
+        if np.dot(n, (a + b) / 2 - cx) < 0: n = -n
+        n = norm(n); nn = (n[0], n[1], 0.0)
+        ids = [acc.v((q[0], q[1], s * thick(q[0]) / 2), nn) for q in (a, b) for s in (1, -1)]
+        acc.tri(ids[0], ids[1], ids[2], nn); acc.tri(ids[2], ids[1], ids[3], nn)
+
+def flap(p, cover=None):
+    L = max(p.height, 1.0); ol = flapOutline(p)
+    tRoot, tTip = 0.24, 0.12
+    thick = lambda x: tRoot + (tTip - tRoot) * clampf((x - ol[0][0]) / max(ol[1][0] - ol[0][0], 0.1), 0, 1)
+    body = _Acc(); _slab(body, ol, thick)
+    spine = add(empty(), cylinder(0.13, L * 0.96, 16), T((0.14, L / 2, 0)))
+    y = 0.5
+    while y < L - 0.4: spine = add(spine, box((0.24, 0.16, 0.2)), T((0.22, y, 0))); y += 1.4
+    cover_m = add(empty(), box((0.1, L * 0.5, 0.7)), T((0.05, L * 0.5, 0)))
+    out = [("flapBody", body.mesh(), stainless), ("flapSpine", spine, darkSteelM), ("mount", cover_m, stainless)]
+    if cover is not None:
+        a = TILE_SIZE; pitch = 1.5 * a; width = math.sqrt(3) * a; face = cover.flapFace
+        olA = np.array(ol); cx = olA.mean(0)
+        edges = []
+        for i in range(len(ol)):
+            p0, p1 = olA[i], olA[(i + 1) % len(ol)]; e = norm(p1 - p0); n = np.array((e[1], -e[0]))
+            if np.dot(n, cx - p0) < 0: n = -n
+            edges.append((p0, n))
+        inside = lambda q: all(np.dot(q - p0, n) >= a * 0.95 for p0, n in edges)
+        yMax, xMin, xMax = olA[:, 1].max(), olA[:, 0].min(), olA[:, 0].max()
+        dark, fresh = _Acc(), _Acc()
+        for k in range(int(math.floor(cover.rowPhase / pitch)) - 1, int(math.ceil((cover.rowPhase + yMax) / pitch)) + 2):
+            yy = k * pitch + pitch / 2 - cover.rowPhase; odd = 0.5 if k % 2 == 1 else 0.0; j = 0
+            while True:
+                x = xMin + width * (j + 0.5 + odd)
+                if x > xMax: break
+                j += 1
+                if not inside(np.array((x, yy))): continue
+                acc = fresh if tileHash(k, j) < 0.12 else dark
+                z0, z1 = face * (thick(x) / 2 + 0.004), face * (thick(x) / 2 + 0.042); n = np.array((0, 0, face), float)
+                c0 = acc.v((x, yy, z1), n)
+                cs = [np.array((x + math.cos(math.radians(30 + 60 * c)) * a * 0.93, yy + math.sin(math.radians(30 + 60 * c)) * a * 0.93, 0)) for c in range(6)]
+                top = [acc.v((q[0], q[1], z1), n) for q in cs]
+                for c in range(6): acc.tri(c0, top[c], top[(c + 1) % 6], n)
+                ring = []
+                for q in cs:
+                    o = norm(np.array((q[0] - x, q[1] - yy, 0)) * 0.8 + n * 0.6)
+                    ring.append((acc.v((q[0], q[1], z1), o), acc.v((q[0], q[1], z0), o)))
+                for c in range(6):
+                    (i0, i0b), (i1, i1b) = ring[c], ring[(c + 1) % 6]
+                    mid = (cs[c] + cs[(c + 1) % 6]) / 2; f = norm(np.array((mid[0] - x, mid[1] - yy, 0)))
+                    acc.tri(i0, i0b, i1, f); acc.tri(i1, i0b, i1b, f)
+        out += [("flapTiles", dark.mesh(), tileBlack), ("flapTilesFresh", fresh.mesh(), tileFresh)]
+    return out

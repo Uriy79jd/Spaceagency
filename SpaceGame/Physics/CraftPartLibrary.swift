@@ -15,6 +15,8 @@
 //   antenna     diameter = dish diameter
 //   crewCabin   diameter × height of the pressurised cabin (decks every ~2.6 m)
 //   satBus      diameter × height of the bus
+//   flap        diameter = span (out from the hull), height = length along the hull; a plate in the radial–axial
+//               plane hinged on the skin (HeatShield.swift)
 
 import Foundation
 import simd
@@ -30,18 +32,19 @@ extension CraftPartKind {
         case .window: return "Window"
         case .satBus: return "Satellite bus"
         case .antenna: return "Antenna dish"
+        case .flap: return "Body flap"
         default: return rawValue
         }
     }
     /// Parts that sit flush on the parent's skin (their frame starts at the skin, +X outward).
     var flushMount: Bool {
         switch self {
-        case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna: return true
+        case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna, .flap: return true
         default: return false
         }
     }
     /// Parts that move (deploy / track): drawn with CraftArticulation, driven by GameEngine.partDeploy.
-    var articulated: Bool { self == .gridFin || self == .landingLeg || self == .solarArray }
+    var articulated: Bool { self == .gridFin || self == .landingLeg || self == .solarArray || self == .flap }
 }
 
 extension CraftPart {
@@ -82,6 +85,7 @@ extension CraftPart {
         case .solarArray: return 0.6
         case .window: return 0.08
         case .antenna: return 0.7 + 0.25 * diameter
+        case .flap: return diameter
         default: return radius
         }
     }
@@ -110,6 +114,9 @@ extension CraftPart {
             return 230 * Double.pi * r * r * height + 60                // avionics, wheels, batteries, structure
         case .antenna:
             return 14 * Double.pi * r * r + 25
+        case .flap:
+            // stainless skin over ribs ~55 kg per m² of planform, hinge fitting and electric actuator ~300 kg
+            return 55 * diameter * height + 300
         default:
             return 100
         }
@@ -126,6 +133,7 @@ extension CraftPart {
         case .window: return CraftPart(id: 0, kind: .window, diameter: 0.8, height: 0.2)
         case .satBus: return CraftPart(id: 0, kind: .satBus, diameter: 1.8, height: 1.6)
         case .antenna: return CraftPart(id: 0, kind: .antenna, diameter: 1.4, height: 0.6)
+        case .flap: return CraftPart(id: 0, kind: .flap, diameter: 3.0, height: 8.0)
         default: return CraftPart(id: 0, kind: kind)
         }
     }

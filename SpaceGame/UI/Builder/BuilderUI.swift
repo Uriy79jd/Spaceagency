@@ -31,6 +31,8 @@ struct TrayItem: Identifiable {
     var engine: EngineModel = .raptor3
     var propellant: Propellant = .methalox
     var rcsStyle: RCSStyle? = nil
+    /// The Heat tiles tool (not a part): tap = tile the side facing the camera, drag onto a part = tile that side.
+    var heatTiles = false
     let name: String
     let tip: String
 }

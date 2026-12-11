@@ -19,7 +19,7 @@ import Foundation
 /// Live state of a deployable part's moving pieces.
 struct PartArticulation {
     var deploy: Float = 0          // 0 stowed … 1 deployed
-    var track: Float = 0           // solar arrays: wing angle about the boom (Sun pointing); grid fins: deflection
+    var track: Float = 0           // solar arrays: wing angle about the boom (Sun pointing); flaps: deflection
 }
 
 enum CraftArticulation {
@@ -63,6 +63,11 @@ enum CraftArticulation {
                 return move * aim(pivot: kneeRest, from: anchor - kneeRest, to: anchor - knee)
             }
             return matrix_identity_float4x4
+        case .flap:
+            // body flap: plate, spine and its tiles turn about the hinge line (x 0.14, along y); track = deflection
+            guard name.hasPrefix("flap") else { return matrix_identity_float4x4 }
+            let pivot = Vec3(0.14, 0, 0)
+            return float4x4(translation: pivot) * float4x4(rotationAxis: Vec3(0, 1, 0), angle: a.track) * float4x4(translation: -pivot)
         case .solarArray:
             let wing = float4x4(rotationAxis: Vec3(1, 0, 0), angle: a.track)
             if name.hasPrefix("boom") { return wing }

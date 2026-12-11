@@ -261,8 +261,50 @@ def rcs_sheet():
     im.save(path)
     label(path, items, "RCS thruster kinds", "Blue arrows: where each nozzle's gas goes (the push is the opposite way). Shown on a 9 m tank")
 
+# ------------------------------------------------------------------ 13. one-side heat shield tiles + body flaps
+def tiles_sheet():
+    """Two ships (9 m tank + nose cone) with heat tiles dropped on one side, and body flaps at the tile edges."""
+    tank = PG.Part("tank", 9.0, 24.0, 2.0, 0.0); noseP = PG.Part("noseCone", 9.0, 12.0)
+    aftF = PG.Part("flap", 3.0, 8.0); fwdF = PG.Part("flap", 2.2, 3.6)
+    r = 4.5; noseY = tank.top
+    pitch2 = 2 * PG.TILE_PITCH
+    def ship(s, x0, ths):
+        base = T((x0, 0, 0))
+        cov = PG.TileCover(ths, PI, 0.0); tank.raceway = ths + PI
+        s.add(PG.tank(tank, cov), base); s.add(PG.tiles(tank, cov), base)
+        nb = base @ T((0, noseY, 0))
+        s.add(PG.nose(noseP), nb); s.add(PG.tiles(noseP, PG.TileCover(ths, PI, round(noseY % pitch2, 2))), nb)
+        for f, y in ((aftF, 0.6), (fwdF, noseY + 0.3)):
+            for thf in (ths + PI / 2, ths - PI / 2):
+                cov = PG.TileCover(math.atan2(math.sin(ths - thf), math.cos(ths - thf)), PI, round(y % pitch2, 2))
+                s.add(PG.flap(f, cov), base @ pose(thf, y, r))
+    xs = (-11.0, 11.0); sides = (PI / 2 - 0.55, -0.35)
+    s = R.Scene()
+    for x0, th in zip(xs, sides): ship(s, x0, th)
+    s.finish()
+    W, H = 1500, 1600
+    eye, tgt, fov = (0.0, 20.0, 78.0), (0.0, 18.5, 0.0), 34
+    p1 = f"{OUT}/_13a.png"
+    R.render(s, eye, tgt, fov, W, H, SUN, p1, shadow_box=((0, 18, 0), 30))
+    # close-up: where the tank meets the nose, on the second ship (tile rows run straight across the join)
+    W2 = 900
+    eye2, tgt2, fov2 = (xs[1] + 3.0, noseY + 1.5, 15.0), (xs[1] + 1.4, noseY - 0.3, 0.0), 32
+    p2 = f"{OUT}/_13b.png"
+    R.render(s, eye2, tgt2, fov2, W2, H, SUN, p2, ground=False)
+    a, b = Image.open(p1).convert("RGB"), Image.open(p2).convert("RGB")
+    out = Image.new("RGB", (W + W2, H)); out.paste(a, (0, 0)); out.paste(b, (W, 0))
+    d = ImageDraw.Draw(out); d.line((W, 0, W, H), fill=(20, 20, 24), width=4)
+    path = f"{OUT}/13_heat_shield_tiles.png"; out.save(path); os.remove(p1); os.remove(p2)
+    items = []
+    for x0, txt in zip(xs, ("Tiles dropped on the side facing you", "Same ship, tiled side turned to the right")):
+        sx, sy = screen(eye, tgt, fov, W, H, (x0, -1.2, 0)); items.append((sx, sy, txt))
+    items.append((W + W2 / 2, H - 120, "Close-up: rows line up across the tank and nose join"))
+    sx, sy = screen(eye, tgt, fov, W, H, (0.0, noseY + 9.0, 0)); items.append((sx, sy, "Nose cone tiled on the same side"))
+    sx, sy = screen(eye, tgt, fov, W, H, (xs[0] + 9.5, 9.5, 0)); items.append((sx + 40, sy, "Body flaps at the tile edges"))
+    label(path, items, "Heat shield tiles on one side", "One drop covers half the ship (180°, can be 120° or 240°); flaps get tiles on the same side")
+
 if __name__ == "__main__":
     which = sys.argv[2:] or ["1", "2", "3", "4", "5", "6", "7"]
-    fns = {"1": engines_lineup, "2": engine_closeups, "3": booster_sheet, "4": lander_sheet, "5": cabin_interior, "6": satellite_sheet, "7": small_parts, "12": rcs_sheet}
+    fns = {"1": engines_lineup, "2": engine_closeups, "3": booster_sheet, "4": lander_sheet, "5": cabin_interior, "6": satellite_sheet, "7": small_parts, "12": rcs_sheet, "13": tiles_sheet}
     for w in which:
         fns[w](); print("done", w, flush=True)

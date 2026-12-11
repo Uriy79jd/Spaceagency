@@ -97,6 +97,36 @@ extension BuilderUI {
                 PropRow(k: "Windows", v: "Drag Window parts onto the cabin")
             }
         }
+        if p.kind.tileable {
+            PropSection("Heat shield tiles") {
+                PropToggle(title: "Tiles on this part", isOn: p.tiles != nil,
+                           tip: "Heat tiles cover one side of the whole rocket. Switch this part's tiles off or back on") { on in
+                    engine.builderEdit { $0.setPartTiles(on) }
+                }
+                if let hs = b.heatShield {
+                    PropStepper(title: "Tiled side", value: Craft.sideName(hs.azimuth),
+                                tip: "Turn the tiled side round the rocket, 15° a step. Every tiled part follows") { d in
+                        engine.builderEdit { $0.rotateHeatShield(Double(d) * 15) }
+                    }
+                    let arcs: [Double] = HeatShieldSide.arcChoices
+                    let ai: Int = arcs.indices.min { abs(arcs[$0] - hs.arc) < abs(arcs[$1] - hs.arc) } ?? 1
+                    PropStepper(title: "Wraps round", value: "\(hs.arcDegrees)°",
+                                tip: "How far round the rocket the tiles reach. 180° is half the hull, like a belly-flop ship") { d in
+                        let n = arcs.count
+                        engine.builderEdit { $0.setHeatShieldArc(arcs[((ai + d) % n + n) % n]) }
+                    }
+                    if p.tiles != nil {
+                        PropRow(k: "Tile mass", v: GameSettings.mass(p.tileMass),
+                                tip: "Hex silica tiles, ~4.5 cm thick. The tiled side survives ~1,950 K on entry, bare steel ~1,450 K")
+                    }
+                    SoftButton(title: "Remove all tiles", symbol: "trash", tint: Theme.danger) {
+                        engine.builderEdit { $0.removeHeatShield() }
+                    }
+                } else {
+                    PropRow(k: "Tiles", v: "Drop Heat tiles on one side")
+                }
+            }
+        }
         if p.kind == .catchPin, let plan = b.catchPlan {
             PropSection("Tower catch") {
                 PropRow(k: "Catch", v: plan.tipsOver ? "Tips over" : "Upright", tint: plan.tipsOver ? Theme.danger : Theme.good, tip: plan.summary)

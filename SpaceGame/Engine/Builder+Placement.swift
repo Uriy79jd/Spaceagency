@@ -27,7 +27,7 @@ extension Builder {
             return
         }
         // match the selected / root diameter for stack parts
-        if let s = selected.flatMap({ craft.part($0) }) ?? craft.root, kind.resizableDiameter && kind != .payload && kind != .rcsTank && s.kind != .engine && s.kind != .rcs {
+        if let s = selected.flatMap({ craft.part($0) }) ?? craft.root, kind.resizableDiameter && !kind.flushMount && kind != .payload && kind != .rcsTank && s.kind != .engine && s.kind != .rcs {
             p.diameter = s.diameter
         }
         switch kind {
@@ -71,6 +71,18 @@ extension Builder {
             guard let cab = selectedOr(.crewCabin) else { say("Add a crew cabin first, then drag windows onto it"); undoStack.removeLast(); return }
             let c = craft.part(cab)!
             attachNew(p, parent: cab, attach: .surface(theta: 0, y: min(c.topY - 1.2, c.topY * 0.7)), symmetryN: max(symmetry, 1))
+        case .flap:
+            // a pair at the edges of the tiled side (HeatShield.swift): aft flaps low on the selected / lowest tank,
+            // forward flaps on a selected nose cone or cabin
+            let host: Int?
+            if let s = selected, let sp = craft.part(s), [.tank, .noseCone, .crewCabin].contains(sp.kind) { host = s } else { host = engineTarget() }
+            guard let hid = host, let h = craft.part(hid) else { say("Add a tank first"); undoStack.removeLast(); return }
+            let y: Double = h.kind == .tank ? h.bottomY + 0.6 : h.bottomY + 0.3
+            p.height = min(p.height, max(h.topY - y - 0.2, 1.5))
+            // curved hosts: keep the flap on the part of the skin that is still nearly vertical (it hinges straight)
+            if h.kind == .noseCone { p.height = min(p.height, max(h.height * 0.3, 1.5)); p.diameter = min(p.diameter, 2.2) }
+            if h.kind == .crewCabin { p.height = min(p.height, max(h.height * 0.75 - 0.3, 1.5)) }
+            attachNew(p, parent: hid, attach: .surface(theta: flapTheta(on: hid), y: y), symmetryN: max(symmetry, 2))
         case .solarArray, .antenna:
             // on the selected part's side (a satellite bus, cabin or tank), arrays in pairs
             guard let s = selected.flatMap({ craft.part($0) }) ?? craft.root, s.kind != .engine, !s.kind.flushMount else {
@@ -143,7 +155,7 @@ extension Builder {
         var c = Craft()
         var p = Craft.template(kind, engine: engine)
         if kind == .rcs { p.rcsStyle = rcsStyle }
-        if let s = selected.flatMap({ craft.part($0) }) ?? craft.root, kind.resizableDiameter && kind != .payload && kind != .rcsTank {
+        if let s = selected.flatMap({ craft.part($0) }) ?? craft.root, kind.resizableDiameter && !kind.flushMount && kind != .payload && kind != .rcsTank {
             p.diameter = s.kind == .engine || s.kind == .rcs ? p.diameter : s.diameter
         }
         if kind == .engine, let t = engineTarget().flatMap({ craft.part($0) }) {

@@ -34,11 +34,22 @@ enum CraftMesh {
     static func key(_ p: CraftPart, half: Int = 0) -> String {
         let d = Int((p.diameter * 100).rounded()), h = Int((p.height * 100).rounded())
         let a = Int((p.aftSkirt * 100).rounded()), f = Int((p.forwardSkirt * 100).rounded())
-        return "\(p.kind.rawValue)|\(d)|\(h)|\(a)|\(f)|\(p.propellant.rawValue)|\(p.engine?.rawValue ?? "-")|\(half)|\(p.finish?.rawValue ?? "auto")|\(p.rcsStyle?.rawValue ?? "")"
+        return "\(p.kind.rawValue)|\(d)|\(h)|\(a)|\(f)|\(p.propellant.rawValue)|\(p.engine?.rawValue ?? "-")|\(half)|\(p.finish?.rawValue ?? "auto")|\(p.rcsStyle?.rawValue ?? "")|\(tileKey(p))"
+    }
+    /// Heat shield tiles in the cache key (0.1° / 1 cm steps, as Craft.applyHeatShield rounds them).
+    static func tileKey(_ p: CraftPart) -> String {
+        guard let t = p.tiles else { return "" }
+        return "t\(Int((t.azimuth * 573).rounded()))/\(Int((t.arc * 573).rounded()))/\(Int((t.rowPhase * 100).rounded()))"
     }
 
     /// Parts built for `p`. `half` (fairings only): 1 = +X half, 2 = −X half (flight, after separation).
     static func build(_ p: CraftPart, half: Int = 0) -> [MeshPart] {
+        // one-side heat shield tiles over the part's skin (not on the builder's cut-open view)
+        let base = buildPart(p, half: half)
+        return half == 0 && p.tiles != nil && p.kind != .flap ? base + tiles(p) : base
+    }
+
+    private static func buildPart(_ p: CraftPart, half: Int) -> [MeshPart] {
         switch p.kind {
         case .tank: return half == cutawayHalf ? tankCutaway(p) : tank(p)
         case .engine: return engine(p.engine ?? .raptor3)
@@ -57,6 +68,7 @@ enum CraftMesh {
         case .window: return window(p)
         case .satBus: return satBus(p)
         case .antenna: return antenna(p)
+        case .flap: return flap(p)
         }
     }
 
@@ -131,6 +143,13 @@ enum CraftMesh {
             for (k, x) in [Float(-0.36), 0.36].enumerated() where r > 1.5 {
                 fittings.append(MeshBuilder.tube(points: [Vec3(x * r / 2.9, 0.6, r + 0.06), Vec3(x * r / 2.9, top * 0.5, r + 0.06), Vec3(x * r / 2.9, top - 0.3, r + 0.06)],
                                                  radius: 0.045 - Float(k) * 0.01, radialSegments: 10, samplesPerSpan: 4))
+            }
+            // with heat tiles on, the raceway moves to the bare (leeward) side, opposite the tiles
+            let race = racewayAzimuth(p)
+            if race != .pi / 2 {
+                var turned = MeshData()
+                turned.append(fittings, transform: float4x4(rotationAxis: Vec3(0, 1, 0), angle: .pi / 2 - race))
+                fittings = turned
             }
         }
         let autoMat: Material

@@ -316,12 +316,13 @@ struct PartTile: View {
     let kind: CraftPartKind
     var engine: EngineModel? = nil
     var rcsStyle: RCSStyle? = nil
+    var heatTiles = false
     var dot: Color? = nil
     let name: String
     var carrying = false
     var body: some View {
         VStack(spacing: 1) {
-            PartGlyph(kind: kind, engine: engine, rcsStyle: rcsStyle)
+            PartGlyph(kind: kind, engine: engine, rcsStyle: rcsStyle, heatTiles: heatTiles)
                 .frame(width: 30 * s, height: 30 * s)
                 .overlay(alignment: .bottomTrailing) {
                     if let d = dot { Circle().fill(d).frame(width: 6 * s, height: 6 * s) }

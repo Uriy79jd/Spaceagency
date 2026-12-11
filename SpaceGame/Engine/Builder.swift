@@ -76,6 +76,7 @@ final class Builder {
     func refresh() {
         revision += 1
         poses = craft.layout()
+        craft.applyHeatShield(poses)            // tiles follow the parts (one-side heat shield, HeatShield.swift)
         stats = craft.stats()
         let ext = craft.extent(poses)
         // build stand: the root sits on the mount ring; a craft with parts hanging low is raised so its lowest part

@@ -215,10 +215,16 @@ struct CraftFlightPlan {
             local = MassShapes.cylinderShell(mass: m, radius: r, height: max(p.height, 0.2))
         case .satBus:
             local = MassShapes.solidCylinder(mass: m, radius: r, height: max(p.height, 0.2))
-        case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna:
-            // small flush parts: a lump at their middle (a leg's along its stowed length, a fin's mid-span)
+        case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna, .flap:
+            // small flush parts: a lump at their middle (a leg's along its stowed length, a fin's mid-span, a flap's
+            // plate centre)
             let L: Double = max(p.topY - p.bottomY, p.outerRadius)
-            let c: DVec3 = p.kind == .gridFin ? DVec3(p.height / 2, 0, 0) : DVec3(p.outerRadius * 0.4, (p.bottomY + p.topY) / 2, 0)
+            let c: DVec3
+            switch p.kind {
+            case .gridFin: c = DVec3(p.height / 2, 0, 0)
+            case .flap: c = DVec3(p.diameter * 0.45, p.height / 2, 0)
+            default: c = DVec3(p.outerRadius * 0.4, (p.bottomY + p.topY) / 2, 0)
+            }
             local = MassItem(m, c, InertiaTensor.diagonal(DVec3(repeating: m * L * L / 12)))
         }
         var c: DVec3 = pose.point(local.center)
@@ -315,6 +321,16 @@ struct CraftFlightPlan {
                 surfaces.append(AeroSurface(id: "\(prefix).gridfin.p\(id)", kind: .gridFin, position: at, normal: tangent, hinge: radial,
                                             area: max(p.diameter * p.height, 0.1), aspect: 1, maxDeflection: 20 * Double.pi / 180,
                                             deployable: true))
+            case .flap:
+                // body flap: a plate in the radial–axial plane hinged along the hull (normal = tangent); turning it
+                // about the hinge trims how much it catches the flow on a belly-first fall (HeatShield.swift)
+                let tangent: DVec3 = pose.vector(DVec3(0, 0, 1))
+                let axis: DVec3 = pose.vector(DVec3(0, 1, 0))
+                var at: DVec3 = pose.point(DVec3(p.diameter * 0.5, p.height * 0.5, 0))
+                at.y -= origin
+                surfaces.append(AeroSurface(id: "\(prefix).flap.p\(id)", kind: .flap, position: at, normal: tangent, hinge: axis,
+                                            area: max(p.diameter * p.height, 0.1), aspect: max(p.diameter * p.diameter / max(p.diameter * p.height, 0.1), 0.3),
+                                            maxDeflection: 35 * Double.pi / 180))
             case .landingLeg:
                 legs = true
             case .catchPin:
@@ -424,8 +440,13 @@ struct CraftFlightPlan {
             h = HullSection(name: "\(segment).\(p.kind.rawValue)\(p.id)", kind: .payload, y0: y0, y1: y1, r0: r, r1: r, material: .aluminium,
                             arealMass: p.kind == .crewCabin ? 28 : 20, noseBottom: 2.0 * r, noseTop: 2.0 * r)
             h.sealed = 1
-        case .fairing, .rcs, .rcsTank, .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna:
+        case .fairing, .rcs, .rcsTank, .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna, .flap:
             return nil
+        }
+        // one-side heat shield tiles (HeatShield.swift): the tiled arc, in the segment frame
+        if let t = p.tiles {
+            let d: DVec3 = pose.vector(DVec3(cos(t.azimuth), 0, sin(t.azimuth)))
+            h.tiles = TileCover(azimuth: atan2(d.z, d.x), arc: t.arc)
         }
         // a rotated part (free attach, upside down) swaps its end faces
         if b.y < a.y {

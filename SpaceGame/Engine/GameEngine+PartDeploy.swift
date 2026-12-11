@@ -1,5 +1,5 @@
 // GameEngine+PartDeploy.swift — deployable builder parts in flight: landing legs open on the way down, grid fins
-// follow their body's aero deploy state, solar wings unfold once in space and turn about their boom to face the Sun.
+// follow their body's aero deploy state, body flaps show their deflection, solar wings unfold once in space and turn about their boom to face the Sun.
 
 import simd
 import Foundation
@@ -24,6 +24,13 @@ extension GameEngine {
             a.deploy = ease(prev, to: want ? 1 : 0, rate: 0.4, dt: dt)
         case .gridFin:
             a.deploy = Float(b.surfaces.deploy)
+        case .flap:
+            // body flaps: always out; drawn at the deflection the flight's surface allocator gives them
+            a.deploy = 1
+            if let shape = b.aeroShape, let i = shape.surfaces.firstIndex(where: { $0.kind == .flap && $0.id.hasSuffix(".flap.p\(part.id)") }),
+               i < b.surfaces.deflection.count {
+                a.track = Float(b.surfaces.deflection[i])
+            }
         case .solarArray:
             // unfold above the air (~25 s), then keep the cells on the Sun (drive ~12°/s)
             let want: Bool = prev > 0.5 || alt > 150_000

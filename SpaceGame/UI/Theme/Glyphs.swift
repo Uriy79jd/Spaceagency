@@ -11,12 +11,26 @@ struct PartGlyph: View {
     let kind: CraftPartKind
     var engine: EngineModel? = nil
     var rcsStyle: RCSStyle? = nil
+    /// The Heat tiles tray item (one-side heat shield): a patch of hex tiles on a hull.
+    var heatTiles = false
     var tint: Color = Theme.accent
     var body: some View {
         GeometryReader { g in
             let w = g.size.width, h = g.size.height
             let steel = Theme.steel
             ZStack {
+                if heatTiles {
+                    // hull half in steel, the other half tiled
+                    RoundedRectangle(cornerRadius: w * 0.14).fill(steel).frame(width: w * 0.5, height: h * 0.82)
+                    Rectangle().fill(Theme.glyphDeep).frame(width: w * 0.25, height: h * 0.82).offset(x: w * 0.125)
+                    ForEach(0..<5, id: \.self) { r in
+                        ForEach(0..<2, id: \.self) { c in
+                            Image(systemName: "hexagon.fill").font(.system(size: w * 0.11))
+                                .foregroundColor(Theme.steelDark)
+                                .offset(x: w * (0.06 + 0.11 * CGFloat(c) + (r % 2 == 1 ? 0.055 : 0)), y: h * (CGFloat(r) - 2) * 0.15)
+                        }
+                    }
+                } else {
                 switch kind {
                 case .tank:
                     RoundedRectangle(cornerRadius: w * 0.18).fill(steel).frame(width: w * 0.46, height: h * 0.82)
@@ -149,6 +163,23 @@ struct PartGlyph: View {
                     .stroke(steel, lineWidth: w * 0.07)
                     Rectangle().fill(Theme.glyphMid).frame(width: w * 0.3, height: 2).offset(x: w * 0.05)
                     Circle().fill(Theme.glyphDeep).frame(width: w * 0.1).offset(x: w * 0.2)
+                case .flap:
+                    // hull edge with a trapezoid flap on its hinge, tiled face dark
+                    Rectangle().fill(Theme.glyphMid).frame(width: w * 0.08, height: h * 0.84).offset(x: -w * 0.3)
+                    Path { p in
+                        p.move(to: CGPoint(x: w * 0.26, y: h * 0.1)); p.addLine(to: CGPoint(x: w * 0.84, y: h * 0.24))
+                        p.addLine(to: CGPoint(x: w * 0.84, y: h * 0.74)); p.addLine(to: CGPoint(x: w * 0.26, y: h * 0.9))
+                        p.closeSubpath()
+                    }
+                    .fill(steel)
+                    Path { p in
+                        p.move(to: CGPoint(x: w * 0.26, y: h * 0.1)); p.addLine(to: CGPoint(x: w * 0.84, y: h * 0.24))
+                        p.addLine(to: CGPoint(x: w * 0.84, y: h * 0.36)); p.addLine(to: CGPoint(x: w * 0.26, y: h * 0.26))
+                        p.closeSubpath()
+                    }
+                    .fill(Theme.glyphDeep)
+                    Capsule().fill(Theme.steelDark).frame(width: w * 0.07, height: h * 0.8).offset(x: -w * 0.24)
+                }
                 }
             }
             .frame(width: w, height: h)

@@ -95,6 +95,7 @@ struct BuilderUIState: Equatable {
     var attachCount = 0               // bumps on every attach (haptic + click in the UI)
     var preflight: CraftFlightPlan.Preflight? = nil
     var catchPlan: TowerCatchPlan? = nil   // booster catch pins (CraftPartLibrary.swift)
+    var heatShield: HeatShieldSide? = nil  // the craft's tiled side (HeatShield.swift)
     var cutaway = false                    // tanks / cabins drawn cut open to show their insides
     var deployPreview = false              // legs / grid fins / solar arrays shown open
 }

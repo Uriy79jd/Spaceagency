@@ -122,7 +122,7 @@ extension Builder {
     }
 
     /// The part and its symmetry siblings.
-    private func siblings(_ id: Int) -> [Int] {
+    func siblings(_ id: Int) -> [Int] {
         guard let g = craft.part(id)?.symmetryGroup else { return [id] }
         return craft.parts.filter { $0.symmetryGroup == g }.map { $0.id }
     }

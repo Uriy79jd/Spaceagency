@@ -246,6 +246,19 @@ extension GameEngine {
         builderPanEnded(overTray: overTray)
     }
 
+    /// Heat tiles dropped from the tray at `p` (Metal view points): tile that side of the part under the finger.
+    func builderDropHeatTiles(at p: CGPoint) {
+        builder.dropHeatTiles(camera.ray(at: p, viewSize: viewSize))
+        UIFeedback.play(.select)
+        pushBuilderUI(force: true)
+    }
+
+    /// Heat tiles tapped in the tray: tile the side of the rocket facing the camera.
+    func builderTapHeatTiles() {
+        builder.tapHeatTiles(eye: camera.eye)
+        pushBuilderUI(force: true)
+    }
+
     func builderQuickAdd(_ kind: CraftPartKind, engine: EngineModel, rcsStyle: RCSStyle? = nil) {
         builder.quickAdd(kind, engine: engine, rcsStyle: rcsStyle)
         if let s = builder.selected { builderFocusOn(s) }

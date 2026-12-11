@@ -291,6 +291,8 @@ enum CraftPartKind: String, Codable, CaseIterable, Identifiable {
     case tank, engine, noseCone, fairing, payload, decoupler, interstage, rcs, rcsTank
     // parts library (2026-12-11): CraftPartLibrary.swift has their sizes, masses and roles
     case gridFin, landingLeg, catchPin, solarArray, crewCabin, window, satBus, antenna
+    // heat shield round (2026-12-11): a body flap (HeatShield.swift)
+    case flap
 
     var id: String { rawValue }
     var name: String {
@@ -311,7 +313,7 @@ enum CraftPartKind: String, Codable, CaseIterable, Identifiable {
     var separates: Bool { self == .decoupler || self == .interstage }
     var resizableHeight: Bool {
         switch self {
-        case .tank, .noseCone, .fairing, .interstage, .payload, .rcsTank, .gridFin, .landingLeg, .solarArray, .crewCabin, .satBus: return true
+        case .tank, .noseCone, .fairing, .interstage, .payload, .rcsTank, .gridFin, .landingLeg, .solarArray, .crewCabin, .satBus, .flap: return true
         default: return false
         }
     }
@@ -359,8 +361,11 @@ struct CraftPart: Codable, Identifiable, Equatable {
     var inside: Bool? = nil
     /// RCS thrusters: which kind (RCSStyle: quad block, flush ports, single nozzle, biprop pod). nil = quad block.
     var rcsStyle: RCSStyle? = nil
-    /// Heat shield tiles: this part carries the craft's tiled side (Craft.heatShield). nil = bare.
+    /// Heat shield tiles: false = the player took this part's tiles off (it stays bare when the craft has a tiled
+    /// side); nil = it follows the craft's side (Craft.heatShield).
     var tiled: Bool? = nil
+    /// The tiles this part carries (part frame), set from Craft.heatShield by Craft.applyHeatShield. nil = bare.
+    var tiles: TileCover? = nil
 
     var radius: Double { diameter / 2 }
 
@@ -394,7 +399,7 @@ struct CraftPart: Codable, Identifiable, Equatable {
         case .engine, .noseCone, .rcs, .rcsTank: return nil
         case .fairing: return CraftPart.fairingDeck
         case .crewCabin, .satBus: return topY
-        case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna: return nil
+        case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna, .flap: return nil
         default: return topY
         }
     }
@@ -402,7 +407,7 @@ struct CraftPart: Codable, Identifiable, Equatable {
         switch kind {
         case .rcs, .rcsTank: return nil
         case .engine: return 0.35
-        case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna: return nil
+        case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna, .flap: return nil
         default: return 0
         }
     }
@@ -422,7 +427,7 @@ struct CraftPart: Codable, Identifiable, Equatable {
         switch kind {
         case .engine: return (engine?.def.exitDiameterM ?? 1.3) / 2
         case .rcs: return rcsKind.outerRadius
-        case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna: return libraryOuterRadius
+        case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna, .flap: return libraryOuterRadius
         default: return radius
         }
     }
@@ -449,7 +454,10 @@ struct CraftPart: Codable, Identifiable, Equatable {
         return (mass - fuel, fuel)
     }
 
-    var dryMass: Double {
+    /// Dry mass with the heat shield tiles this part carries.
+    var dryMass: Double { structureMass + tileMass }
+    /// Dry mass of the part itself (no tiles).
+    var structureMass: Double {
         let rho = CraftPart.steelDensity
         let r = radius
         switch kind {
@@ -566,10 +574,12 @@ struct Craft: Codable, Equatable {
     var nextSymmetry = 1
     var actions: [CraftAction] = []
     var nextActionID = 1
+    /// One-side heat shield: the side every tile-able part is tiled on (HeatShield.swift). nil = no tiles.
+    var heatShield: HeatShieldSide? = nil
 
     init(name: String = "Untitled") { self.name = name }
 
-    private enum CodingKeys: String, CodingKey { case name, parts, nextID, nextSymmetry, actions, nextActionID }
+    private enum CodingKeys: String, CodingKey { case name, parts, nextID, nextSymmetry, actions, nextActionID, heatShield }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Untitled"
@@ -578,6 +588,7 @@ struct Craft: Codable, Equatable {
         nextSymmetry = try c.decodeIfPresent(Int.self, forKey: .nextSymmetry) ?? 1
         actions = try c.decodeIfPresent([CraftAction].self, forKey: .actions) ?? []
         nextActionID = try c.decodeIfPresent(Int.self, forKey: .nextActionID) ?? (actions.map { $0.id }.max() ?? 0) + 1
+        heatShield = try c.decodeIfPresent(HeatShieldSide.self, forKey: .heatShield)
     }
 
     // MARK: action groups
