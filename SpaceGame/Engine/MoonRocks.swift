@@ -178,7 +178,8 @@ final class MoonRockField {
             rocks[k] = r
         }
         for k in Array(rocks.keys) where (rocks[k]?.cooldown ?? 0) > 0 && rocks[k]?.state != .moving {
-            rocks[k]?.cooldown = max((rocks[k]?.cooldown ?? 0) - dt, 0)
+            let cd = rocks[k]?.cooldown ?? 0                          // read first: reading and writing rocks[k] in one statement is an exclusivity error
+            rocks[k]?.cooldown = max(cd - dt, 0)
         }
     }
 
