@@ -4,6 +4,7 @@ import simd
 enum ParticleKind: Int {
     case vapor = 0, dust = 1, cloud = 2, spark = 3, debris = 4, greenSpark = 5, spray = 6     // spray: white water droplets (ballistic)
     case coldGas = 7                           // RCS N₂ puff: params.x = 7 + 0.45 × air fraction (drag), Particles.metal
+    case water = 8                             // liquid water (deluge jets): ballistic streaks, glassy; bursts into spray on impact
 }
 
 /// A particle as the CPU describes it at spawn time. The GPU owns it from then on.
@@ -56,7 +57,7 @@ final class ParticleSystem {
     private(set) var spawnCount = 0
     private var head = 0
     private var rng = XorShift(seed: 0xC0FFEE)
-    private var accum = [Float](repeating: 0, count: 8)
+    private var accum = [Float](repeating: 0, count: 12)
     /// Emission scale from the quality level (fewer particles when hot / on low quality).
     var rateScale: Float = 1
 

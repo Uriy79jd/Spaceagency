@@ -124,8 +124,32 @@ extension GameEngine {
         let wind = Vec3(1.2, 0, 0.4)                                               // light Gulf breeze (as the stand)
         func surf(_ x: Float) -> Float { Float(LaunchMount.deflectorHeight(x: Double(x))) }
 
-        // 1. jets out of the ribbed ramps: white water thrown off the rib surface, along the surface normal
-        particles.emit(.spray, rate: 420 * flow, dt: fdt) { r in
+        // 0. solid water: ropes of liquid shot out of the rib nozzles and the header, arcing and falling back, bursting
+        //    into spray where they land (Particles.metal kind 8: glassy streaks that refract the pad behind them)
+        particles.emit(.water, rate: 380 * flow, dt: fdt) { r in
+            let side: Float = r.unit() < 0.5 ? -1 : 1
+            let nozzle = Float(Int(r.unit() * 9)) / 8                                  // nine nozzle rows down each ramp
+            let x: Float = run * (0.08 + 0.72 * nozzle)
+            let y: Float = surf(x) + 0.15
+            let row = Float(Int(r.unit() * 14)) / 13                                   // fourteen nozzles across
+            let z: Float = (row * 2 - 1) * (tw - 0.4) + r.signed() * 0.05
+            let dx: Float = 0.05
+            let slope: Float = (surf(x + dx) - surf(max(x - dx, 0))) / (2 * dx)
+            let nrm: Vec3 = simd_normalize(Vec3(-side * slope, 1, 0))
+            // each nozzle a tight jet (small spread), all pulsing a little with the pumps
+            let sp: Float = 15 + 3 * r.unit()
+            let aim = simd_normalize(nrm * 1.0 + Vec3(side * 0.55, 0, 0) + Vec3(r.signed() * 0.03, 0, r.signed() * 0.03))
+            return Particle(pos: c + Vec3(side * x, y, z), vel: aim * sp, age: 0, life: 2.2,
+                            size0: 0.07 + 0.03 * r.unit(), size1: 0.11 + 0.05 * r.unit(), kind: .water, rot: 0, seed: r.unit())
+        }
+        particles.emit(.water, rate: 200 * flow, dt: fdt) { r in
+            let z: Float = r.signed() * (tw - 0.5)
+            let vel = Vec3(r.signed() * 2.0, 22 + 6 * r.unit(), r.signed() * 1.6)
+            return Particle(pos: c + Vec3(r.signed() * 0.3, crest + 0.5, z), vel: vel, age: 0, life: 4.0,
+                            size0: 0.10, size1: 0.16 + 0.06 * r.unit(), kind: .water, rot: 0, seed: r.unit())
+        }
+        // 1. spray torn off the ribbed ramps: white water thrown off the rib surface, along the surface normal
+        particles.emit(.spray, rate: 180 * flow, dt: fdt) { r in
             let side: Float = r.unit() < 0.5 ? -1 : 1
             let u: Float = 0.04 + 0.8 * r.unit()
             let x: Float = run * u * u
@@ -139,8 +163,8 @@ extension GameEngine {
             return Particle(pos: c + Vec3(side * x, y, z), vel: vel, age: 0, life: 1.0 + r.unit() * 1.0, size0: 0.25, size1: 1.1 + r.unit(),
                             kind: .spray, rot: r.unit() * 6.28, seed: r.unit())
         }
-        // 2. the header manifold on the crest: a geyser straight up through the engine opening, fanning out
-        particles.emit(.spray, rate: 260 * flow, dt: fdt) { r in
+        // 2. the header manifold on the crest: spray fanning out round the water column through the engine opening
+        particles.emit(.spray, rate: 110 * flow, dt: fdt) { r in
             let z: Float = r.signed() * (tw - 0.5)
             let lift: Float = 16 + 14 * r.unit()
             let vel = Vec3(r.signed() * 4.5, lift, r.signed() * 3.5)

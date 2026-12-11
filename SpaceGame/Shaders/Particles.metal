@@ -52,7 +52,7 @@ kernel void particleUpdate(device GPUParticle* parts [[buffer(0)]],
     float3 vel = q.velAge.xyz;
     int kind = int(q.params.x + 0.5);
     float life = q.posLife.w;
-    bool ballistic = (kind == 3 || kind == 4 || kind == 5 || kind == 6);
+    bool ballistic = (kind == 3 || kind == 4 || kind == 5 || kind == 6 || kind == 8);
     if (kind == 7) {
         // RCS cold gas: braked by the air it is fired into (drag ∝ √ρ, params.x = 7 + 0.45 × air fraction, air at
         // rest in this Earth-fixed frame); in vacuum (air 0) it keeps flying with the vehicle. No buoyancy.
@@ -83,7 +83,13 @@ kernel void particleUpdate(device GPUParticle* parts [[buffer(0)]],
         float vn = dot(vel, n);
         if (vn < 0.0) {
             float3 vt = vel - n * vn;
-            if (ballistic) {
+            if (kind == 8) {
+                // a water jet hitting concrete or steel bursts into spray and runs off: becomes a short-lived puff
+                q.params = float4(6.0, q.params.z * 1.4 + 0.2, q.params.z * 4.0 + 0.6, q.params.w);
+                life = age + 0.45 + 0.4 * q.params.w;
+                q.posLife.w = life;
+                vel = vt * 0.45 + n * (0.8 + 2.0 * q.params.w);
+            } else if (ballistic) {
                 vel = vt * 0.7 - n * vn * 0.3;                            // bounce, lose energy
             } else {
                 vel = vt * 1.05;                                          // gas slides along the surface
@@ -150,6 +156,11 @@ vertex ParticleVOut particleVertex(uint vid [[vertex_id]], uint iid [[instance_i
     } else if (kind == 6) {
         // sea spray: white droplets, thinning as they fall back
         color = float4(0.93, 0.96, 1.0, 0.55 * fadeIn * (1.0 - t));
+    } else if (kind == 8) {
+        // liquid water: a clear, glassy streak (shaded in the fragment: reflections, sun glints, refraction)
+        color = float4(0.80, 0.90, 0.95, 0.62 * min(1.0, age / 0.03) * (1.0 - t * t));
+        softEdge = 0.0;
+
     } else if (kind == 3) {
         float heat = 1.0 - t;
         color = float4(14.0 * heat + 2.0, 6.0 * heat * heat + 0.6, 1.5 * heat * heat * heat + 0.1, 0.0);
@@ -177,13 +188,14 @@ vertex ParticleVOut particleVertex(uint vid [[vertex_id]], uint iid [[instance_i
     float3 right = float3(f.view[0][0], f.view[1][0], f.view[2][0]);
     float3 up = float3(f.view[0][1], f.view[1][1], f.view[2][1]);
     float3 wp = rel + (right * rc.x + up * rc.y) * size;
-    if (kind == 3 || kind == 5) {
+    if (kind == 3 || kind == 5 || kind == 8) {
         float3 v = pp.velAge.xyz;
         float3 vs = float3(dot(v, right), dot(v, up), 0.0);
         float sl = length(vs.xy);
         if (sl > 0.5) {
             float2 dir = vs.xy / sl;
-            float stretch = min(sl * 0.016, 1.2);
+            // water: streaks as long as the jet travels in ~1/30 s (the eye's blur), so the jets read as ropes of water
+            float stretch = kind == 8 ? min(sl * 0.034, 2.6) : min(sl * 0.016, 1.2);
             float along = c.x * dir.x + c.y * dir.y;
             wp = rel + (right * c.x + up * c.y) * size + (right * dir.x + up * dir.y) * along * stretch;
         }
@@ -235,6 +247,27 @@ fragment TransOut particleFragment(ParticleVOut in [[stage_in]],
     float soft = clamp((sd - length(in.worldPos)) / max(in.size * 0.6, 0.15), 0.0, 1.0);
     float alpha = in.color.a * shape * soft;
     float3 col;
+    if (in.params.w > 7.5 && in.params.w < 8.5) {
+        // liquid water: a glassy rope. Normal across the streak; the sky mirrored at the rims (Fresnel), a hard sun
+        // glint, the scene behind bent by refraction (distortion target), a faint blue-green body
+        float3 right = float3(f.view[0][0], f.view[1][0], f.view[2][0]);
+        float3 up = float3(f.view[0][1], f.view[1][1], f.view[2][1]);
+        float3 V = normalize(-in.worldPos);
+        float3 N = normalize(right * in.corner.x + up * in.corner.y + V * sqrt(max(1.0 - r * r, 0.05)));
+        float3 L = normalize(f.lightDir.xyz);
+        float NoV = clamp(dot(N, V), 0.0, 1.0);
+        float F = 0.02 + 0.98 * pow(1.0 - NoV, 5.0);
+        float3 skyC = skyRadiance(normalize(reflect(-V, N) + float3(0.0, 0.05, 0.0)), f.sky.x, f.sky.y, f.sky.z, f.sunDir.xyz);
+        float3 H = normalize(L + V);
+        float glint = pow(max(dot(N, H), 0.0), 220.0) * 40.0;
+        float3 sunC = f.lightColor.rgb * f.lightDir.w;
+        float3 body = float3(0.05, 0.10, 0.11) * (sunC * 0.25 * max(dot(N, L) * 0.5 + 0.5, 0.0) + f.ambient.rgb * f.sky.w * 0.5);
+        float a = alpha * mix(0.35, 1.0, F);
+        col = (skyC * F + sunC * glint * 0.02 + body) * a + float3(0.7, 0.75, 0.8) * sunC * 0.04 * alpha * (1.0 - NoV);
+        o.distort = float4(alpha * 0.35, 0.0, 0.0, 0.0);
+        o.color = float4(col, a);
+        return o;
+    }
     if (in.params.x > 0.5) {
         // sphere-ish normal from the billboard corner: lit tops, darker bases, warm flame light from below
         float3 right = float3(f.view[0][0], f.view[1][0], f.view[2][0]);
