@@ -1030,6 +1030,22 @@ inline NatureSample natureSample(float2 xz, const device float4* g, constant Nat
     return o;
 }
 
+/// GPU culling of the instanced nature (grass tufts, near trees): a sphere (camera-relative centre c, radius rad)
+/// lying wholly outside the left, right, bottom or top side of the view frustum (viewProj m, applied to
+/// camera-relative points as the vertex shaders do). Near / far are not tested. Every vertex of an instance inside
+/// such a sphere would be clipped away, so skipping it changes nothing on screen.
+inline bool sphereOffScreen(float4x4 m, float3 c, float rad) {
+    float4 r0 = float4(m[0][0], m[1][0], m[2][0], m[3][0]);
+    float4 r1 = float4(m[0][1], m[1][1], m[2][1], m[3][1]);
+    float4 r3 = float4(m[0][3], m[1][3], m[2][3], m[3][3]);
+    float4 pl[4] = { r3 + r0, r3 - r0, r3 + r1, r3 - r1 };
+    for (int i = 0; i < 4; i++) {
+        float len = length(pl[i].xyz);
+        if (len > 1e-8 && dot(pl[i].xyz, c) + pl[i].w < -rad * len) return true;
+    }
+    return false;
+}
+
 // ---------- terrain patch edge stitching (PlanetTerrain.swift; Terrain.metal + Ocean.metal) ----------
 // A patch next to a COARSER neighbour (edges.{x,y,z,w} = 2^levelDifference for edges j=0, j=G-1, i=0, i=G-1; 1 = same
 // level) moves its in-between edge vertices (and their skirt) onto the straight line between the coarse vertices, so

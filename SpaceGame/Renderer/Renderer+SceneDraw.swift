@@ -97,6 +97,31 @@ extension Renderer {
         return u
     }
 
+    /// True when the box lo…hi under `model` lies wholly outside one side of the current pass's view volume
+    /// (`cullMatrix`: the camera's viewProj in the main pass, the light's in the shadow pass; nil = no culling).
+    /// Only the four side planes are tested (homogeneous clip space, valid behind the camera too), so nothing that
+    /// can put a single pixel or shadow texel on screen is ever skipped: the picture is identical, the GPU just stops
+    /// transforming the launch tower, the bay and the stand while Pot walks a kilometre away from them.
+    func offScreen(_ lo: Vec3, _ hi: Vec3, _ model: float4x4, pad: Float = 0.25) -> Bool {
+        guard let vp = cullMatrix else { return false }
+        let m = vp * model
+        let a = lo - Vec3(repeating: pad), b = hi + Vec3(repeating: pad)
+        guard a.x <= b.x, a.y <= b.y, a.z <= b.z else { return false }
+        var l = true, r = true, d = true, u = true
+        for i in 0..<8 {
+            let p = Vec4(i & 1 == 0 ? a.x : b.x, i & 2 == 0 ? a.y : b.y, i & 4 == 0 ? a.z : b.z, 1)
+            let c = m * p
+            if c.x >= -c.w { l = false }
+            if c.x <= c.w { r = false }
+            if c.y >= -c.w { d = false }
+            if c.y <= c.w { u = false }
+            if !(l || r || d || u) { return false }
+        }
+        return true
+    }
+
+    func offScreen(_ m: GPUMesh, _ model: float4x4) -> Bool { offScreen(m.boundsLo, m.boundsHi, model) }
+
     func drawScene(_ enc: MTLRenderCommandEncoder, fs: FrameState, shadowPass: Bool) {
         if frostZeroBuffer == nil {
             var z = FrostUniforms()
@@ -112,6 +137,7 @@ extension Renderer {
         if siteOn || !fs.outdoor {
             for m in (fs.outdoor ? siteMeshes : hangarMeshes) where (!shadowPass || m.castsShadow) {
                 if onPlanet && m.material.kind == .field { continue }
+                if offScreen(m, rel) { continue }
                 drawMesh(enc, m, model: rel, site: dither)
             }
         }
@@ -194,22 +220,22 @@ extension Renderer {
         let base = float4x4(translation: (bay.origin - fs.cameraWorld).float)
         let H = bay.height
         let doorH = max(H - MegaBayMesh.headerHeight, 1)
-        for m in bayGround where !shadowPass || m.castsShadow { drawMesh(enc, m, model: base, site: dither) }
+        for m in bayGround where (!shadowPass || m.castsShadow) && !offScreen(m, base) { drawMesh(enc, m, model: base, site: dither) }
         let walls = base * float4x4(scaling: Vec3(1, H, 1))
-        for m in bayWallsIn where !shadowPass || m.castsShadow { drawMesh(enc, m, model: walls, site: dither) }
-        if !bay.cutaway { for m in bayWallsOut where !shadowPass || m.castsShadow { drawMesh(enc, m, model: walls, site: dither) } }
+        for m in bayWallsIn where (!shadowPass || m.castsShadow) && !offScreen(m, walls) { drawMesh(enc, m, model: walls, site: dither) }
+        if !bay.cutaway { for m in bayWallsOut where (!shadowPass || m.castsShadow) && !offScreen(m, walls) { drawMesh(enc, m, model: walls, site: dither) } }
         if !shadowPass { enc.setCullMode(.none) }
         let doors = base * float4x4(scaling: Vec3(1, doorH, 1))
-        for m in bayDoors where !shadowPass || m.castsShadow { drawMesh(enc, m, model: doors, site: dither) }
+        for m in bayDoors where (!shadowPass || m.castsShadow) && !offScreen(m, doors) { drawMesh(enc, m, model: doors, site: dither) }
         if !shadowPass { enc.setCullMode(.back) }
         let top = base * float4x4(translation: Vec3(0, H, 0))
-        for m in bayTopIn where !shadowPass || m.castsShadow { drawMesh(enc, m, model: top, site: dither) }
-        if !bay.cutaway { for m in bayTopOut where !shadowPass || m.castsShadow { drawMesh(enc, m, model: top, site: dither) } }
+        for m in bayTopIn where (!shadowPass || m.castsShadow) && !offScreen(m, top) { drawMesh(enc, m, model: top, site: dither) }
+        if !bay.cutaway { for m in bayTopOut where (!shadowPass || m.castsShadow) && !offScreen(m, top) { drawMesh(enc, m, model: top, site: dither) } }
         if !shadowPass {
             var lv: Float = 10
             while lv < H - 9 {
                 let pm = base * float4x4(translation: Vec3(0, lv, 0))
-                for m in bayPlatform { drawMesh(enc, m, model: pm, site: dither) }
+                for m in bayPlatform where !offScreen(m, pm) { drawMesh(enc, m, model: pm, site: dither) }
                 lv += 10
             }
         }

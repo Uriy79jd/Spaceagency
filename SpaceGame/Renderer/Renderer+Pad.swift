@@ -111,10 +111,9 @@ extension Renderer {
     }
 
     func padInstancedPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = padInstancedPipelines[samples] { return p }
-        let p = makeRender("pbrVertexInstanced", "pbrFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true)
-        padInstancedPipelines[samples] = p
-        return p
+        cachedPSO(\.padInstancedPipelines, samples: samples) {
+            makeRender("pbrVertexInstanced", "pbrFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true)
+        }
     }
 
     func padShadowPipeline() -> MTLRenderPipelineState? {
@@ -166,6 +165,7 @@ extension Renderer {
             if shadowPass && !b.mesh.castsShadow { continue }
             if b.impostor && !farTower { continue }                      // far impostor replaces the lattice groups
             let model = b.mover == .none ? padModel : padModel * padMoverTransform(b.mover, fs.pad)
+            if offScreen(b.mesh, model) { continue }               // nothing of it in view / in the shadow map
             let w: Float = b.kind == .deflectorSteel ? steelWet : wet
             drawMesh(enc, b.mesh, model: model, extraZW: SIMD2<Float>(w, 0), site: dither)
         }
@@ -179,6 +179,7 @@ extension Renderer {
             let dist: Float = simd_length(camPad - q)
             if dist > g.lodFar * scale { continue }
             if quality <= 0 && g.lodFar < 300 && dist > g.lodNear * scale { continue }   // low tier: tiny parts only up close
+            if offScreen(g.lo, g.hi, padModel, pad: 1.5) { continue }   // the group's members (+ margin) all out of view
             let mesh = dist < g.lodNear * scale ? g.lod0 : g.lod1
             let mat = mesh.material
             var du = DrawUniforms()

@@ -113,6 +113,13 @@ final class Renderer: NSObject, MTKViewDelegate {
     var particleUpdatePipeline: MTLComputePipelineState?
     var natureGroundPipeline: MTLComputePipelineState?
     var natureGroundBuffer: MTLBuffer?
+    // GPU culling of the near trees and the two grass layers (Renderer+NatureCull.swift): the instances each draw
+    // keeps (private, [0] trees, [1] near grass, [2] far grass) and the indirect draw arguments, one set per frame
+    var treeCullPipeline: MTLComputePipelineState?
+    var grassCullPipeline: MTLComputePipelineState?
+    var natureCullIds: [MTLBuffer] = []
+    var natureCullArgs: [MTLBuffer] = []
+    var natureCullArgsTried = false
     /// Nature ground lattice: 72 × 72 nodes, 32 m apart (2.3 km, covers the largest tree impostor grid).
     static let natureNodes = 72
     static let natureSpacing: Float = 32
@@ -243,6 +250,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     var gpuTimes: [Double] = []
     var lastQualityChange: CFTimeInterval = 0
     var goodSince: CFTimeInterval = 0
+    var sceneClass = -1                // Renderer+Quality.sceneKind of the last frame
+    var settledSince = 0                // 1 + the tier last stored as settled for this scene (0 = none yet)
+    /// The current pass's view volume for Renderer.offScreen (set around drawScene only; nil = draw everything).
+    var cullMatrix: float4x4? = nil
+    var graceFrames = 0                 // frames whose GPU time adaptQuality ignores (scene / tier just changed)
     private var exposure: Float = 0.5
     let isSimulator: Bool
     let lock = NSLock()
@@ -253,6 +265,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// thread only (setup / draw).
     var disabledFeatures: Set<String> = []
     var loggedFailures: Set<String> = []
+    let logLock = NSLock()
+    /// Guards the per-MSAA pipeline caches (Renderer+Pipelines cachedPSO) and the set of pipelines being compiled.
+    let psoCond = NSCondition()
+    var psoBuilding: Set<String> = []
     // lazily allocated triple buffers: one attempt each (a failed allocation is not retried every frame)
     private var orbitLineBuffersTried = false
     private var ringBuffersTried = false
@@ -322,6 +338,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if terrain == nil { disable("terrain", "PlanetTerrain init failed") }
         if ocean == nil { disable("ocean", "PlanetOcean init failed") }
         makeNoiseTextures()
+        warmPipelines()                 // compile the scene pipelines in the background (Renderer+Pipelines)
     }
 
     // MARK: MTKViewDelegate
@@ -342,6 +359,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         engine.viewSize = view.bounds.size
         let now = CACurrentMediaTime()
         let fs = engine.frame(now: now)
+        noteScene(fs)                                   // Renderer+Quality: start a new scene at its settled tier
         engine.updateAudio()
         let frameDt = Float(lastDrawTime > 0 ? min(max(now - lastDrawTime, 0.001), 0.05) : 1.0 / 60.0)
         frameMsAvg += (Double(frameDt) * 1000 - frameMsAvg) * 0.1
@@ -545,7 +563,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setCullMode(.none)
             enc.setDepthBias(0.002, slopeScale: 2.0, clamp: 0.01)
             enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+            cullMatrix = fu.lightViewProj
             drawScene(enc, fs: fs, shadowPass: true)
+            cullMatrix = nil
             enc.endEncoding()
         }
 
@@ -569,6 +589,15 @@ final class Renderer: NSObject, MTKViewDelegate {
             cenc.dispatchThreadgroups(groups, threadsPerThreadgroup: tg)
             cenc.endEncoding()
         }
+        // ---------- GPU culling of the near trees and the grass (Renderer+NatureCull.swift) ----------
+        let natureHeight: Double = fs.earthCentre != nil ? fs.cameraAltitude : fs.cameraWorld.y
+        let nature = Renderer.natureLayout(fs, q)
+        let tuftVerts = 9 * max(q.grassBlades, 1) - 2                    // B-blade tufts (Grass.metal)
+        let culled = cullNature(cb, q: q, layout: nature, fu: &fu, natureG: &natureG,
+                                grass: outdoor && natureHeight < 150 && fs.siteFade > 0.99,
+                                trees: outdoor && natureHeight < 2500 && fs.siteFade > 0.99 && treeTextures.count == 5,
+                                tuftVerts: tuftVerts)
+        let cullArgs = culled.trees || culled.grass ? natureArgs() : nil
 
         // ---------- main HDR pass ----------
         let msaa = builtMSAA                           // the sample count the current targets were built with
@@ -604,7 +633,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setFragmentTexture(materialDetailTex, index: 2)
             bindPadTextures(enc)                           // pad concrete (PBR kind 16): textures 3…5
             padRestorePipeline = pso
+            cullMatrix = fu.viewProj
             drawScene(enc, fs: fs, shadowPass: false)
+            cullMatrix = nil
             // whole-world terrain (TSR): cube-sphere patches, each drawn camera-relative (double offset on the CPU)
             if outdoor, let ec = fs.earthCentre, let tr = terrain, let tpso = terrainPipeline(samples: msaa) {
                 let items = tr.update(camera: fs.cameraWorld, earthCentre: ec, viewProj: fu.viewProj, projYScale: proj.columns.1.y,
@@ -675,31 +706,26 @@ final class Renderer: NSObject, MTKViewDelegate {
             let camHeight: Double = fs.earthCentre != nil ? fs.cameraAltitude : fs.cameraWorld.y
             if outdoor && camHeight < 150 && fs.siteFade > 0.99, let gp = grassPipeline(samples: msaa) {
                 let n = q.grassCells
-                let cell = q.grassCell
                 // centred ON the camera: the patch does not move when the view turns (it used to sit ahead of the
-                // camera, so spinning the view swept it round and the grass near the camera popped in and out)
-                let camXZ = SIMD2<Float>(Float(fs.cameraWorld.x), Float(fs.cameraWorld.z))
-                let c = (camXZ / cell).rounded(.toNearestOrAwayFromZero) * cell
+                // camera, so spinning the view swept it round and the grass near the camera popped in and out).
+                // The grids come from Renderer.natureLayout, the same ones the cull kernel used.
                 let impW = fs.impingement + fs.cameraWorld.float
-                let half = Float(n) * cell * 0.5
-                var gpar = GrassParams(grid: Vec4(c.x, c.y, cell, Float(n)),
+                var gpar = GrassParams(grid: nature.grassNear,
                                        blast: Vec4(impW.x, impW.z, Float(pl.wallJetRadius), Float(pl.groundFactor) * Float(pl.active)),
                                        misc: Vec4(Float(fs.time.truncatingRemainder(dividingBy: 1000)), fs.wind.x, fs.wind.z, impW.y))
-                gpar.band = Vec4(0, 0, half * 0.55, half * 0.95)
+                gpar.band = nature.grassNearBand
+                gpar.style.y = culled.grass ? 1 : 0                // draw from the cull list
                 // Pot treading the grass down (where he stands + his recent steps)
                 withUnsafeMutableBytes(of: &gpar.trample) { raw in
                     let t = raw.bindMemory(to: Vec4.self)
                     for i in 0..<min(fs.potTrample.count, t.count) { t[i] = fs.potTrample[i] }
                 }
                 // the sparse far layer: 4× the cell, wider tufts, handing over across the near layer's outer band
-                let farCell = cell * 4
-                let farN = Int(Float(n) * 0.9)
-                let fc = (camXZ / farCell).rounded(.toNearestOrAwayFromZero) * farCell
-                let farHalf = Float(farN) * farCell * 0.5
+                let farN = Int(nature.grassFar.w)
                 var gfar = gpar
-                gfar.grid = Vec4(fc.x, fc.y, farCell, Float(farN))
-                gfar.band = Vec4(half * 0.55, half * 0.95, farHalf * 0.6, farHalf * 0.96)
-                gfar.style = Vec4(2.4, 0, 0, 0)
+                gfar.grid = nature.grassFar
+                gfar.band = nature.grassFarBand
+                gfar.style = Vec4(2.4, culled.grass ? 1 : 0, 0, 0)
                 enc.setRenderPipelineState(gp)
                 enc.setCullMode(.none)
                 enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
@@ -709,25 +735,31 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setFragmentTexture(shadowMap, index: 0)
                 enc.setFragmentTexture(envSpec, index: 1)          // image-based irradiance, as on the ground
-                let tuftVerts = 9 * max(q.grassBlades, 1) - 2                    // B-blade tufts (Grass.metal)
-                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: tuftVerts, instanceCount: n * n)
+                enc.setVertexBuffer(natureIds(1), offset: 0, index: 5)
+                if culled.grass, let ab = cullArgs {
+                    enc.drawPrimitives(type: .triangleStrip, indirectBuffer: ab, indirectBufferOffset: Renderer.natureArgsStride)
+                } else {
+                    enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: tuftVerts, instanceCount: n * n)
+                }
                 enc.setVertexBytes(&gfar, length: MemoryLayout<GrassParams>.stride, index: 2)
-                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 25, instanceCount: farN * farN)
+                enc.setVertexBuffer(natureIds(2), offset: 0, index: 5)
+                if culled.grass, let ab = cullArgs {
+                    enc.drawPrimitives(type: .triangleStrip, indirectBuffer: ab, indirectBufferOffset: 2 * Renderer.natureArgsStride)
+                } else {
+                    enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 25, instanceCount: farN * farN)
+                }
                 enc.setCullMode(.back)
             }
             // South-Texas scrub trees: near instanced meshes + far impostors around the camera (skipped high up)
             if outdoor && camHeight < 2500 && fs.siteFade > 0.99, treeTextures.count == 5, let tm = treeMesh, let tp = treePipeline(samples: msaa),
                let ip = treeImpostorPipeline(samples: msaa) {
-                let cell: Float = 16
                 let camXZ = SIMD2<Float>(Float(fs.cameraWorld.x), Float(fs.cameraWorld.z))
-                let c = (camXZ / cell).rounded(.toNearestOrAwayFromZero) * cell
-                let nearHalf = Float(q.treeNear) * cell * 0.5
-                let farHalf = Float(q.treeFar) * cell * 0.5
-                let tmisc = Vec4(Float(fs.time.truncatingRemainder(dividingBy: 1000)), fs.wind.x, fs.wind.z, q.treeDensity)
+                let tmisc = nature.treeNear.misc
                 PotWalker.treeDensity = q.treeDensity          // the trunks he bumps into are the ones drawn (PotColliders)
-                let tlod = Vec4(nearHalf * 0.55, nearHalf * 0.85, farHalf * 0.95, 0)
-                var near = TreeParams(grid: Vec4(c.x, c.y, cell, Float(q.treeNear)), misc: tmisc, lod: tlod)
-                var far = TreeParams(grid: Vec4(c.x, c.y, cell, Float(q.treeFar)), misc: tmisc, lod: tlod)
+                // 16 m world cells round the camera (Renderer.natureLayout, the same grid the cull kernel used)
+                var near = nature.treeNear
+                near.lod.w = culled.trees ? 1 : 0                // draw from the cull list
+                var far = nature.treeFar
                 enc.setCullMode(.none)
                 // soft ground shadows first (the tree meshes cast none): blended, tested against the ground, not written
                 if let sp = treeShadowPipeline(samples: msaa) {
@@ -750,8 +782,14 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentTexture(shadowMap, index: 0)
                 enc.setFragmentTexture(envSpec, index: 1)
                 for (i, t) in treeTextures.prefix(3).enumerated() { enc.setFragmentTexture(t, index: 2 + i) }
-                enc.drawIndexedPrimitives(type: .triangle, indexCount: tm.indexCount, indexType: .uint32, indexBuffer: tm.indexBuffer,
-                                          indexBufferOffset: 0, instanceCount: q.treeNear * q.treeNear)
+                enc.setVertexBuffer(natureIds(0), offset: 0, index: 5)
+                if culled.trees, let ab = cullArgs {
+                    enc.drawIndexedPrimitives(type: .triangle, indexType: .uint32, indexBuffer: tm.indexBuffer, indexBufferOffset: 0,
+                                              indirectBuffer: ab, indirectBufferOffset: 0)
+                } else {
+                    enc.drawIndexedPrimitives(type: .triangle, indexCount: tm.indexCount, indexType: .uint32, indexBuffer: tm.indexBuffer,
+                                              indexBufferOffset: 0, instanceCount: q.treeNear * q.treeNear)
+                }
                 // leafy shrubs round the tree clumps and across the grass (36 leaf cards each, same lighting as the trees)
                 if q.bushCells > 0, let bp = bushPipeline(samples: msaa) {
                     let bcell: Float = 6
