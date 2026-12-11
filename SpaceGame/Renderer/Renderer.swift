@@ -161,6 +161,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     var stackComponentMeshes: [([GPUMesh], Bool)] = []  // per StackModel.all component: (meshes, double-sided)
     var lastEnvOutdoor = true
     var engineMeshes: [(GPUMesh, Bool, Bool)] = []    // (mesh, gimballed, interior liner: drawn double-sided)
+    /// Test-stand meshes of the other engines (StandEnginePicker), built on first use: (mesh, gimballed, double-sided).
+    var standEngineMeshCache: [EngineModel: [(GPUMesh, Bool, Bool)]] = [:]
     var unitCylinder: GPUMesh?
     var tv1Meshes: [(GPUMesh, Bool, Bool)] = []    // (mesh, double-sided, frosted tank)
     var frostZeroBuffer: MTLBuffer? = nil          // zeroed FrostUniforms (count 0) bound for every non-frosted draw

@@ -150,16 +150,18 @@ struct CraftFlightPlan {
         upper.spec.length = max(upperTopRel, payloadBase)
         plan.design = FlightDesign(booster: booster.spec, upper: upper.spec, fairingPlus: fp, fairingMinus: fm, payload: pay,
                                boosterTop: boosterTop, fairingBaseY: fairingBase, payloadBaseY: payloadBase)
-        // flight ids for action groups: engines in FlightSim order, RCS pods → their 4 ports, separators of the booster
+        // flight ids for action groups: engines in FlightSim order, RCS parts → their ports, separators of the booster
         for (k, pid) in plan.engineParts.enumerated() {
             let id: String = k < booster.engineParts.count ? "booster.engine.\(k)" : "upper.engine.\(k - booster.engineParts.count)"
             plan.flightIDs[pid] = [id]
         }
         for (seg, ids) in [("booster", lower), ("upper", upperIDs)] {
-            var pod = 0
-            for id in ids.sorted() where c.part(id)?.kind == .rcs {
-                plan.flightIDs[id] = (0..<4).map { "\(seg).rcs.\(pod * 4 + $0)" }
-                pod += 1
+            var port = 0                       // RCS parts carry 4 (quad / biprop), 5 (flush) or 1 (single nozzle) ports
+            for id in ids.sorted() {
+                guard let p = c.part(id), p.kind == .rcs else { continue }
+                let n: Int = p.rcsKind.portCount
+                plan.flightIDs[id] = (0..<n).map { "\(seg).rcs.\(port + $0)" }
+                port += n
             }
         }
         for id in lower where c.part(id)?.kind.separates == true { plan.flightIDs[id] = ["interstage"] }
@@ -209,6 +211,21 @@ struct CraftFlightPlan {
             local = MassShapes.cylinderShell(mass: m, radius: r, height: max(p.height, 0.2))
         case .rcs:
             local = MassItem(m, .zero, InertiaTensor.diagonal(DVec3(repeating: m * 0.05)))
+        case .crewCabin:
+            local = MassShapes.cylinderShell(mass: m, radius: r, height: max(p.height, 0.2))
+        case .satBus:
+            local = MassShapes.solidCylinder(mass: m, radius: r, height: max(p.height, 0.2))
+        case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna, .flap:
+            // small flush parts: a lump at their middle (a leg's along its stowed length, a fin's mid-span, a flap's
+            // plate centre)
+            let L: Double = max(p.topY - p.bottomY, p.outerRadius)
+            let c: DVec3
+            switch p.kind {
+            case .gridFin: c = DVec3(p.height / 2, 0, 0)
+            case .flap: c = DVec3(p.diameter * 0.45, p.height / 2, 0)
+            default: c = DVec3(p.outerRadius * 0.4, (p.bottomY + p.topY) / 2, 0)
+            }
+            local = MassItem(m, c, InertiaTensor.diagonal(DVec3(repeating: m * L * L / 12)))
         }
         var c: DVec3 = pose.point(local.center)
         c.y -= origin
@@ -232,6 +249,8 @@ struct CraftFlightPlan {
         var nPods = 0
         var gasCap = 0.0, gasLoad = 0.0
         var gasAt = DVec3.zero
+        var legs = false
+        var pins: [Double] = []
         var layout: [TankSpec] = []
         var hull: [HullSection] = []
         // stable order: engines by part id (the centre engine first in presets)
@@ -264,12 +283,26 @@ struct CraftFlightPlan {
                                                      maxGimbalDeg: min(def.maxGimbalDeg, max(p.gimbalLimit ?? def.maxGimbalDeg, 0)), def: def))
                 engineParts.append(id)
             case .rcs:
-                let ang: Double = atan2(pose.position.z, pose.position.x)
-                let rr: Double = simd_length(SIMD2<Double>(pose.position.x, pose.position.z))
                 let y: Double = pose.position.y - origin
-                for j in 0..<4 {
-                    let port = StackAssembly.rcsPort(angle: ang, port: j, y: y, radius: max(rr, 0.3))
-                    rcs.append(StackAssembly.Thruster(id: "\(prefix).rcs.\(rcs.count)", position: port.position, exhaust: port.exhaust, force: 2_000))
+                let style: RCSStyle = p.rcsKind
+                if style == .quad {
+                    // the original quad block: hull-scarfed ports exactly as before (StackAssembly.rcsPort)
+                    let ang: Double = atan2(pose.position.z, pose.position.x)
+                    let rr: Double = simd_length(SIMD2<Double>(pose.position.x, pose.position.z))
+                    for j in 0..<4 {
+                        let port = StackAssembly.rcsPort(angle: ang, port: j, y: y, radius: max(rr, 0.3))
+                        rcs.append(StackAssembly.Thruster(id: "\(prefix).rcs.\(rcs.count)", position: port.position, exhaust: port.exhaust,
+                                                          force: style.force, isp: style.isp))
+                    }
+                } else {
+                    // flush ports / single nozzle / biprop pod: the style's ports in the part frame (RCSStyle.localPorts)
+                    for port in style.localPorts {
+                        var at: DVec3 = pose.point(port.position)
+                        at.y -= origin
+                        let ex: DVec3 = simd_normalize(pose.vector(port.exhaust))
+                        rcs.append(StackAssembly.Thruster(id: "\(prefix).rcs.\(rcs.count)", position: at, exhaust: ex,
+                                                          force: style.force, isp: style.isp))
+                    }
                 }
                 rcsY += y; nPods += 1
             case .rcsTank:
@@ -279,6 +312,29 @@ struct CraftFlightPlan {
                 gasCap += p.gasCapacity
                 gasLoad += p.gasMass
                 gasAt += at * p.gasCapacity
+            case .gridFin:
+                // a lifting lattice at its mid-span: hinge along the radial, deploys with the booster's entry
+                let radial: DVec3 = pose.vector(DVec3(1, 0, 0))
+                let tangent: DVec3 = pose.vector(DVec3(0, 0, 1))
+                var at: DVec3 = pose.point(DVec3(p.height * 0.5, 0, 0))
+                at.y -= origin
+                surfaces.append(AeroSurface(id: "\(prefix).gridfin.p\(id)", kind: .gridFin, position: at, normal: tangent, hinge: radial,
+                                            area: max(p.diameter * p.height, 0.1), aspect: 1, maxDeflection: 20 * Double.pi / 180,
+                                            deployable: true))
+            case .flap:
+                // body flap: a plate in the radial–axial plane hinged along the hull (normal = tangent); turning it
+                // about the hinge trims how much it catches the flow on a belly-first fall (HeatShield.swift)
+                let tangent: DVec3 = pose.vector(DVec3(0, 0, 1))
+                let axis: DVec3 = pose.vector(DVec3(0, 1, 0))
+                var at: DVec3 = pose.point(DVec3(p.diameter * 0.5, p.height * 0.5, 0))
+                at.y -= origin
+                surfaces.append(AeroSurface(id: "\(prefix).flap.p\(id)", kind: .flap, position: at, normal: tangent, hinge: axis,
+                                            area: max(p.diameter * p.height, 0.1), aspect: max(p.diameter * p.diameter / max(p.diameter * p.height, 0.1), 0.3),
+                                            maxDeflection: 35 * Double.pi / 180))
+            case .landingLeg:
+                legs = true
+            case .catchPin:
+                pins.append(pose.position.y - origin)
             default:
                 radius = max(radius, p.radius)
             }
@@ -317,6 +373,8 @@ struct CraftFlightPlan {
             spec.n2Y = rcsY / Double(nPods)
         }
         spec.hull = hull
+        spec.landingLegs = legs
+        spec.catchPins = pins
         return Built(spec: spec, engineParts: engineParts)
     }
 
@@ -378,8 +436,17 @@ struct CraftFlightPlan {
             let w: Double = p.kind == .decoupler ? 0.012 * 0.5 : 0.005 * 1.2
             h = HullSection(name: "\(segment).\(p.kind.rawValue)\(p.id)", kind: .interstage, y0: y0, y1: y1, r0: r, r1: r,
                             material: .stainless, arealMass: w * CraftPart.steelDensity, noseBottom: 2.0 * r, noseTop: 2.0 * r)
-        case .fairing, .rcs, .rcsTank:
+        case .crewCabin, .satBus:
+            h = HullSection(name: "\(segment).\(p.kind.rawValue)\(p.id)", kind: .payload, y0: y0, y1: y1, r0: r, r1: r, material: .aluminium,
+                            arealMass: p.kind == .crewCabin ? 28 : 20, noseBottom: 2.0 * r, noseTop: 2.0 * r)
+            h.sealed = 1
+        case .fairing, .rcs, .rcsTank, .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna, .flap:
             return nil
+        }
+        // one-side heat shield tiles (HeatShield.swift): the tiled arc, in the segment frame
+        if let t = p.tiles {
+            let d: DVec3 = pose.vector(DVec3(cos(t.azimuth), 0, sin(t.azimuth)))
+            h.tiles = TileCover(azimuth: atan2(d.z, d.x), arc: t.arc)
         }
         // a rotated part (free attach, upside down) swaps its end faces
         if b.y < a.y {
@@ -430,7 +497,7 @@ struct CraftFlightPlan {
                                 joints: inout [StructuralJoint], surfaces: inout [AeroSurface]) {
         let off: Double = simd_length(SIMD2<Double>(pose.position.x, pose.position.z))
         let axial: Bool = off < 0.2 && abs(pose.vector(DVec3(0, 1, 0)).y) > 0.99
-        guard axial, p.kind != .rcs, p.kind != .engine, p.kind != .rcsTank else { return }
+        guard axial, p.kind != .rcs, p.kind != .engine, p.kind != .rcsTank, !p.kind.flushMount else { return }
         let y0: Double = pose.position.y - origin + p.bottomY
         let y1: Double = pose.position.y - origin + p.topY
         let r: Double = p.radius

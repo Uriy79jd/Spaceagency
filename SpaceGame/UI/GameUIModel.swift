@@ -257,6 +257,10 @@ struct TSRUIState: Equatable {
 /// SwiftUI-facing state. Updated by `GameEngine` at ~10 Hz (telemetry) or on events.
 final class GameUIModel: ObservableObject {
     @Published var enginePlaced = false
+    /// Engine the test stand fires (picked in StandEnginePicker; the tray drags this one onto the stand).
+    @Published var standEngine: EngineModel = .raptor3
+    /// Engine picker sheet over the stand (opened from the tray, or by Pot tapping the test stand building).
+    @Published var showStandPicker = false
     @Published var engineSelected = false
     @Published var running = false
     @Published var starting = false
@@ -287,6 +291,8 @@ final class GameUIModel: ObservableObject {
     @Published var tv1Translate = false              // manual: stick → RCS translation instead of rotation
     @Published var tv1Profile: FlightProfile = .tenK
     @Published var tv1Scenario: TestScenario = .nominal
+    /// Test-stand fault armed for the next start (shown under the fault buttons), empty = none.
+    @Published var standFault = ""
     @Published var tv1LandAtPad = false
     // TSR launch pad
     @Published var tsr = TSRUIState()
@@ -316,6 +322,8 @@ final class GameUIModel: ObservableObject {
     /// EXPLORE (GameEngine+Explore): the spot being explored (ExploreSpot raw value, nil = not exploring), Pot's
     /// status line, first-person view, and the time of day (hours, Engine/SkyClock.swift).
     @Published var explore: String? = nil
+    @Published var inCabin = false                     // Pot inside a crew cabin (GameEngine+Cabin)
+    @Published var craftHasCabin = false               // the flown craft has a crew cabin (flight HUD: Go inside)
     @Published var exploreInfo = ""
     @Published var potFirstPerson = false
     @Published var timeOfDay: Double = 10.6

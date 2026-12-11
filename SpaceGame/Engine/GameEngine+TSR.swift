@@ -247,6 +247,9 @@ extension GameEngine {
                 d.model = model
                 d.glow = craftGlow[id] ?? SIMD2<Float>(293, 0)
             }
+            if part.kind.articulated {
+                d.articulation = craftArticulation(f, part: part, segment: seg[pl.segment], model: model)
+            }
             if part.kind == .tank, seg[pl.segment] != nil {
                 // frost of this part's own oxidiser / fuel tanks: up to each liquid level, lagging as it drains
                 // (GameEngine+Frost; kerolox: the LOX side only)
@@ -279,11 +282,14 @@ extension GameEngine {
             case .rcsTank: pid = pl.segment == "booster" || pl.segment == "upper" ? pl.segment + ".n2" : nil
             case .rcs:
                 let prefix = pl.segment
+                // podIndex counts PORTS (an RCS part has 1, 4 or 5): its first port's id stands for the part
                 let n = podIndex[prefix, default: 0]
-                podIndex[prefix] = n + 1
-                pid = "\(prefix).rcs.\(n * 4)"
-                let c: DVec3 = pl.pose.point(DVec3(0.17, 0, 0))
-                v.append(TSRPartVolume(id: pid!, segment: s, a: c - DVec3(0, 0.45, 0), b: c + DVec3(0, 0.45, 0), r: 0.4))
+                podIndex[prefix] = n + part.rcsKind.portCount
+                pid = "\(prefix).rcs.\(n)"
+                let st: RCSStyle = part.rcsKind
+                let c: DVec3 = pl.pose.point(DVec3(max(st.standOff * 0.5, 0.05), 0, 0))
+                v.append(TSRPartVolume(id: pid!, segment: s, a: c - DVec3(0, st.topY, 0), b: c + DVec3(0, st.topY, 0),
+                                       r: st.outerRadius + 0.05))
                 continue
             default: break
             }

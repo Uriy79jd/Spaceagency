@@ -53,7 +53,7 @@ extension FlightSim {
             let pb = t.segment.toBody(t.spec.position)
             fng += fb
             Tb += simd_cross(pb - com, fb)
-            let used = t.spec.force * t.duty / (StackAssembly.rcsIsp * Atmosphere.g0) * dt
+            let used = t.spec.force * t.duty / (t.spec.isp * Atmosphere.g0) * dt
             t.segment.n2 = max(0, t.segment.n2 - used)
             n2Used += used
         }

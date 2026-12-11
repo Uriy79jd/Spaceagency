@@ -28,7 +28,7 @@ extension BuilderUI {
     @ViewBuilder func properties(_ p: CraftPart) -> some View {
         // header: name, mass, stage, activation group
         HStack(spacing: 6 * s) {
-            PartGlyph(kind: p.kind, engine: p.engine).frame(width: 22 * s, height: 22 * s)
+            PartGlyph(kind: p.kind, engine: p.engine, rcsStyle: p.rcsStyle).frame(width: 22 * s, height: 22 * s)
             Text(b.selectedName).font(Theme.title(10 * s)).foregroundColor(Theme.ink).lineLimit(1).minimumScaleFactor(0.7)
             Spacer(minLength: 0)
             if b.selectionCount > 1 {
@@ -68,6 +68,70 @@ extension BuilderUI {
         }
         if p.kind == .tank { tankSection(p) }
         if p.kind == .engine, let e = p.engine { engineSection(p, e) }
+        if p.kind == .rcsTank {
+            PropSection("RCS tank") {
+                PropToggle(title: "Inside the tank", isOn: p.inside ?? false,
+                           tip: "Mount it inside the tank it sits on, hidden from outside") { on in
+                    engine.builderEdit { $0.setInside(on) }
+                }
+            }
+        }
+        if p.kind == .rcs {
+            let st: RCSStyle = p.rcsKind
+            PropSection("RCS thrusters") {
+                PropStepper(title: "Kind", value: st.shortName, tip: st.tip) { d in
+                    let all = RCSStyle.allCases
+                    let i: Int = all.firstIndex(of: st) ?? 0
+                    let n = all.count
+                    engine.builderEdit { $0.setRCSStyle(all[((i + d) % n + n) % n]) }
+                }
+                PropRow(k: "Nozzles", v: "\(st.portCount) × \(String(format: "%.1f", st.force / 1000)) kN")
+                PropRow(k: "Propellant", v: st == .biprop ? "Hypergolic · Isp \(Int(st.isp)) s" : "N₂ cold gas · Isp \(Int(st.isp)) s",
+                        tip: "Draws its stage's RCS tank. Higher Isp makes the same tank last longer")
+            }
+        }
+        if p.kind == .crewCabin {
+            PropSection("Crew cabin") {
+                PropRow(k: "Decks", v: "\(p.cabinDecks)", tip: "Each deck has seats, bunks and lockers; ladders join them")
+                PropRow(k: "Pressurised volume", v: String(format: "%.0f m³", p.cabinVolume))
+                PropRow(k: "Windows", v: "Drag Window parts onto the cabin")
+            }
+        }
+        if p.kind.tileable {
+            PropSection("Heat shield tiles") {
+                PropToggle(title: "Tiles on this part", isOn: p.tiles != nil,
+                           tip: "Heat tiles cover one side of the whole rocket. Switch this part's tiles off or back on") { on in
+                    engine.builderEdit { $0.setPartTiles(on) }
+                }
+                if let hs = b.heatShield {
+                    PropStepper(title: "Tiled side", value: Craft.sideName(hs.azimuth),
+                                tip: "Turn the tiled side round the rocket, 15° a step. Every tiled part follows") { d in
+                        engine.builderEdit { $0.rotateHeatShield(Double(d) * 15) }
+                    }
+                    let arcs: [Double] = HeatShieldSide.arcChoices
+                    let ai: Int = arcs.indices.min { abs(arcs[$0] - hs.arc) < abs(arcs[$1] - hs.arc) } ?? 1
+                    PropStepper(title: "Wraps round", value: "\(hs.arcDegrees)°",
+                                tip: "How far round the rocket the tiles reach. 180° is half the hull, like a belly-flop ship") { d in
+                        let n = arcs.count
+                        engine.builderEdit { $0.setHeatShieldArc(arcs[((ai + d) % n + n) % n]) }
+                    }
+                    if p.tiles != nil {
+                        PropRow(k: "Tile mass", v: GameSettings.mass(p.tileMass),
+                                tip: "Hex silica tiles, ~4.5 cm thick. The tiled side survives ~1,950 K on entry, bare steel ~1,450 K")
+                    }
+                    SoftButton(title: "Remove all tiles", symbol: "trash", tint: Theme.danger) {
+                        engine.builderEdit { $0.removeHeatShield() }
+                    }
+                } else {
+                    PropRow(k: "Tiles", v: "Drop Heat tiles on one side")
+                }
+            }
+        }
+        if p.kind == .catchPin, let plan = b.catchPlan {
+            PropSection("Tower catch") {
+                PropRow(k: "Catch", v: plan.tipsOver ? "Tips over" : "Upright", tint: plan.tipsOver ? Theme.danger : Theme.good, tip: plan.summary)
+            }
+        }
         if p.kind == .payload {
             PropSection("Payload") {
                 PropSlider(title: "Payload mass", valueText: GameSettings.mass(p.payloadMass), value: p.payloadMass / 1000,

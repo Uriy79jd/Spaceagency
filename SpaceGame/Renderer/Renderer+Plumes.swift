@@ -32,30 +32,40 @@ extension Renderer {
         let peRatio = pl.exitPressure / max(pl.ambientPressure, 1e-3)
         let under = Float(smoothstepd(0.15, 2.0, log10(max(peRatio, 1))))
         let soft = max(under, vacF)
-        var sVis = clampf(Float(pl.shockSpacing) * reScale, 2 * re * 1.0, 2 * re * (1.5 + 4.5 * vacF))
-        sVis *= 1 + 2.0 * under
+        // sea level: the footage calibration (cells 1–1.5 exit diameters apart). As the jet turns under-expanded the
+        // spacing blends to the physical Prandtl–Pack value, so the cells grow with the swelling jet (and the
+        // diamonds widen with it, mode 2) instead of stretching into thin needles.
+        let sPhys = Float(pl.shockSpacing) * reScale
+        let sSL = clampf(sPhys, 2 * re, 2 * re * 1.5)
+        let sThin = clampf(sPhys, 2 * re, 2 * re * 12)
+        let sVis = sSL + (sThin - sSL) * soft
         // diamonds: weaker with altitude, none in vacuum
         let dstr = Float(pl.diamondStrength) * (1 - 0.6 * under) * (1 - vacF)
         u.shape = Vec4(rjVis, sVis, dstr, spreadTan)
         u.look = Vec4(vacF, Float(pl.brightness), Float(pl.afterburn), inst.copper)
+        // fuel-rich running (LOX starved): orange like the rich start transient, and sooty
+        let fuelRich = Float(pl.fuelRich)
         u.anim = Vec4(Float(fs.time.truncatingRemainder(dividingBy: 1000)), Float(pl.flash), Float(steps), Float(mode))
         u.ground = Vec4(inst.impingement, gf)
         let h = SIMD2<Float>(inst.axis.x, inst.axis.z)
         let hl = simd_length(h)
         let hn = hl > 1e-4 ? h / hl : SIMD2<Float>(1, 0)
         u.ground2 = Vec4(Float(pl.wallJetRadius), Float(pl.wallJetSpeed) * 0.16, fs.shockRingAge, hl)
-        u.ground3 = Vec4(hn.x, hn.y, Float(fs.cameraWorld.y), inst.rich)
+        u.ground3 = Vec4(hn.x, hn.y, Float(fs.cameraWorld.y), max(inst.rich, 0.8 * fuelRich))
         // core gain: full at sea level, dimmer with altitude, gone in vacuum (the cores draw is skipped at 0)
         let coreGain = (1 - vacF) * (1 - 0.75 * under)
         // cold-gas RCS jets (prop.w < 0) have no shock core
         u.bell = Vec4(inst.bellLength, inst.throatRadius, under, inst.prop.w < 0 ? 0 : coreGain)
         u.prop = inst.prop
+        if fuelRich > 0.01 && inst.prop.w >= 0 { u.prop.z = max(u.prop.z, 0.85 * fuelRich) }
         let camY = Float(fs.cameraWorld.y)
         if mode == 2 {
             // shock core capsule: first 6 cells at sea level → 2 in thin air / vacuum (ends between two diamonds),
             // cut short by the pad. The diamonds' width is capped near the exit radius (no giant serrated disks).
-            let cells = Float(Int(6 - 4 * soft + 0.5))
-            let rjCore = min(rjVis, re * (1.15 + 0.5 * under))
+            // start / shutdown: only the cells that have formed (whole cells, so the train never ends mid-diamond)
+            let cellsFull = Float(Int(6 - 4 * soft + 0.5))
+            let cells = max(1, (cellsFull * Float(clampd(pl.formation, 0, 1))).rounded(.up))
+            let rjCore = min(rjVis, re * (1.15 + 1.85 * under))     // the diamonds widen with the swelling jet
             u.shape.x = rjCore
             let rc = max(re, rjCore) * 1.05
             let len = max(min(cells * sVis, zImp - 0.3), 0)
@@ -176,7 +186,10 @@ extension Renderer {
             let k: Int = i < fs.craftDrawHeat.count ? fs.craftDrawHeat[i] : -1
             guard k >= 0, k < hus.count else { continue }
             guard let list = craftMeshes[CraftMesh.key(d.part, half: d.half)] else { continue }
-            for (m, twoSided) in list { draw(m, d.model, k, twoSided) }
+            for (m, twoSided) in list {
+                let model: float4x4 = d.part.kind.articulated ? d.model * CraftArticulation.transform(d.part, name: m.partName, d.articulation) : d.model
+                draw(m, model, k, twoSided)
+            }
         }
         enc.setCullMode(.back)
     }

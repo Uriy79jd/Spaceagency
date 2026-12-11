@@ -34,6 +34,22 @@ extension Renderer {
         return true
     }
 
+    /// Meshes of the engine on the test stand: the Raptor keeps its stand meshes (fixed block + gimballed engine);
+    /// the others are the same meshes the builder and flight draw (CraftMesh.engine), gimballed as one unit about
+    /// the mount, liners and inner walls double-sided.
+    func standEngineMeshes(_ m: EngineModel) -> [(GPUMesh, Bool, Bool)] {
+        if m == .raptor3 { return engineMeshes }
+        if let c = standEngineMeshCache[m] { return c }
+        var out: [(GPUMesh, Bool, Bool)] = []
+        for part in CraftMesh.engine(m) {
+            guard let g = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) else { continue }
+            let n = part.name.lowercased()
+            out.append((g, true, n.contains("inner") || n.contains("liner")))
+        }
+        standEngineMeshCache[m] = out
+        return out
+    }
+
     /// Engine model on the test stand / TV-1 (EngineLook): the stand goes through the same per-model look as flight.
     func standEngineLook(_ fs: FrameState) -> (model: EngineModel, bell: EngineLook.Bell, expansion: Double) {
         let def: PartDefinition = fs.engineDef ?? EngineModel.raptor3.def
@@ -144,7 +160,7 @@ extension Renderer {
         }
         if let fixed = fs.engineFixedModel, let gim = fs.engineGimbalModel {
             let standLook = standEngineLook(fs)
-            for (m, gimballed, inner) in engineMeshes {
+            for (m, gimballed, inner) in standEngineMeshes(standLook.model) {
                 if inner && !shadowPass { enc.setCullMode(.none) }
                 defer { if inner && !shadowPass { enc.setCullMode(.back) } }
                 drawMesh(enc, m, model: gimballed ? gim : fixed, highlight: fs.engineHighlight, ghost: fs.engineGhost, wallTemp: fs.wallTemp,
@@ -213,6 +229,7 @@ extension Renderer {
                 for part in CraftMesh.build(d.part, half: d.half) {
                     guard let m = GPUMesh(device: device, data: part.data, material: part.material, castsShadow: part.castsShadow) else { continue }
                     m.frostable = part.name == "tankSkin" || part.name == "tankWelds"
+                    m.partName = part.name
                     let twoSided = part.name.contains("Inner") || part.name.contains("Liner") || part.name.contains("fairing")
                     built.append((m, twoSided))
                 }
@@ -223,13 +240,16 @@ extension Renderer {
             let em: EngineModel = d.part.engine ?? .raptor3
             let liner: SIMD2<Float> = d.part.kind == .engine ? EngineLook.bell(em).liner : .zero
             let hl: Float = d.pulse > 0 ? 2 + d.pulse : 0
+            let articulated = d.part.kind.articulated
             for (m, twoSided) in list ?? [] where !shadowPass || m.castsShadow {
                 if twoSided && !shadowPass { enc.setCullMode(.none) }
                 if d.part.kind == .engine {
                     drawMesh(enc, m, model: d.model, highlight: hl, ghost: d.ghost, wallTemp: d.glow.x, combustion: d.glow.y, extraZW: liner,
                              propellant: em.propellant)
                 } else {
-                    drawMesh(enc, m, model: d.model, highlight: hl, ghost: d.ghost, frost: shadowPass ? nil : d.frostDraw)
+                    // deployable parts: each moving piece rides its own fold / swing / Sun-tracking transform
+                    let model: float4x4 = articulated ? d.model * CraftArticulation.transform(d.part, name: m.partName, d.articulation) : d.model
+                    drawMesh(enc, m, model: model, highlight: hl, ghost: d.ghost, frost: shadowPass ? nil : d.frostDraw)
                 }
                 if twoSided && !shadowPass { enc.setCullMode(.back) }
             }

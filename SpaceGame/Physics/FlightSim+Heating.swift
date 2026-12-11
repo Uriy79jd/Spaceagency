@@ -86,6 +86,24 @@ extension FlightSim {
 
     // MARK: per step
 
+    /// Body b's direction of travel through the air (body frame).
+    static func flowDir(_ b: FlightBody) -> DVec3 {
+        let v: Double = simd_length(b.vRelBody)
+        return v > 1e-6 ? b.vRelBody / v : DVec3(0, 1, 0)
+    }
+
+    /// The skin a section shows the flow: its tiles when the windward side (the side the body moves toward, `dirBody`
+    /// in the body frame) lies inside its tiled arc and the flow comes in from the side (not end-on), else its own
+    /// material. Returns the material and the heated layer's areal mass.
+    static func windwardSkin(_ s: HullSection, dirBody: DVec3) -> (HullMaterial, Double) {
+        guard let t = s.tiles else { return (s.material, s.arealMass) }
+        let side: Double = (dirBody.x * dirBody.x + dirBody.z * dirBody.z).squareRoot()
+        guard side > 0.2 else { return (s.material, s.arealMass) }
+        let a: Double = atan2(dirBody.z, dirBody.x)
+        guard t.covers(a) else { return (s.material, s.arealMass) }
+        return (.tile, max(s.arealMass, CraftPart.tileArealMass))
+    }
+
     /// Propellant temperature (K) for a tank by its liquid density: LOX 90, CH4 112, RP-1 290, LH2 20.
     static func propellantK(_ t: StackAssembly.Tank, oxidiser: Bool) -> Double {
         if oxidiser { return 90 }
@@ -171,7 +189,9 @@ extension FlightSim {
             en.conduction = L.conduction[i]
             var skin = env.skins[k]
             let hadAblator: Bool = sec.ablator > 0
-            let ablated: Double = HeatingModel.stepSkin(&skin, mat: sec.material, arealMass: sec.arealMass, load: load, env: en, dt: dt)
+            // tiled side facing the flow: ceramic tile limits and thermal mass (HeatShield.swift)
+            let (mat, areal) = FlightSim.windwardSkin(sec, dirBody: dirBody)
+            let ablated: Double = HeatingModel.stepSkin(&skin, mat: mat, arealMass: areal, load: load, env: en, dt: dt)
             if ablated > 0 {
                 let face: Double = Double.pi * sec.meanRadius * sec.meanRadius
                 let area: Double = load.leading ? face : 0.5 * sec.sideArea
@@ -179,14 +199,14 @@ extension FlightSim {
                 env.massLoss += ablated * area
             }
             // wreck burning up: past its failure temperature the metal sheds, carrying the excess heat away
-            if env.destroyed && !env.burnedUp && skin.temp > sec.material.failK && sec.material.failK < 5_000 {
-                let excessJ: Double = (skin.temp - sec.material.failK) * sec.arealMass * sec.material.cp
+            if env.destroyed && !env.burnedUp && skin.temp > mat.failK && mat.failK < 5_000 {
+                let excessJ: Double = (skin.temp - mat.failK) * areal * mat.cp
                 let area: Double = load.leading ? Double.pi * sec.meanRadius * sec.meanRadius : 0.5 * sec.sideArea
                 env.massLoss += excessJ * area / FlightSim.burnUpEnthalpy
-                skin.temp = sec.material.failK
+                skin.temp = mat.failK
             }
             // failure: held past the limit
-            let lim: Double = HeatingModel.failLimit(sec.material, ablatorLeft: skin.ablator, hadAblator: hadAblator)
+            let lim: Double = HeatingModel.failLimit(mat, ablatorLeft: skin.ablator, hadAblator: hadAblator)
             if !skin.failed && skin.temp > lim {
                 skin.overTime += dt
             } else {
@@ -220,17 +240,19 @@ extension FlightSim {
         // worst section: highest warning level first (past its warning temperature, near its failure temperature),
         // then the closest to its failure temperature
         var worst = -1.0
+        let dir: DVec3 = FlightSim.flowDir(b)
         for it in L.items {
             let s = it.env.skins[it.section], sec = it.env.sections[it.section]
             if s.failed { continue }
-            let lim: Double = HeatingModel.failLimit(sec.material, ablatorLeft: s.ablator, hadAblator: sec.ablator > 0)
-            let level: Int = s.temp >= 0.9 * lim ? 2 : (s.temp >= sec.material.warnK ? 1 : 0)
+            let (mat, _) = FlightSim.windwardSkin(sec, dirBody: dir)
+            let lim: Double = HeatingModel.failLimit(mat, ablatorLeft: s.ablator, hadAblator: sec.ablator > 0)
+            let level: Int = s.temp >= 0.9 * lim ? 2 : (s.temp >= mat.warnK ? 1 : 0)
             let ratio: Double = (s.temp - 250) / max(lim - 250, 1)
             let score: Double = Double(level) * 10 + min(ratio, 9)
             r.peakFlux = max(r.peakFlux, s.peakFlux)
             if score > worst {
                 worst = score
-                r.temp = s.temp; r.limit = lim; r.warnK = sec.material.warnK; r.section = sec.name; r.flux = s.flux
+                r.temp = s.temp; r.limit = lim; r.warnK = mat.warnK; r.section = sec.name; r.flux = s.flux
                 r.warning = level
             }
         }
@@ -240,11 +262,13 @@ extension FlightSim {
     /// Every section of body b (per-part arrays for the renderer / part list).
     func partThermals(_ b: FlightBody) -> [PartThermal] {
         let L = bodyLayout(b)
+        let dir: DVec3 = FlightSim.flowDir(b)
         return L.items.map { it in
             let s = it.env.skins[it.section], sec = it.env.sections[it.section]
+            let (mat, _) = FlightSim.windwardSkin(sec, dirBody: dir)
             return PartThermal(segment: it.env.name, section: sec.name, partID: sec.partID, temperature: s.temp, flux: s.flux,
-                               peakFlux: s.peakFlux, limit: HeatingModel.failLimit(sec.material, ablatorLeft: s.ablator, hadAblator: sec.ablator > 0),
-                               warn: sec.material.warnK, ablatorLeft: s.ablator, failed: s.failed)
+                               peakFlux: s.peakFlux, limit: HeatingModel.failLimit(mat, ablatorLeft: s.ablator, hadAblator: sec.ablator > 0),
+                               warn: mat.warnK, ablatorLeft: s.ablator, failed: s.failed)
         }
     }
 

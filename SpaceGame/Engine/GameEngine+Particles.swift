@@ -28,7 +28,8 @@ extension GameEngine {
         }
         let q = s.gimbal.rotation
         let pivot = DVec3(0, Double(RaptorMesh.pivotY), 0)
-        let exitLocal = DVec3(0, -Double(RaptorMesh.height), 0)
+        // every stand engine hangs from its mount face with the nozzle exit at −height (CraftMesh.engine convention)
+        let exitLocal = DVec3(0, -e.def.heightM, 0)
         let exit = e.position + pivot + simd_act(q, exitLocal - pivot)
         let axis = s.gimbal.exhaustAxis
         let hit = impingement.cast(origin: exit, direction: axis)

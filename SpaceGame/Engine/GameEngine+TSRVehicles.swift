@@ -204,6 +204,8 @@ extension GameEngine {
     }
 
     func pushTSR(_ f: FlightSim) {
+        let hasCabin = !craftCabinIDs().isEmpty
+        if ui.craftHasCabin != hasCabin { ui.craftHasCabin = hasCabin }
         var u = TSRUIState()
         let t = f.snapshot()
         u.phase = TSRUIState.phaseName(f.phase)

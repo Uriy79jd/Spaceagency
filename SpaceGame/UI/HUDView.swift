@@ -47,7 +47,7 @@ struct StandHUD: View {
     }
 
     private var title: String {
-        ui.site == "pad" ? "TV-1 · " + ui.tv1Profile.rawValue + " · " + ui.tv1Scenario.rawValue : "Raptor 3 static fire"
+        ui.site == "pad" ? "TV-1 · " + ui.tv1Profile.rawValue + " · " + ui.tv1Scenario.rawValue : ui.standEngine.name + " static fire"
     }
 
     @ViewBuilder private var altitudeGauge: some View {
@@ -79,7 +79,7 @@ struct StandHUD: View {
                 }
                 .frame(width: 40 * s, height: 40 * s)
                 .shadow(color: Theme.shadow, radius: 3 * s, x: 0, y: 1 * s)
-                SectionLabel(text: "Raptor 3")
+                SectionLabel(text: ui.standEngine.name)
             }
         }
     }

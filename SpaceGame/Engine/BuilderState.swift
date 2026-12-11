@@ -18,6 +18,7 @@ struct CraftDraw {
     var glow = SIMD2<Float>(293, 0)   // engines: wall temperature, combustion
     var frost: Float = 0              // legacy (unused by the shader since the frost round): frost amount
     var frostDraw: FrostDraw? = nil   // cryo tanks in flight: per-tank liquid levels / frost lines (GameEngine+Frost)
+    var articulation = PartArticulation()   // deployable parts: deploy fraction, Sun-tracking angle (CraftArticulation)
 }
 
 /// Mega Bay draw state (renderer).
@@ -93,6 +94,10 @@ struct BuilderUIState: Equatable {
     var toast: String? = nil
     var attachCount = 0               // bumps on every attach (haptic + click in the UI)
     var preflight: CraftFlightPlan.Preflight? = nil
+    var catchPlan: TowerCatchPlan? = nil   // booster catch pins (CraftPartLibrary.swift)
+    var heatShield: HeatShieldSide? = nil  // the craft's tiled side (HeatShield.swift)
+    var cutaway = false                    // tanks / cabins drawn cut open to show their insides
+    var deployPreview = false              // legs / grid fins / solar arrays shown open
 }
 
 struct BuilderActionRow: Equatable, Identifiable {

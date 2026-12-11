@@ -14,8 +14,9 @@ extension Builder {
     /// Tap on a tray item: attach it somewhere sensible (KSP-style "next free node"): engines under the selected /
     /// lowest tank, RCS around the selected / top tank with 4-way symmetry, stack parts on the selected part's top
     /// node or the topmost free top node; an empty floor makes it the root.
-    func quickAdd(_ kind: CraftPartKind, engine: EngineModel = .raptor3) {
+    func quickAdd(_ kind: CraftPartKind, engine: EngineModel = .raptor3, rcsStyle: RCSStyle? = nil) {
         var p = Craft.template(kind, engine: engine)
+        if kind == .rcs { p.rcsStyle = rcsStyle }
         pushUndo()
         if craft.parts.isEmpty {
             if kind == .engine { say("Start with a tank, then add engines under it"); undoStack.removeLast(); return }
@@ -26,7 +27,7 @@ extension Builder {
             return
         }
         // match the selected / root diameter for stack parts
-        if let s = selected.flatMap({ craft.part($0) }) ?? craft.root, kind.resizableDiameter && kind != .payload && kind != .rcsTank && s.kind != .engine && s.kind != .rcs {
+        if let s = selected.flatMap({ craft.part($0) }) ?? craft.root, kind.resizableDiameter && !kind.flushMount && kind != .payload && kind != .rcsTank && s.kind != .engine && s.kind != .rcs {
             p.diameter = s.diameter
         }
         switch kind {
@@ -51,6 +52,44 @@ extension Builder {
             guard let tank = selectedOr(.tank) else { say("Add a tank first"); undoStack.removeLast(); return }
             let t = craft.part(tank)!
             attachNew(p, parent: tank, attach: .surface(theta: 0, y: max(t.topY - 3.0, t.topY * 0.5)), symmetryN: max(symmetry, 1))
+        case .gridFin:
+            // four near the top of the selected / topmost tank, folded flat
+            guard let tank = selectedOr(.tank) else { say("Add a tank first"); undoStack.removeLast(); return }
+            let t = craft.part(tank)!
+            attachNew(p, parent: tank, attach: .surface(theta: Double.pi / 4, y: t.topY - 0.8), symmetryN: max(symmetry, 4))
+        case .landingLeg:
+            // four at the bottom of the lowest tank (hinge near its base)
+            guard let tank = engineTarget() else { say("Add a tank first"); undoStack.removeLast(); return }
+            let t = craft.part(tank)!
+            attachNew(p, parent: tank, attach: .surface(theta: 0, y: t.bottomY + 0.3), symmetryN: max(symmetry, 4))
+        case .catchPin:
+            // two, high on the lowest tank (above half its height so the tower can hold it upright)
+            guard let tank = engineTarget() else { say("Add a tank first"); undoStack.removeLast(); return }
+            let t = craft.part(tank)!
+            attachNew(p, parent: tank, attach: .surface(theta: Double.pi / 2, y: t.topY - 1.5), symmetryN: max(symmetry, 2))
+        case .window:
+            guard let cab = selectedOr(.crewCabin) else { say("Add a crew cabin first, then drag windows onto it"); undoStack.removeLast(); return }
+            let c = craft.part(cab)!
+            attachNew(p, parent: cab, attach: .surface(theta: 0, y: min(c.topY - 1.2, c.topY * 0.7)), symmetryN: max(symmetry, 1))
+        case .flap:
+            // a pair at the edges of the tiled side (HeatShield.swift): aft flaps low on the selected / lowest tank,
+            // forward flaps on a selected nose cone or cabin
+            let host: Int?
+            if let s = selected, let sp = craft.part(s), [.tank, .noseCone, .crewCabin].contains(sp.kind) { host = s } else { host = engineTarget() }
+            guard let hid = host, let h = craft.part(hid) else { say("Add a tank first"); undoStack.removeLast(); return }
+            let y: Double = h.kind == .tank ? h.bottomY + 0.6 : h.bottomY + 0.3
+            p.height = min(p.height, max(h.topY - y - 0.2, 1.5))
+            // curved hosts: keep the flap on the part of the skin that is still nearly vertical (it hinges straight)
+            if h.kind == .noseCone { p.height = min(p.height, max(h.height * 0.3, 1.5)); p.diameter = min(p.diameter, 2.2) }
+            if h.kind == .crewCabin { p.height = min(p.height, max(h.height * 0.75 - 0.3, 1.5)) }
+            attachNew(p, parent: hid, attach: .surface(theta: flapTheta(on: hid), y: y), symmetryN: max(symmetry, 2))
+        case .solarArray, .antenna:
+            // on the selected part's side (a satellite bus, cabin or tank), arrays in pairs
+            guard let s = selected.flatMap({ craft.part($0) }) ?? craft.root, s.kind != .engine, !s.kind.flushMount else {
+                say("Select a bus, cabin or tank first"); undoStack.removeLast(); return
+            }
+            let pairs: Int = kind == .solarArray ? max(symmetry, 2) : 1
+            attachNew(p, parent: s.id, attach: .surface(theta: kind == .antenna ? Double.pi / 4 : 0, y: (s.bottomY + s.topY) / 2), symmetryN: pairs)
         default:
             guard let node = freeTopNode() else { say("No free node: select a part with an open top"); undoStack.removeLast(); return }
             attachNew(p, parent: node, attach: .stackTop, symmetryN: 1)
@@ -112,10 +151,11 @@ extension Builder {
     // MARK: drag & snap
 
     /// Start carrying a new part from the tray.
-    func beginTrayDrag(_ kind: CraftPartKind, engine: EngineModel = .raptor3) {
+    func beginTrayDrag(_ kind: CraftPartKind, engine: EngineModel = .raptor3, rcsStyle: RCSStyle? = nil) {
         var c = Craft()
         var p = Craft.template(kind, engine: engine)
-        if let s = selected.flatMap({ craft.part($0) }) ?? craft.root, kind.resizableDiameter && kind != .payload && kind != .rcsTank {
+        if kind == .rcs { p.rcsStyle = rcsStyle }
+        if let s = selected.flatMap({ craft.part($0) }) ?? craft.root, kind.resizableDiameter && !kind.flushMount && kind != .payload && kind != .rcsTank {
             p.diameter = s.kind == .engine || s.kind == .rcs ? p.diameter : s.diameter
         }
         if kind == .engine, let t = engineTarget().flatMap({ craft.part($0) }) {
@@ -411,7 +451,7 @@ extension Builder {
         case .mount: seamY = 0
         default: seamY = (p.bottomY + p.topY) / 2
         }
-        let r: Double = p.kind == .engine ? 0.35 : (p.kind == .rcs ? 0.4 : p.outerRadius)
+        let r: Double = p.kind == .engine ? 0.35 : (p.kind == .rcs ? p.rcsKind.outerRadius + 0.05 : p.outerRadius)
         welds.append(WeldFX(center: w.point(DVec3(0, seamY, 0)), axis: w.vector(DVec3(0, 1, 0)), radius: r))
     }
 }

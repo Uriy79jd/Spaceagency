@@ -85,20 +85,36 @@ enum PartFinish: String, Codable, CaseIterable, Identifiable {
 /// Engine models the builder offers. Each family is one propellant; sea-level and vacuum variants.
 enum EngineModel: String, Codable, CaseIterable, Identifiable {
     case raptor3, raptor3Vac, merlin1D, merlinVac, rs25, j2x
+    // parts-library round (2026-12-11): generic engines inspired by real families (names are the game's own)
+    case halberd, corvid, lumenVac, ember, granite, colossus, pixie, pixieVac
 
     var id: String { rawValue }
     var propellant: Propellant {
         switch self {
-        case .raptor3, .raptor3Vac: return .methalox
-        case .merlin1D, .merlinVac: return .kerolox
-        case .rs25, .j2x: return .hydrolox
+        case .raptor3, .raptor3Vac, .halberd, .corvid: return .methalox
+        case .merlin1D, .merlinVac, .colossus, .pixie, .pixieVac: return .kerolox
+        case .rs25, .j2x, .lumenVac, .ember, .granite: return .hydrolox
         }
     }
-    var vacuumOptimised: Bool { self == .raptor3Vac || self == .merlinVac || self == .j2x }
+    var vacuumOptimised: Bool {
+        switch self {
+        case .raptor3Vac, .merlinVac, .j2x, .lumenVac, .ember, .pixieVac: return true
+        default: return false
+        }
+    }
     var name: String { def.name }
+    /// Engines from the parts-library round: drawn by EngineDetailMesh (turbopumps, manifolds, valves, actuators).
+    var detailed: Bool {
+        switch self {
+        case .halberd, .corvid, .lumenVac, .ember, .granite, .colossus, .pixie, .pixieVac: return true
+        default: return false
+        }
+    }
 
-    /// The equivalent engine of another propellant family (same role: sea level / vacuum).
+    /// The equivalent engine of another propellant family (same role: sea level / vacuum). The same family keeps
+    /// the engine the player picked.
     func switched(to p: Propellant) -> EngineModel {
+        if p == propellant { return self }
         switch (p, vacuumOptimised) {
         case (.methalox, false): return .raptor3
         case (.methalox, true): return .raptor3Vac
@@ -174,6 +190,83 @@ enum EngineModel: String, Codable, CaseIterable, Identifiable {
                 cStar: 2_330, mixtureRatio: 6.0, minThrottle: 0.8, maxGimbalDeg: 4, gimbalRateDegS: 15,
                 oxPumpRPM: 8_000, fuelPumpRPM: 27_000, pickRadius: 1.6,
                 description: "Gas-generator hydrolox upper-stage engine.")
+        default:
+            return EngineModel.makeLibrary(m)
+        }
+    }
+
+    /// The parts-library engines (sized so throat, expansion ratio, chamber pressure and exit diameter agree with the
+    /// quoted thrust; c* set from the quoted vacuum Isp). Generic names; the descriptions say what inspired them.
+    private static func makeLibrary(_ m: EngineModel) -> PartDefinition {
+        let g = 1.2
+        switch m {
+        case .halberd:
+            // ORSC methalox booster engine: 2,450 kN SL / 2,680 kN vac, Isp 310 / 339 s, Pc 134 bar, ε 21
+            return PartDefinition(
+                id: "halberd", name: "Halberd", category: "engine", mesh: "halberd", massKg: 2_100, heightM: 4.6,
+                exitDiameterM: 1.72, chamberPressureBar: 134, thrustSeaLevelN: 2_450_000, expansionRatio: 21, gamma: g,
+                cStar: 1_821, mixtureRatio: 3.6, minThrottle: 0.65, maxGimbalDeg: 7, gimbalRateDegS: 20,
+                oxPumpRPM: 19_000, fuelPumpRPM: 19_000, pickRadius: 0.95,
+                description: "Oxidiser-rich staged-combustion methalox booster engine, inspired by Blue Origin's BE-4.")
+        case .corvid:
+            // ORSC methalox, reusable medium booster: 733 kN SL / 794 kN vac, Isp 303 / 328 s, Pc 117 bar, ε 16
+            return PartDefinition(
+                id: "corvid", name: "Corvid", category: "engine", mesh: "corvid", massKg: 1_050, heightM: 3.3,
+                exitDiameterM: 0.88, chamberPressureBar: 117, thrustSeaLevelN: 733_000, expansionRatio: 16, gamma: g,
+                cStar: 1_790, mixtureRatio: 3.6, minThrottle: 0.5, maxGimbalDeg: 8, gimbalRateDegS: 25,
+                oxPumpRPM: 24_000, fuelPumpRPM: 24_000, pickRadius: 0.55,
+                description: "Simple, reusable oxidiser-rich methalox engine, inspired by Rocket Lab's Archimedes.")
+        case .lumenVac:
+            // hydrolox vacuum engine, deep throttling: 710 kN vac, Isp 445 s, Pc 50 bar, ε 85
+            return PartDefinition(
+                id: "lumenvac", name: "Lumen Vac", category: "engine", mesh: "lumenvac", massKg: 1_450, heightM: 4.9,
+                exitDiameterM: 2.8, chamberPressureBar: 50,
+                thrustSeaLevelN: seaLevelRating(vacThrust: 710_000, pcBar: 50, eps: 85, gamma: g), expansionRatio: 85, gamma: g,
+                cStar: 2_248, mixtureRatio: 6.0, minThrottle: 0.2, maxGimbalDeg: 5, gimbalRateDegS: 15,
+                oxPumpRPM: 20_000, fuelPumpRPM: 36_000, pickRadius: 1.45,
+                description: "Tap-off hydrolox upper-stage engine with a big radiatively cooled bell, inspired by Blue Origin's BE-3U.")
+        case .ember:
+            // closed expander hydrolox vacuum engine: 110 kN vac, Isp 465 s, Pc 44 bar, ε 280 (deployable extension)
+            return PartDefinition(
+                id: "ember", name: "Ember", category: "engine", mesh: "ember", massKg: 300, heightM: 4.1,
+                exitDiameterM: 2.1, chamberPressureBar: 44,
+                thrustSeaLevelN: seaLevelRating(vacThrust: 110_000, pcBar: 44, eps: 280, gamma: g), expansionRatio: 280, gamma: g,
+                cStar: 2_266, mixtureRatio: 6.0, minThrottle: 0.8, maxGimbalDeg: 4, gimbalRateDegS: 10,
+                oxPumpRPM: 12_000, fuelPumpRPM: 90_000, pickRadius: 1.05,
+                description: "Expander-cycle hydrolox upper-stage engine with a carbon nozzle extension, inspired by the RL10 family.")
+        case .granite:
+            // gas-generator hydrolox booster engine, ablative nozzle: 3,137 kN SL / 3,550 kN vac, Isp 364 / 412 s
+            return PartDefinition(
+                id: "granite", name: "Granite", category: "engine", mesh: "granite", massKg: 6_700, heightM: 5.2,
+                exitDiameterM: 2.3, chamberPressureBar: 102, thrustSeaLevelN: 3_137_000, expansionRatio: 21.5, gamma: g,
+                cStar: 2_211, mixtureRatio: 6.0, minThrottle: 0.57, maxGimbalDeg: 6, gimbalRateDegS: 15,
+                oxPumpRPM: 8_000, fuelPumpRPM: 30_000, pickRadius: 1.2,
+                description: "Big, simple gas-generator hydrolox booster engine with an ablative nozzle, inspired by the RS-68A.")
+        case .colossus:
+            // gas-generator kerolox heavy booster engine: 6,770 kN SL / 7,770 kN vac, Isp 265 / 304 s, Pc 70 bar, ε 16
+            return PartDefinition(
+                id: "colossus", name: "Colossus", category: "engine", mesh: "colossus", massKg: 8_400, heightM: 5.8,
+                exitDiameterM: 3.55, chamberPressureBar: 70, thrustSeaLevelN: 6_770_000, expansionRatio: 16, gamma: g,
+                cStar: 1_659, mixtureRatio: 2.36, minThrottle: 1.0, maxGimbalDeg: 6, gimbalRateDegS: 10,
+                oxPumpRPM: 5_500, fuelPumpRPM: 5_500, pickRadius: 1.8,
+                description: "Huge gas-generator kerolox engine with a turbine-exhaust manifold around the bell, inspired by the Saturn V F-1.")
+        case .pixie:
+            // electric-pump kerolox small-launcher engine: 25 kN SL / 31 kN vac, Pc 35 bar, ε 12
+            return PartDefinition(
+                id: "pixie", name: "Pixie", category: "engine", mesh: "pixie", massKg: 35, heightM: 0.9,
+                exitDiameterM: 0.28, chamberPressureBar: 35, thrustSeaLevelN: 24_900, expansionRatio: 12, gamma: g,
+                cStar: 1_834, mixtureRatio: 2.36, minThrottle: 0.6, maxGimbalDeg: 6, gimbalRateDegS: 40,
+                oxPumpRPM: 40_000, fuelPumpRPM: 40_000, pickRadius: 0.2,
+                description: "Battery-driven electric-pump kerolox engine with a printed chamber, inspired by Rocket Lab's Rutherford.")
+        default:
+            // pixieVac: vacuum version, 25.8 kN vac, Isp 343 s, ε 60
+            return PartDefinition(
+                id: "pixievac", name: "Pixie Vac", category: "engine", mesh: "pixievac", massKg: 40, heightM: 1.35,
+                exitDiameterM: 0.54, chamberPressureBar: 35,
+                thrustSeaLevelN: seaLevelRating(vacThrust: 25_800, pcBar: 35, eps: 60, gamma: g), expansionRatio: 60, gamma: g,
+                cStar: 1_755, mixtureRatio: 2.36, minThrottle: 0.6, maxGimbalDeg: 4, gimbalRateDegS: 30,
+                oxPumpRPM: 40_000, fuelPumpRPM: 40_000, pickRadius: 0.32,
+                description: "Vacuum version of the Pixie electric-pump engine, inspired by Rocket Lab's Rutherford Vacuum.")
         }
     }
 
@@ -196,6 +289,10 @@ enum EngineModel: String, Codable, CaseIterable, Identifiable {
 
 enum CraftPartKind: String, Codable, CaseIterable, Identifiable {
     case tank, engine, noseCone, fairing, payload, decoupler, interstage, rcs, rcsTank
+    // parts library (2026-12-11): CraftPartLibrary.swift has their sizes, masses and roles
+    case gridFin, landingLeg, catchPin, solarArray, crewCabin, window, satBus, antenna
+    // heat shield round (2026-12-11): a body flap (HeatShield.swift)
+    case flap
 
     var id: String { rawValue }
     var name: String {
@@ -209,12 +306,18 @@ enum CraftPartKind: String, Codable, CaseIterable, Identifiable {
         case .interstage: return "Interstage"
         case .rcs: return "RCS pod"
         case .rcsTank: return "RCS tank (N₂)"
+        default: return libraryName
         }
     }
     /// Parts that split the craft into stages (the part stays with the stage below it).
     var separates: Bool { self == .decoupler || self == .interstage }
-    var resizableHeight: Bool { self == .tank || self == .noseCone || self == .fairing || self == .interstage || self == .payload || self == .rcsTank }
-    var resizableDiameter: Bool { self != .engine && self != .rcs }
+    var resizableHeight: Bool {
+        switch self {
+        case .tank, .noseCone, .fairing, .interstage, .payload, .rcsTank, .gridFin, .landingLeg, .solarArray, .crewCabin, .satBus, .flap: return true
+        default: return false
+        }
+    }
+    var resizableDiameter: Bool { self != .engine && self != .rcs && self != .landingLeg && self != .catchPin }
 }
 
 /// How a part sits on its parent (parent-local frame: origin on the axis at the part's base, +Y up).
@@ -229,7 +332,7 @@ enum CraftAttach: Codable, Equatable {
 
 struct CraftPart: Codable, Identifiable, Equatable {
     /// The name the player sees for this part everywhere (builder inspector, action rows, the flight part card).
-    var displayName: String { kind == .engine ? (engine?.name ?? "Engine") : kind.name }
+    var displayName: String { kind == .engine ? (engine?.name ?? "Engine") : (kind == .rcs ? rcsKind.name : kind.name) }
 
     var id: Int
     var kind: CraftPartKind
@@ -254,6 +357,15 @@ struct CraftPart: Codable, Identifiable, Equatable {
     /// Tanks: a landing header tank (propulsion round). Kept settled by its propellant-management screen and used last:
     /// the engines switch to it for a landing burn, or when the main tanks are dry / unsettled. nil = an ordinary tank.
     var headerTank: Bool? = nil
+    /// RCS tanks: mounted inside the parent tank (hidden from outside, like Starship's COPVs). nil = on the skin.
+    var inside: Bool? = nil
+    /// RCS thrusters: which kind (RCSStyle: quad block, flush ports, single nozzle, biprop pod). nil = quad block.
+    var rcsStyle: RCSStyle? = nil
+    /// Heat shield tiles: false = the player took this part's tiles off (it stays bare when the craft has a tiled
+    /// side); nil = it follows the craft's side (Craft.heatShield).
+    var tiled: Bool? = nil
+    /// The tiles this part carries (part frame), set from Craft.heatShield by Craft.applyHeatShield. nil = bare.
+    var tiles: TileCover? = nil
 
     var radius: Double { diameter / 2 }
 
@@ -267,16 +379,18 @@ struct CraftPart: Codable, Identifiable, Equatable {
     var bottomY: Double {
         switch kind {
         case .engine: return -(engine?.def.heightM ?? 3.1)
-        case .rcs: return -0.45
-        default: return 0
+        case .rcs: return rcsKind.bottomY
+        case .tank, .noseCone, .fairing, .payload, .decoupler, .interstage, .rcsTank: return 0
+        default: return libraryBottomY
         }
     }
     var topY: Double {
         switch kind {
         case .engine: return 0.35                        // gimbal block / thrust puck above the mount plane
         case .tank: return aftSkirt + height + forwardSkirt
-        case .rcs: return 0.45
-        default: return height
+        case .rcs: return rcsKind.topY
+        case .noseCone, .fairing, .payload, .decoupler, .interstage, .rcsTank: return height
+        default: return libraryTopY
         }
     }
     /// Stack node heights (nil = no such node). The fairing's "top" node is its inner payload deck.
@@ -284,6 +398,8 @@ struct CraftPart: Codable, Identifiable, Equatable {
         switch kind {
         case .engine, .noseCone, .rcs, .rcsTank: return nil
         case .fairing: return CraftPart.fairingDeck
+        case .crewCabin, .satBus: return topY
+        case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna, .flap: return nil
         default: return topY
         }
     }
@@ -291,6 +407,7 @@ struct CraftPart: Codable, Identifiable, Equatable {
         switch kind {
         case .rcs, .rcsTank: return nil
         case .engine: return 0.35
+        case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna, .flap: return nil
         default: return 0
         }
     }
@@ -309,7 +426,8 @@ struct CraftPart: Codable, Identifiable, Equatable {
     var outerRadius: Double {
         switch kind {
         case .engine: return (engine?.def.exitDiameterM ?? 1.3) / 2
-        case .rcs: return 0.35
+        case .rcs: return rcsKind.outerRadius
+        case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna, .flap: return libraryOuterRadius
         default: return radius
         }
     }
@@ -336,7 +454,10 @@ struct CraftPart: Codable, Identifiable, Equatable {
         return (mass - fuel, fuel)
     }
 
-    var dryMass: Double {
+    /// Dry mass with the heat shield tiles this part carries.
+    var dryMass: Double { structureMass + tileMass }
+    /// Dry mass of the part itself (no tiles).
+    var structureMass: Double {
         let rho = CraftPart.steelDensity
         let r = radius
         switch kind {
@@ -367,9 +488,11 @@ struct CraftPart: Codable, Identifiable, Equatable {
         case .interstage:
             return 2 * Double.pi * r * height * 0.005 * rho * 1.2
         case .rcs:
-            return 95                                                           // pod, valves, 4 cold-gas thrusters
+            return rcsKind.dryMass                                              // body, valves, nozzles (RCSStyle)
         case .rcsTank:
             return RCSGas.copvDryMass(volume: gasVolume)
+        default:
+            return libraryDryMass
         }
     }
     var fairingNoseLength: Double { min(height * 0.62, diameter * 1.4) }
@@ -451,10 +574,12 @@ struct Craft: Codable, Equatable {
     var nextSymmetry = 1
     var actions: [CraftAction] = []
     var nextActionID = 1
+    /// One-side heat shield: the side every tile-able part is tiled on (HeatShield.swift). nil = no tiles.
+    var heatShield: HeatShieldSide? = nil
 
     init(name: String = "Untitled") { self.name = name }
 
-    private enum CodingKeys: String, CodingKey { case name, parts, nextID, nextSymmetry, actions, nextActionID }
+    private enum CodingKeys: String, CodingKey { case name, parts, nextID, nextSymmetry, actions, nextActionID, heatShield }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Untitled"
@@ -463,6 +588,7 @@ struct Craft: Codable, Equatable {
         nextSymmetry = try c.decodeIfPresent(Int.self, forKey: .nextSymmetry) ?? 1
         actions = try c.decodeIfPresent([CraftAction].self, forKey: .actions) ?? []
         nextActionID = try c.decodeIfPresent(Int.self, forKey: .nextActionID) ?? (actions.map { $0.id }.max() ?? 0) + 1
+        heatShield = try c.decodeIfPresent(HeatShieldSide.self, forKey: .heatShield)
     }
 
     // MARK: action groups
@@ -470,6 +596,7 @@ struct Craft: Codable, Equatable {
     /// Parts that can do something when an action fires.
     static func actionable(_ k: CraftPartKind) -> Bool {
         k == .engine || k == .decoupler || k == .interstage || k == .fairing || k == .payload || k == .rcs
+            || k == .landingLeg || k == .solarArray || k == .gridFin
     }
     @discardableResult
     mutating func addAction(_ name: String? = nil) -> Int {
@@ -603,9 +730,16 @@ struct Craft: Codable, Equatable {
             let radial = DVec3(cos(theta), 0, sin(theta))
             let yc: Double = min(max(y, par.bottomY), par.topY)
             let face = simd_quatd(angle: -theta, axis: DVec3(0, 1, 0))      // part +X points outward
-            if p.kind == .rcs {
+            if p.kind == .rcs || p.kind.flushMount {
+                // flush parts: their own frame starts on the parent's skin (+X outward), at height y
                 let pos: DVec3 = radial * par.outerRadius + DVec3(0, yc, 0)
                 return CraftPose(position: pos, rotation: face * rollQ)
+            }
+            if p.kind == .rcsTank && (p.inside ?? false) {
+                // inside the parent tank, against its wall: hidden from outside
+                let mid: Double = (p.bottomY + p.topY) / 2
+                let inR: Double = max(par.radius - p.outerRadius - 0.12, 0)
+                return CraftPose(position: radial * inR + DVec3(0, yc - mid, 0), rotation: face * rollQ)
             }
             // anything else stands parallel to the parent, its side touching the parent's skin, centred at y
             let mid: Double = (p.bottomY + p.topY) / 2
@@ -935,6 +1069,7 @@ struct Craft: Codable, Equatable {
         case .interstage: return CraftPart(id: 0, kind: .interstage, diameter: 5.8, height: 6.5)
         case .rcs: return CraftPart(id: 0, kind: .rcs, diameter: 0.7, height: 0.9)
         case .rcsTank: return CraftPart(id: 0, kind: .rcsTank, diameter: RCSGas.defaultDiameter, height: RCSGas.defaultLength)
+        default: return CraftPart.libraryTemplate(kind)
         }
     }
 }

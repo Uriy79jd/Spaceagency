@@ -30,6 +30,9 @@ struct TrayItem: Identifiable {
     let kind: CraftPartKind
     var engine: EngineModel = .raptor3
     var propellant: Propellant = .methalox
+    var rcsStyle: RCSStyle? = nil
+    /// The Heat tiles tool (not a part): tap = tile the side facing the camera, drag onto a part = tile that side.
+    var heatTiles = false
     let name: String
     let tip: String
 }
@@ -204,6 +207,14 @@ struct BuilderUI: View {
             SquareToggle(symbol: "link", active: b.gridSnap,
                          tip: b.gridSnap ? "Free placement: exact positions" : "Snap: 15° steps, 0.25 m heights") {
                 engine.builderEdit { $0.gridSnap.toggle() }
+            }
+            SquareToggle(symbol: "scissors", active: b.cutaway,
+                         tip: b.cutaway ? "Close the cutaway" : "Cutaway: see inside tanks and crew cabins") {
+                engine.builderEdit { $0.cutaway.toggle() }
+            }
+            SquareToggle(symbol: "arrow.up.left.and.arrow.down.right", active: b.deployPreview,
+                         tip: b.deployPreview ? "Fold legs, fins and arrays" : "Open legs, grid fins and solar arrays to check them") {
+                engine.builderEdit { $0.deployPreview.toggle() }
             }
             SquareToggle(symbol: "arrow.uturn.backward", enabled: b.canUndo, toggles: false, tip: "Undo") { engine.builderEdit { $0.undo() } }
             SquareToggle(symbol: "arrow.uturn.forward", enabled: b.canRedo, toggles: false, tip: "Redo") { engine.builderEdit { $0.redo() } }

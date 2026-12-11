@@ -84,6 +84,10 @@ final class GameEngine {
     // BUILDER (Mega Bay)
     let builder = Builder()
     var builderMode = false
+    /// Deployable parts of a builder craft in flight (GameEngine+PartDeploy): deploy fraction and solar-wing angle
+    /// per part id, eased frame to frame.
+    var partDeploy: [Int: Float] = [:]
+    var partTrack: [Int: Float] = [:]
     var builderFocus = DVec3.zero
     var builderFocusGoal: DVec3? = nil
     /// The two-finger pivot drag is resting against the craft's top / bottom (one detent tick per arrival).
@@ -166,6 +170,7 @@ final class GameEngine {
 
     // EXPLORE (GameEngine+Explore.swift): Pot the explorer, his controls, the time of day
     var explore: ExploreSpot? = nil
+    var cabinVisit: CabinVisit? = nil                  // Pot inside a crew cabin (GameEngine+Cabin)
     let pot = PotWalker()
     var potStick = SIMD2<Double>(0, 0)
     var potUp = false
@@ -203,6 +208,9 @@ final class GameEngine {
         if args.contains("-hangar") { outdoor = false }
         ui.outdoor = outdoor
         ui.site = outdoor ? "stand" : "hangar"
+        if !demoScreenshot, let raw = UserDefaults.standard.string(forKey: "standEngine"), let m = EngineModel(rawValue: raw) {
+            ui.standEngine = m
+        }
         configureImpingementSurfaces()
         frameCamera()
         if demoScreenshot {

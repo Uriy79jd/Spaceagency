@@ -13,6 +13,9 @@ final class Builder {
     var craft: Craft
     var selected: Int? = nil
     var gridSnap = true
+    /// Builder view toggles (parts-library round): cut tanks / cabins open, show deployables open.
+    var cutaway = false { didSet { revision += 1 } }
+    var deployPreview = false { didSet { revision += 1 } }
     var symmetry = 1
     var undoStack: [Craft] = []
     var redoStack: [Craft] = []
@@ -73,6 +76,7 @@ final class Builder {
     func refresh() {
         revision += 1
         poses = craft.layout()
+        craft.applyHeatShield(poses)            // tiles follow the parts (one-side heat shield, HeatShield.swift)
         stats = craft.stats()
         let ext = craft.extent(poses)
         // build stand: the root sits on the mount ring; a craft with parts hanging low is raised so its lowest part
@@ -233,6 +237,8 @@ final class Builder {
                 m = m * float4x4(scaling: Vec3(s, 2 - s, s))
             }
             var d = CraftDraw(part: p, model: m)
+            if cutaway && CraftMesh.hasCutaway(p.kind) { d.half = CraftMesh.cutawayHalf }
+            if p.kind.articulated { d.articulation.deploy = deployPreview ? 1 : 0 }
             let isSel = (p.id == selected || multi.contains(p.id)) && drag == nil
             // Juno selection shell: a steady translucent cyan fresnel shell with a slow, subtle breath (PBR.metal)
             if isSel { d.pulse = 0.55 + 0.25 * pulse }
@@ -274,9 +280,11 @@ final class Builder {
         for p in craft.parts where !ex.contains(p.id) {
             guard let w = worldPose(p.id) else { continue }
             let a = w.point(DVec3(0, p.bottomY, 0)), b = w.point(DVec3(0, p.topY, 0))
-            let r: Double = p.kind == .rcs ? 0.45 : p.outerRadius
-            let ca: DVec3 = p.kind == .rcs ? w.point(DVec3(0.17, -0.45, 0)) : a
-            let cb: DVec3 = p.kind == .rcs ? w.point(DVec3(0.17, 0.45, 0)) : b
+            // RCS parts: a little fatter than drawn so small ones (a single nozzle, flush ports) are easy to tap
+            let rs: RCSStyle = p.rcsKind
+            let r: Double = p.kind == .rcs ? max(rs.outerRadius + 0.1, 0.3) : p.outerRadius
+            let ca: DVec3 = p.kind == .rcs ? w.point(DVec3(rs.standOff * 0.5, rs.bottomY, 0)) : a
+            let cb: DVec3 = p.kind == .rcs ? w.point(DVec3(rs.standOff * 0.5, rs.topY, 0)) : b
             if let t = rayCappedCylinder(ray.origin, ray.direction, ca, cb, r), best == nil || t < best!.1 { best = (p.id, t) }
         }
         guard let b = best else { return nil }

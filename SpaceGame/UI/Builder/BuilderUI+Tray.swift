@@ -52,15 +52,36 @@ extension BuilderUI {
                                                        tip: "\($0.name): \($0.vacuumOptimised ? "vacuum" : "sea-level") \($0.propellant.name) engine. Goes under a tank") }
         case .structural:
             return [TrayItem(id: "nose", kind: .noseCone, name: "Nose cone", tip: "Nose cone: caps the top of a stack"),
-                    TrayItem(id: "fairing", kind: .fairing, name: "Fairing", tip: "Fairing: protects the payload, separates in space")]
+                    TrayItem(id: "fairing", kind: .fairing, name: "Fairing", tip: "Fairing: protects the payload, separates in space"),
+                    TrayItem(id: "landingLeg", kind: .landingLeg, name: "Landing leg",
+                             tip: "Landing leg: folds against the hull, swings down for landing. Put 3 or 4 near the bottom of a booster"),
+                    TrayItem(id: "catchPin", kind: .catchPin, name: "Catch pin",
+                             tip: "Catch pin: the tower's arms catch the booster here. Pins below half the booster's height make it tip over"),
+                    TrayItem(id: "heatTiles", kind: .tank, heatTiles: true, name: "Heat tiles",
+                             tip: "Heat tiles: drop them on one side of any part and that whole side of the rocket gets tiled (tanks, cabins, nose, flaps). Tap to tile the side facing you"),
+                    TrayItem(id: "flap", kind: .flap, name: "Body flap",
+                             tip: "Body flap: steers a belly-first fall back through the air. Goes on in pairs at the edges of the tiled side")]
         case .coupling:
             return [TrayItem(id: "decoupler", kind: .decoupler, name: "Decoupler", tip: "Decoupler: splits the rocket into stages"),
                     TrayItem(id: "interstage", kind: .interstage, name: "Interstage", tip: "Interstage: separates stages and houses the upper engine")]
         case .control:
-            return [TrayItem(id: "rcs", kind: .rcs, name: "RCS", tip: "RCS thrusters: turn the craft when the engines are off. Need an RCS tank on the same stage"),
-                    TrayItem(id: "rcsTank", kind: .rcsTank, name: "RCS tank", tip: "RCS tank (N₂ at 300 bar): the gas its stage's RCS thrusters fire. Drag the handles to resize")]
+            // RCS thruster kinds (RCSStyle): the quad block keeps the old "rcs" id
+            return RCSStyle.allCases.map { st in
+                       TrayItem(id: st == .quad ? "rcs" : "rcs." + st.rawValue, kind: .rcs, rcsStyle: st, name: st.shortName, tip: st.tip)
+                   } + [
+                    TrayItem(id: "rcsTank", kind: .rcsTank, name: "RCS tank", tip: "RCS tank (N₂ at 300 bar): the gas its stage's RCS thrusters fire. Drag the handles to resize. It can go inside a tank (Properties)"),
+                    TrayItem(id: "gridFin", kind: .gridFin, name: "Grid fin",
+                             tip: "Grid fin: folds flat on the way up, opens and steers on the way back down. Put 4 near the top of a booster")]
         case .payload:
-            return [TrayItem(id: "payload", kind: .payload, name: "Payload", tip: "Payload: what you deliver to orbit. Set its mass in properties")]
+            return [TrayItem(id: "payload", kind: .payload, name: "Payload", tip: "Payload: what you deliver to orbit. Set its mass in properties"),
+                    TrayItem(id: "crewCabin", kind: .crewCabin, name: "Crew cabin",
+                             tip: "Crew cabin: decks with seats, bunks, lockers and ladders. Put it on a tank for a lander. Drag the handles to resize"),
+                    TrayItem(id: "window", kind: .window, name: "Window", tip: "Window: drag it onto a crew cabin"),
+                    TrayItem(id: "satBus", kind: .satBus, name: "Satellite bus",
+                             tip: "Satellite bus: avionics, reaction wheels, batteries and thrusters. Add solar arrays and an antenna"),
+                    TrayItem(id: "solarArray", kind: .solarArray, name: "Solar array",
+                             tip: "Solar array: opens in space and turns to face the Sun by itself"),
+                    TrayItem(id: "antenna", kind: .antenna, name: "Antenna dish", tip: "Antenna dish: high-gain link back to Earth")]
         }
     }
 
@@ -103,7 +124,7 @@ extension BuilderUI {
     }
 
     private func tile(_ it: TrayItem) -> some View {
-        PartTile(kind: it.kind, engine: it.kind == .engine ? it.engine : nil,
+        PartTile(kind: it.kind, engine: it.kind == .engine ? it.engine : nil, rcsStyle: it.rcsStyle, heatTiles: it.heatTiles,
                  dot: it.kind == .tank ? Theme.fuel(it.propellant.name) : nil, name: it.name, carrying: carrying == it.id)
             .contentShape(Rectangle())
             .onTapGesture {
@@ -121,12 +142,17 @@ extension BuilderUI {
                             Haptics.tap()
                         }
                         guard carrying == it.id else { return }
+                        if it.heatTiles { return }                 // the tiles land where the finger lifts
                         let over = engine.builderTrayFrame.contains(v.location)
-                        engine.builderTrayDrag(it.kind, engine: it.engine, at: v.location, overTray: over)
+                        engine.builderTrayDrag(it.kind, engine: it.engine, rcsStyle: it.rcsStyle, at: v.location, overTray: over)
                     }
                     .onEnded { v in
                         guard carrying == it.id else { return }
                         carrying = nil
+                        if it.heatTiles {
+                            if !engine.builderTrayFrame.contains(v.location) { engine.builderDropHeatTiles(at: v.location) }
+                            return
+                        }
                         engine.builderTrayDragEnd(overTray: engine.builderTrayFrame.contains(v.location))
                         if it.kind == .tank && it.propellant != .methalox, let sel = engine.builder.selected,
                            engine.builder.craft.part(sel)?.kind == .tank {
@@ -137,7 +163,8 @@ extension BuilderUI {
     }
 
     func add(_ it: TrayItem) {
-        engine.builderQuickAdd(it.kind, engine: it.engine)
+        if it.heatTiles { engine.builderTapHeatTiles(); return }
+        engine.builderQuickAdd(it.kind, engine: it.engine, rcsStyle: it.rcsStyle)
         if it.kind == .tank && it.propellant != .methalox {
             engine.builderEdit { $0.setPropellant(it.propellant) }
         }

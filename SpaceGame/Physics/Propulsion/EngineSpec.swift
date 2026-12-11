@@ -208,6 +208,21 @@ extension EngineStartProfile {
     /// Solid motor: igniter fires, the grain lights and pressurises in a few hundred ms; nothing else.
     static let solid = EngineStartProfile(chill: 0, chillFast: 0, spin: 0, preburner: 0, mainIgnition: 0.12, ramp: 0.3,
                                           rampHold: 0.35, shutdownTau: 0.5, shutdownTime: 3.0, purgeTime: 2.0, throttleSlew: 0)
+    /// Oxidiser-rich staged combustion (Halberd, Corvid): long chill of the LOX side, hot ox-rich preburner, ~3 s
+    /// to mainstage, a firm cut-off.
+    static let orsc = EngineStartProfile(chill: 5.0, chillFast: 1.5, spin: 1.0, preburner: 0.8, mainIgnition: 0.3, ramp: 1.8,
+                                         rampHold: 1.85, shutdownTau: 0.15, shutdownTime: 1.0, purgeTime: 4.0, throttleSlew: 0.5)
+    /// Expander cycle (Ember): no preburner, the hydrogen warmed in the chamber jacket bootstraps the turbine; slow,
+    /// soft start and a long hydrogen-rich tail.
+    static let expander = EngineStartProfile(chill: 6.0, chillFast: 2.0, spin: 1.6, preburner: 0.0, mainIgnition: 0.35, ramp: 2.2,
+                                             rampHold: 2.3, shutdownTau: 0.4, shutdownTime: 1.8, purgeTime: 5.0, throttleSlew: 0.2)
+    /// Big gas-generator boosters (Granite, Colossus): heavy turbopumps take seconds to spin up; the main chamber lights
+    /// fuel-rich (a bright orange flash) before the ramp.
+    static let heavyGG = EngineStartProfile(chill: 4.0, chillFast: 1.2, spin: 1.6, preburner: 0.7, mainIgnition: 0.35, ramp: 1.6,
+                                            rampHold: 1.7, shutdownTau: 0.25, shutdownTime: 1.4, purgeTime: 4.0, throttleSlew: 0.3)
+    /// Electric pumps (Pixie): battery-driven motors reach speed almost at once, very quick start and stop.
+    static let electricPump = EngineStartProfile(chill: 2.0, chillFast: 0.6, spin: 0.2, preburner: 0.0, mainIgnition: 0.12, ramp: 0.35,
+                                                 rampHold: 0.4, shutdownTau: 0.06, shutdownTime: 0.4, purgeTime: 2.0, throttleSlew: 1.5)
 }
 
 extension EngineSpec {
@@ -232,6 +247,27 @@ extension EngineSpec {
                                  source: "RS-25 figures as in EngineModel: 1,860 / 2,279 kN, 366 / 452 s"),
         // J-2X: 1,310 kN vac, Isp 448 s.
         "j2x": PublishedFigures(reference: .vacuum, thrust: 1_310_000, ispVac: 448, source: "J-2X figures as in EngineModel: 1,310 kN vac, 448 s"),
+        // Parts-library engines: the public figures of the engines that inspired them (rounded).
+        // BE-4: ~2,450 kN SL, Pc ~134 bar; Isp ~310 / ~339 s (estimates, Blue Origin publishes thrust only).
+        "halberd": PublishedFigures(reference: .seaLevel, thrust: 2_450_000, ispVac: 339, ispSL: 310,
+                                    source: "BE-4-class: 2,450 kN SL, ~310 / ~339 s (estimated Isp)"),
+        // Archimedes: 733 kN SL, Isp ~328 s vac (Rocket Lab).
+        "corvid": PublishedFigures(reference: .seaLevel, thrust: 733_000, ispVac: 328, ispSL: 303,
+                                   source: "Archimedes-class: 733 kN SL, ~303 / 328 s"),
+        // BE-3U: 710 kN vac, Isp ~445 s.
+        "lumenvac": PublishedFigures(reference: .vacuum, thrust: 710_000, ispVac: 445, source: "BE-3U-class: 710 kN vac, ~445 s"),
+        // RL10C-X / B-2: ~110 kN vac, Isp ~465 s.
+        "ember": PublishedFigures(reference: .vacuum, thrust: 110_000, ispVac: 465, source: "RL10B-2-class: 110 kN vac, 465 s"),
+        // RS-68A: 3,137 kN SL / 3,560 kN vac, Isp 362 / 412 s.
+        "granite": PublishedFigures(reference: .seaLevel, thrust: 3_137_000, ispVac: 412, ispSL: 362, thrustOther: 3_560_000,
+                                    source: "RS-68A-class: 3,137 / 3,560 kN, 362 / 412 s"),
+        // F-1 (uprated): 6,770 kN SL / 7,770 kN vac, Isp 263 / 304 s.
+        "colossus": PublishedFigures(reference: .seaLevel, thrust: 6_770_000, ispVac: 304, ispSL: 263, thrustOther: 7_770_000,
+                                     source: "F-1-class: 6,770 / 7,770 kN, 263 / 304 s"),
+        // Rutherford: 24.9 kN SL, Isp 311 s SL (Rocket Lab); vacuum version 25.8 kN, 343 s.
+        "pixie": PublishedFigures(reference: .seaLevel, thrust: 24_900, ispVac: 330, ispSL: 311,
+                                  source: "Rutherford-class: 24.9 kN SL, 311 s SL"),
+        "pixievac": PublishedFigures(reference: .vacuum, thrust: 25_800, ispVac: 343, source: "Rutherford Vac-class: 25.8 kN, 343 s"),
     ]
 
     /// Cycle + start profile of an engine id.
@@ -241,6 +277,11 @@ extension EngineSpec {
         case "merlin1d", "merlinvac": return (.gasGenerator, .gasGenerator)
         case "rs25": return (.stagedCombustion, .stagedCombustion)
         case "j2x": return (.gasGenerator, .hydroloxGG)
+        case "halberd", "corvid": return (.stagedCombustion, .orsc)
+        case "lumenvac": return (.gasGenerator, .hydroloxGG)       // tap-off: gas taken from the chamber, behaves like a GG
+        case "ember": return (.gasGenerator, .expander)
+        case "granite", "colossus": return (.gasGenerator, .heavyGG)
+        case "pixie", "pixievac": return (.gasGenerator, .electricPump)
         case "srb": return (.solid, .solid)
         default: return (.fullFlowStaged, .fullFlow)
         }
