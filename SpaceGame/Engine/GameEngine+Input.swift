@@ -39,7 +39,14 @@ extension GameEngine {
     func start() { sim?.requestStart() }
     /// Green-copper test: starve the methane side (fuel-pump inlet pressure collapses → oxidiser-rich).
     func starveMethane() { sim?.starveFuel() }
-    func refillRunTank() { sim?.refill() }
+    /// Fuel-rich test: starve the LOX side (sooty orange, smoky flame, low chamber pressure).
+    func starveLox() { sim?.starveOx() }
+    /// Refill also clears the armed start faults below.
+    func refillRunTank() { sim?.refill(); sim?.startOvershoot = 0; sim?.ignitionFailures = 0; ui.standFault = "" }
+    /// Hard-start test: the next start spikes chamber pressure as excess propellant lights at once (fireball).
+    func armHardStart() { sim?.startOvershoot = 0.7; ui.standFault = "Next start: hard start" }
+    /// Failed-ignition test: the next start's main chamber does not light; the engine purges and safes itself.
+    func armFailedIgnition() { sim?.ignitionFailures = 1; ui.standFault = "Next start: no light" }
     func shutdown() { sim?.requestShutdown() }
     func setThrottle(_ t: Double) { sim?.throttleCmd = t }
 

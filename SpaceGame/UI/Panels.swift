@@ -103,10 +103,26 @@ struct EnginePanel: View {
             SoftButton(title: "Shutdown", symbol: "stop.fill", tint: Theme.danger, filled: true) { engine.shutdown() }
                 .disabled(!busy).opacity(busy ? 1 : Theme.dimmed)
         }
+        SectionLabel(text: "Faults")
         HStack(spacing: 6 * s) {
+            // engine-rich: methane side starved, hot oxygen eats the copper liner (green flame)
             SoftButton(title: "Starve CH4", symbol: "drop.triangle", tint: Theme.danger) { engine.starveMethane() }
+            // fuel-rich: LOX side starved (orange, sooty, smoky flame)
+            SoftButton(title: "Starve LOX", symbol: "drop.triangle.fill", tint: Theme.danger) { engine.starveLox() }
+        }
+        HStack(spacing: 6 * s) {
+            SoftButton(title: "Hard start", symbol: "burst", tint: Theme.warn) { engine.armHardStart() }
+                .disabled(busy).opacity(busy ? Theme.dimmed : 1)
+            SoftButton(title: "No light", symbol: "xmark.circle", tint: Theme.warn) { engine.armFailedIgnition() }
+                .disabled(busy).opacity(busy ? Theme.dimmed : 1)
+        }
+        HStack(spacing: 6 * s) {
             SoftButton(title: "Refill", symbol: "arrow.clockwise") { engine.refillRunTank() }
                 .disabled(busy).opacity(busy ? Theme.dimmed : 1)
+            if !ui.standFault.isEmpty {
+                Text(ui.standFault).font(Theme.label(8 * s)).foregroundColor(Theme.warn)
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            }
         }
         StatRow(k: "CH4 · O/F", v: String(format: "%.0f%% · %.1f", ui.telemetry.ch4Pct, ui.telemetry.mixtureRatio))
         if !ui.telemetry.warning.isEmpty {
