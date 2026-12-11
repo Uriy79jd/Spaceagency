@@ -14,9 +14,10 @@ extension Renderer {
     // MARK: drawing helpers
 
     /// Half-res temporal resolve: `current` (this frame's jittered march) + reprojected `history` → `out`.
+    /// `depth` is the full-res scene depth (used when params.p.z = 1: clouds keep off the edges of what's in front).
     @discardableResult
     func resolveTemporal(_ cb: MTLCommandBuffer, fu: inout FrameUniforms, params: inout TemporalParams,
-                                 current: MTLTexture, history: MTLTexture, out: MTLTexture, pso: MTLRenderPipelineState) -> Bool {
+                                 current: MTLTexture, history: MTLTexture, depth: MTLTexture, out: MTLTexture, pso: MTLRenderPipelineState) -> Bool {
         let rp = MTLRenderPassDescriptor()
         rp.colorAttachments[0].texture = out
         rp.colorAttachments[0].loadAction = .dontCare
@@ -27,6 +28,7 @@ extension Renderer {
         enc.setFragmentBytes(&params, length: MemoryLayout<TemporalParams>.stride, index: 0)
         enc.setFragmentTexture(current, index: 0)
         enc.setFragmentTexture(history, index: 1)
+        enc.setFragmentTexture(depth, index: 2)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         enc.endEncoding()
         return true

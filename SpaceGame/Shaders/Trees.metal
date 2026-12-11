@@ -321,10 +321,11 @@ fragment float4 treeImpostorFragment(TreeOut in [[stage_in]],
     float4 n0 = impNrm.sample(impS, uv0), n1 = impNrm.sample(impS, uv1);
     float cov = mix(a0.a, a1.a, fv);
     // close up the edge is sharpened to about a pixel (like the near leaves); far away the mip levels' coverage is
-    // kept as it is, so alpha-to-coverage shows a crown as full as the mesh's
+    // pushed toward solid / empty, so the crown stays as full as the mesh's without a field of half-covered pixels
+    // (with 2–4× MSAA those come out as a grainy, dithered fringe round the far trees, worse after upscaling)
     float lod = impAlb.calculate_unclamped_lod(impS, uv0);
     float sharp = clamp((cov - 0.5) / max(fwidth(cov), 1e-4) + 0.5, 0.0, 1.0);
-    cov = mix(sharp, min(cov * 1.25, 1.0), clamp(lod, 0.0, 1.0));
+    cov = mix(sharp, smoothstep(0.22, 0.58, cov), clamp(lod, 0.0, 1.0));
     if (cov < 0.02) discard_fragment();
     // colour where each view actually has the tree (no bleed of one view's empty texels into the other's)
     float w0 = a0.a * (1.0 - fv), w1 = a1.a * fv;

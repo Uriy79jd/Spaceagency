@@ -487,43 +487,72 @@ fragment float4 transCompositeFragment(FSQOut in [[stage_in]],
 struct TemporalParams {
     float4x4 prevViewProj;   // previous frame's camera-relative view-projection
     float4 camDelta;         // xyz current camera − previous camera (world m), w reprojection distance (m)
-    float4 p;                // x current-frame weight, y history valid (1/0), z,w unused
+    float4 p;                // x current-frame weight, y history valid (1/0), z depth-aware (1 = clouds), w unused
 };
+
+// Distance (m) to the scene at a half-res texel, read where the cloud march read it (full-res texel 2t+1); sky = 1e9.
+inline float tpSceneDist(depth2d<float> depth, constant FrameUniforms& f, int2 t, int2 sz) {
+    uint2 dp = min(uint2(t) * 2u + 1u, uint2(depth.get_width() - 1, depth.get_height() - 1));
+    float dz = depth.read(dp);
+    if (dz <= 0.0) return 1e9;                                     // reversed-Z: 0 = sky
+    float2 uv = (float2(t) + 0.5) / float2(sz);
+    float4 w = f.invViewProj * float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, dz, 1.0);
+    return length(w.xyz / w.w);
+}
 
 // Reprojects last frame's resolved layer along the view ray at a representative distance (the plume's distance
 // from the camera, or far for clouds), clips it to the 3×3 neighbourhood of the current frame (no ghosting /
 // smearing when the plume flickers or the camera moves), and blends. The current frame is lightly pre-filtered
 // (3×3 tent). Together with the per-frame golden-ratio march offset this turns the jitter into a smooth average.
+// Clouds (p.z = 1) are depth-aware: a texel only takes neighbours (in the tent, the clip box) at about its own
+// scene distance, and is reprojected at that distance when the scene is nearer than the clouds. Without that, the
+// cloud seen in the sky around the tower, Pot or a tree bled a few pixels over their edges — a bright, soft halo
+// round everything in front of the clouds, wider when moving and at the lower render scales.
 fragment float4 temporalResolveFragment(FSQOut in [[stage_in]],
                                         constant FrameUniforms& f [[buffer(1)]],
                                         constant TemporalParams& tp [[buffer(0)]],
                                         texture2d<float> cur [[texture(0)]],
-                                        texture2d<float> hist [[texture(1)]]) {
+                                        texture2d<float> hist [[texture(1)]],
+                                        depth2d<float> depth [[texture(2)]]) {
     constexpr sampler ls(filter::linear, address::clamp_to_edge);
     int2 sz = int2(cur.get_width(), cur.get_height());
     int2 px = int2(in.position.xy);
+    bool aware = tp.p.z > 0.5;
+    float dC = aware ? tpSceneDist(depth, f, px, sz) : 1e9;
     float4 mn = float4(1e9), mx = float4(-1e9);
     float4 filt = float4(0.0);
     float4 m1 = float4(0.0), m2 = float4(0.0);
+    float wsum = 0.0, nsum = 0.0;
     for (int j = -1; j <= 1; j++) {
         for (int i = -1; i <= 1; i++) {
-            float4 c = cur.read(uint2(clamp(px + int2(i, j), int2(0), sz - 1)));
+            int2 t = clamp(px + int2(i, j), int2(0), sz - 1);
+            float4 c = cur.read(uint2(t));
             float w = (i == 0 ? 2.0 : 1.0) * (j == 0 ? 2.0 : 1.0) / 16.0;
-            filt += c * w;
-            mn = min(mn, c); mx = max(mx, c);
-            m1 += c; m2 += c * c;
+            float same = 1.0;
+            if (aware && (i != 0 || j != 0)) {
+                float dn = tpSceneDist(depth, f, t, sz);
+                float rel = abs(dn - dC) / max(min(dn, dC), 0.1);
+                same = 1.0 / (1.0 + rel * rel * 100.0);
+            }
+            filt += c * w * same;
+            wsum += w * same;
+            if (same > 0.5) {                                      // the clip box: only this surface's neighbours
+                mn = min(mn, c); mx = max(mx, c);
+                m1 += c; m2 += c * c; nsum += 1.0;
+            }
         }
     }
+    filt /= max(wsum, 1e-4);
     if (tp.p.y < 0.5) return filt;
     // variance-tightened clip box (keeps the crisp core from smearing)
-    float4 mu = m1 / 9.0;
-    float4 sd = sqrt(max(m2 / 9.0 - mu * mu, 0.0));
+    float4 mu = m1 / nsum;
+    float4 sd = sqrt(max(m2 / nsum - mu * mu, 0.0));
     float4 lo = max(mn, mu - 1.25 * sd), hi = min(mx, mu + 1.25 * sd);
     // reprojection along this pixel's view ray
     float2 uv = in.uv;
     float4 w = f.invViewProj * float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.5, 1.0);
     float3 rd = normalize(w.xyz / w.w);
-    float3 pPrev = rd * tp.camDelta.w + tp.camDelta.xyz;
+    float3 pPrev = rd * min(tp.camDelta.w, dC) + tp.camDelta.xyz;    // the stand / Pot in front: at its own distance
     float4 cp = tp.prevViewProj * float4(pPrev, 1.0);
     if (cp.w <= 1e-4) return filt;
     float2 puv = float2(cp.x / cp.w * 0.5 + 0.5, 0.5 - cp.y / cp.w * 0.5);

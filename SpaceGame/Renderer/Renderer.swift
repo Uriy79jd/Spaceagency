@@ -962,8 +962,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             // clouds are kilometres away: reproject at 3 km; 12 % of the new frame per frame (~8-frame average)
             var tpar = TemporalParams(prevViewProj: pvp, camDelta: Vec4(camDelta, 3000),
-                                      p: Vec4(0.12, cloudHistoryValid ? 1 : 0, 0, 0))
-            if resolveTemporal(cb, fu: &fu, params: &tpar, current: raw, history: cloudHist[hiPrev], out: cloudHist[hi], pso: tpso) {
+                                      p: Vec4(0.12, cloudHistoryValid ? 1 : 0, 1, 0))   // z: depth-aware (no halo round the tower, Pot, trees)
+            if resolveTemporal(cb, fu: &fu, params: &tpar, current: raw, history: cloudHist[hiPrev], depth: depth, out: cloudHist[hi], pso: tpso) {
                 cloudOut = cloudHist[hi]
                 cloudHistoryValid = true
             }
@@ -1098,7 +1098,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let softRep = Float(max(smoothstepd(0.15, 2.0, log10(max(ratioRep, 1))), pl.vacuumness))
             var tpar = TemporalParams(prevViewProj: pvp, camDelta: Vec4(camDelta, dist),
                                       p: Vec4(0.40 - 0.12 * softRep, transHistoryValid ? 1 : 0, 0, 0))
-            if resolveTemporal(cb, fu: &fu, params: &tpar, current: trans, history: transHist[hiPrev], out: transHist[hi], pso: tpso) {
+            if resolveTemporal(cb, fu: &fu, params: &tpar, current: trans, history: transHist[hiPrev], depth: depth, out: transHist[hi], pso: tpso) {
                 transOut = transHist[hi]
                 transHistoryValid = true
             }
