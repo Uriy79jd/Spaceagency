@@ -54,7 +54,9 @@ extension Renderer {
         if mode == 2 {
             // shock core capsule: first 6 cells at sea level → 2 in thin air / vacuum (ends between two diamonds),
             // cut short by the pad. The diamonds' width is capped near the exit radius (no giant serrated disks).
-            let cells = Float(Int(6 - 4 * soft + 0.5))
+            // start / shutdown: only the cells that have formed (whole cells, so the train never ends mid-diamond)
+            let cellsFull = Float(Int(6 - 4 * soft + 0.5))
+            let cells = max(1, (cellsFull * Float(clampd(pl.formation, 0, 1))).rounded(.up))
             let rjCore = min(rjVis, re * (1.15 + 0.5 * under))
             u.shape.x = rjCore
             let rc = max(re, rjCore) * 1.05

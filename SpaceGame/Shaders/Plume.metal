@@ -292,6 +292,27 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                         // kerolox soot: a real absorber, densest in the cooler fringe (more opaque, darker edge)
                         sigma += dens * soot * (0.35 + 1.4 * smoothstep(0.6, 1.1, x)) * air * (1.0 - 0.7 * A);
 
+                        // afterburning flame: the fuel-rich exhaust meets the air in the mixing layer a few shock
+                        // cells down and burns as ragged orange-yellow tongues (glowing soot), the eddies growing
+                        // with the jet and racing downstream; strongest for kerolox, faint for hydrolox, none in
+                        // thin air or vacuum. Sharp-edged flame fronts from a thresholded two-scale noise.
+                        float onAB = smoothstep(2.5, 6.0, z / s) * (1.0 - smoothstep(0.55 * Lc, Lc, z));
+                        float ringAB = smoothstep(0.30, 0.80, x) * (1.0 - smoothstep(1.0, 1.2, x));
+                        float abK = after * air * (1.0 - A) * onAB * ringAB;
+                        if (abK > 0.002 && cold <= 0.0) {
+                            float Rl = max(R, 0.5) * 1.6;
+                            float3 fp = float3(qp.x / Rl, z / (2.2 * Rl) - time * 3.4, qp.y / Rl);
+                            float2 fb = noiseBase(noiseTex, fp + float3(0.0, 0.0, time * 0.37));
+                            float fd = noiseDetail(detailTex, fp * float3(2.7, 2.2, 2.7) + float3(0.0, -time * 2.1, 0.0));
+                            float flame = clamp((fb.r * 0.75 + fd * 0.35 - 0.50) * 4.0, 0.0, 1.0);
+                            float heat = clamp(flame * 1.3 - 0.35 * smoothstep(0.3 * L, 0.9 * L, z), 0.0, 1.0);
+                            float3 cFl = mix(float3(0.80, 0.20, 0.04), float3(1.0, 0.60, 0.18), heat);
+                            cFl = mix(cFl, float3(1.0, 0.86, 0.58), heat * heat * 0.5);
+                            float abD = flame * flame * abK * (1.0 - 0.85 * hydro) * (1.0 + 0.5 * kero);
+                            e += cFl * abD * 7.0 * bright * spread;
+                            sigma += abD * (0.03 + 0.4 * soot);               // a little smoky where kerolox burns
+                        }
+
                         // thin blue-violet lip shear layer with rippling flow lines over the first ~1.5 D
                         float az = atan2(qp.x, qp.y);
                         float ripple = 0.5 + 0.5 * sin(az * 16.0 + z * 5.0 + 6.0 * w);
@@ -414,7 +435,12 @@ inline float sceneDistanceFull(depth2d<float> depth, float4 fragPos, constant Fr
 /// (work/preview/core_preview.py).
 inline float3 shockCoreEmission(float z, float r, float s, float Rj, float dstr, float rich, float copper, float time, float soft,
                                  float kero, float hydro) {
-    float zc = z / s;
+    // the shock train is not a rigid pattern: each cell breathes with the chamber's pressure fluctuations and the
+    // shear layer's eddies (a few % of a cell, more downstream), and every diamond shimmers on its own
+    float zc0 = z / s;
+    float k0 = floor(zc0);
+    float wob = (vnoise2(float2(time * (6.0 + 1.5 * k0), k0 * 3.7)) - 0.5) * (0.05 + 0.025 * k0) * (1.0 - 0.6 * soft);
+    float zc = zc0 + wob;
     float k = floor(zc);
     float uu = zc - k;
     float decay = pow(mix(0.74, 0.5, soft), k);          // thin air: the train dies out after ~2 cells
@@ -429,10 +455,13 @@ inline float3 shockCoreEmission(float z, float r, float s, float Rj, float dstr,
     // the Mach disk itself: a thin bright lens at the widest point
     float dd = (uu - up) / (0.045 * (1.0 + 2.0 * soft));
     float disk = exp(-dd * dd) * smoothstep(wD * 1.05, wD * 0.6, r);
-    dia = (dia + 0.8 * disk) * decay * (1.0 - 0.5 * soft);   // capped contrast
+    float shimmer = 0.78 + 0.44 * vnoise2(float2(time * 21.0, k * 5.3 + 1.7));
+    dia = (dia + 0.8 * disk) * decay * (1.0 - 0.5 * soft) * shimmer;   // capped contrast
     // saturated blue/cyan supersonic core, breathing with the shock cells, fading over ~4 cells
     float rc = Rj * (0.60 + 0.20 * cos(6.2831853 * (uu - up)));
-    float flick = 0.92 + 0.08 * sin(time * 47.0 + z * 3.1);
+    // combustion roughness carried down the core at jet speed (not a uniform pulse): lumps of brighter and
+    // dimmer gas convecting through the diamonds
+    float flick = 0.82 + 0.36 * vnoise2(float2(z * 1.6 / s - time * 36.0, time * 4.0 + k * 0.7));
     float core = smoothstep(rc, rc * 0.45, r) * exp(-z / (2.4 * s)) * (1.0 + 1.5 * exp(-z / (0.45 * s))) * flick;
     float3 cCore = mix(float3(0.06, 0.32, 1.0), float3(1.0, 0.45, 0.12), rich);
     // white-hot centre, blue rim

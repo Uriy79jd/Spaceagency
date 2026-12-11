@@ -32,6 +32,9 @@ struct PlumeState {
     var separation: Double = 0        // 0 attached … 1: share of the bell the flow has separated from (EngineSpec)
     var brightness: Double = 0
     var afterburn: Double = 0         // orange afterburning of fuel-rich exhaust with ambient O2
+    /// 0…1 how much of the shock-cell train has formed: the diamonds appear one by one down the jet as chamber
+    /// pressure builds at start, and pull back up into the nozzle on shutdown (Renderer.plumeUniforms, mode 2).
+    var formation: Double = 1
     var length: Double = 20
     var coreLength: Double = 2
     var expansionState: String = "—"
@@ -134,6 +137,10 @@ final class RaptorSim {
     }
     /// Fuel-rich start transient: orange/red flame for the first ~0.5–1 s after ignition.
     var richness: Double {
+        if (phase == .shutdown || phase == .purge) && combustion > 0.05 {
+            // tail-off: the valves close unevenly and the last of the flame burns fuel-rich (orange flare)
+            return clampd(1 - pcFrac / 0.35, 0, 1) * combustion
+        }
         guard timeSinceIgnition >= 0, combustion > 0.05 else { return 0 }
         return 1 - smoothstepd(0.45, 0.95, timeSinceIgnition)
     }
@@ -439,6 +446,22 @@ final class RaptorSim {
         p.afterburn = combustion * pow(clampd(pa / Atmosphere.p0, 0, 1), 0.7)
         let thr = thrust / def.thrustSeaLevelN
         p.brightness = combustion * (0.35 + 0.65 * pcFrac) * (1 - 0.65 * p.vacuumness)
+        // start and shutdown are rough: while the chamber is below its target pressure the flame sputters (the
+        // light it throws flickers with it); steady once mainstage holds
+        switch phase {
+        case .mainIgnition, .ramp:
+            p.formation = clampd((pcFrac - 0.2) / max(throttleActual - 0.2, 0.1), 0, 1)
+        case .shutdown, .purge, .failure:
+            p.formation = clampd((pcFrac - 0.05) / 0.55, 0, 1)
+        default:
+            p.formation = combustion > 0 ? 1 : 0
+        }
+        let rough = combustion * (1 - p.formation)
+        if rough > 0.01 {
+            let ts = timeSinceIgnition >= 0 ? timeSinceIgnition : phaseTime
+            let sputter = 0.5 * sin(ts * 37) + 0.3 * sin(ts * 61 + 1.3) + 0.2 * sin(ts * 113 + 2.1)
+            p.brightness *= max(0.2, 1 + 0.35 * rough * sputter)
+        }
         // luminous column ≈ 30–45 exit diameters at sea level / 100 % (flight footage), fading out by ~70 m;
         // longer and wider as ambient pressure drops
         p.length = 2 * re * (22 + 30 * thr) * (1 + 0.6 * (1 - pow(clampd(pa / Atmosphere.p0, 0, 1), 0.3))) * (1 + 3 * p.vacuumness)
