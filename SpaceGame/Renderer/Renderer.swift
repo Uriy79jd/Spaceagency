@@ -386,7 +386,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.lightDir = Vec4(lightDir, (outdoor ? Float(fs.keyLightIntensity) : 3.0) * sunDim)
         fu.lightColor = Vec4(outdoor ? fs.keyLightColor.float : Vec3(1.0, 0.94, 0.86), 1)
         // y: per-frame golden-ratio offset of every ray-march start (accumulated by the temporal resolve)
-        fu.scene = Vec4(outdoor ? 1 : 0, Float((Double(frameIndex % 4096) * 0.6180339887).truncatingRemainder(dividingBy: 1)), 0, 0)
+        // z: how cloudy the planet is (Explore → Clouds slider), shared by the volumetric clouds and the shell from orbit
+        fu.scene = Vec4(outdoor ? 1 : 0, Float((Double(frameIndex % 4096) * 0.6180339887).truncatingRemainder(dividingBy: 1)),
+                        Float(GameSettings.cloudAmount), 0)
         // light matrix in absolute world space, then shifted to camera-relative (stable shadows)
         let center = fs.shadowCenter ?? (outdoor ? Vec3(0, 22, 0) : Vec3(0, 4, 0))
         let ext: Float = fs.shadowExtent ?? (fs.shadowCenter != nil ? 26 : (outdoor ? 36 : 22))
@@ -911,8 +913,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         if outdoor && cloudsVisible && cloudTex.count == 1 && cloudHist.count == 2, let pso = cloudPipeline, let tpso = temporalPipeline {
             let raw = cloudTex[0]
             let tm = Float(fs.time.truncatingRemainder(dividingBy: 100_000))
-            let cloudCover: Float = fs.earthCentre != nil ? 0.42 * Float(1 - smoothstepd(12_000, 25_000, fs.cameraAltitude)) : 0.42
-            var cp = CloudParams(p: Vec4(cloudCover, tm, Float(q.cloudSteps), Float(q.cloudLightSteps)),
+            // x: fade with altitude (the cover itself comes from the planet's weather field, per ray, in the shader)
+            let cloudCover: Float = fs.earthCentre != nil ? Float(1 - smoothstepd(12_000, 25_000, fs.cameraAltitude)) : 1
+            // High: a finer march and a longer light march (towers are 3 km tall now; iPhone 15/16 class GPUs)
+            let cSteps = q.name == "High" ? max(q.cloudSteps, 40) : q.cloudSteps
+            let cLight = q.name == "High" ? max(q.cloudLightSteps, 4) : q.cloudLightSteps
+            var cp = CloudParams(p: Vec4(cloudCover, tm, Float(cSteps), Float(cLight)),
                                  q: Vec4(0, tm * 9, tm * 3, 0))
             let rp = MTLRenderPassDescriptor()
             rp.colorAttachments[0].texture = raw

@@ -15,6 +15,7 @@ enum GameSettings {
         static let showFPS = "set.showFPS"            // Bool
         static let joysticks = "set.joysticks"        // Bool: on-screen flight sticks (manual flight), off by default
         static let breakups = "set.breakups"          // Bool: structural breakups + fuel slosh (on by default)
+        static let clouds = "set.clouds"              // 0…1 cloud amount over the whole planet (0.5 = normal weather)
         static let panelPrefix = "panel."             // + panel id → "x,y" (moved panels)
     }
 
@@ -51,6 +52,12 @@ enum GameSettings {
     /// Structural breakups (Settings → Flight physics). Off: the structure never fails and the propellant is rigid with
     /// its tank (no slosh forces, torques or state) — FlightSim.applyStructuralBreakups.
     static var structuralBreakups: Bool { d.object(forKey: Key.breakups) as? Bool ?? true }
+    /// How cloudy the whole planet is (Explore → time panel slider): 0 almost clear, 0.5 normal weather, 1 nearly
+    /// overcast. One global field, so the view from orbit and the sky from the ground change together.
+    static var cloudAmount: Double {
+        let v = d.object(forKey: Key.clouds) as? Double ?? 0.5
+        return min(max(v, 0), 1)
+    }
 
     /// Forget every moved panel position (Settings → Reset panel layout).
     static func resetPanels() {

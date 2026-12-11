@@ -5,7 +5,7 @@
 // Sky/Shaders.metal: Nubis-style slab, Perlin-Worley base shape eroded by Worley detail, Beer–Lambert with a
 // multiple-scattering floor, dual-lobe Henyey–Greenstein, powder) — but in world space around the camera,
 // so the camera can sit under, inside or above the layers (TV-1 climbs to 10 km):
-//   cumulus      base 1.5 km, tops 2.2–3 km (height-shaped towers)
+//   cumulus      base 1.5 km, tops 2.1–4.6 km (each cloud as tall as it is wide), amount from the global weather
 //   altocumulus  4.2–5.0 km, thin patchy layer
 //   cirrus       sheet at 9 km (2-D fibrous)
 // Drawn at half resolution with a per-frame low-discrepancy march jitter, then accumulated over frames by the
@@ -24,30 +24,43 @@ inline float hgPhase(float c, float g) {
 }
 
 // Density of one slab at world point p. kind 0 cumulus, 1 altocumulus.
-// p: world point (xz place the noise), hy: its altitude above the round Earth (m).
+// p: world point (xz place the noise), hy: its altitude above the round Earth (m), cover: the weather here (0..1).
 inline float slabDensity(float3 p, float hy, int kind, float cover, float2 drift,
                          texture3d<float> bt, texture3d<float> dt, bool full) {
-    float hb = kind == 0 ? 1500.0 : 4200.0;
-    float ht = kind == 0 ? 2900.0 : 5000.0;
+    float hb = kind == 0 ? kCuBase : 4200.0;
+    float ht = kind == 0 ? kCuTop : 5000.0;
     p.y = hy;
     float h = (p.y - hb) / (ht - hb);
-    if (h <= 0.0 || h >= 1.0) return 0.0;
-    // cumulus: flat base, rounded narrowing top; alto: thin layer
-    float g = kind == 0 ? smoothstep(0.0, 0.07, h) * smoothstep(1.0, 0.35, h)
-                        : smoothstep(0.0, 0.25, h) * smoothstep(1.0, 0.6, h);
+    if (h <= 0.0 || h >= 1.0 || cover <= 0.005) return 0.0;
     float3 q = p + float3(drift.x, 0.0, drift.y) * (kind == 0 ? 1.0 : 1.6);
-    float sH = kind == 0 ? 1.0 / 9000.0 : 1.0 / 5000.0;
-    float4 n = bt.sample(kCloudS, float3(q.x * sH, q.y * (kind == 0 ? 1.0 / 6000.0 : 1.0 / 2500.0), q.z * sH));
-    float lowF = n.g;
-    float base = (n.r + 1.0 - lowF) / (2.0 - lowF);
-    base = clamp((base - 0.70) * (1.0 / 0.24), 0.0, 1.0);
-    float cov = kind == 0 ? cover : cover * 0.7;
-    float d = clamp((base * g - (1.0 - cov)) / max(cov, 0.05), 0.0, 1.0) * cov;
+    float d;
+    if (kind == 0) {
+        float4 n = bt.sample(kCloudS, float3(q.x * kCuNoiseH, q.y * kCuNoiseV, q.z * kCuNoiseH));
+        float lowF = n.g;
+        float base = (n.r + 1.0 - lowF) / (2.0 - lowF);
+        float b = cumulusBody(base, cover);
+        if (b <= 0.0) return 0.0;
+        // each cloud grows as tall as it is wide: small puffs stay flat (~600 m), big cores tower up 3 km (cumulus
+        // congestus where the weather is cloudy); flat dark base, rounded top
+        float top = 0.18 + 0.82 * b * mix(0.6, 1.0, cover);
+        float g = smoothstep(0.0, 0.035, h) * (1.0 - smoothstep(top * 0.45, top, h));
+        d = b * g;
+    } else {
+        float4 n = bt.sample(kCloudS, float3(q.x * (1.0 / 5000.0), q.y * (1.0 / 2500.0), q.z * (1.0 / 5000.0)));
+        float lowF = n.g;
+        float base = (n.r + 1.0 - lowF) / (2.0 - lowF);
+        base = clamp((base - mix(0.76, 0.55, cover)) * (1.0 / 0.24), 0.0, 1.0);
+        float g = smoothstep(0.0, 0.25, h) * smoothstep(1.0, 0.6, h);
+        float cov = cover * 0.7;
+        d = clamp((base * g - (1.0 - cov)) / max(cov, 0.05), 0.0, 1.0) * cov;
+    }
     if (!full || d <= 0.0) return d;
-    float dn = dt.sample(kCloudS, q * (kind == 0 ? 1.0 / 900.0 : 1.0 / 600.0)).r;
-    float hf = mix(dn, 1.0 - dn, clamp(h * 5.0, 0.0, 1.0));
-    float er = hf * (kind == 0 ? 0.36 : 0.45);
-    return clamp((d - er) / (1.0 - er), 0.0, 1.0);
+    // detail: cauliflower billows on the tops and sides, wispy ragged bases; the erosion bites the thin edges and
+    // leaves the cores solid (crisp outlines instead of fog)
+    float dn = dt.sample(kCloudS, q * (kind == 0 ? 1.0 / 650.0 : 1.0 / 600.0)).r;
+    float hf = mix(dn, 1.0 - dn, clamp(h * 4.0, 0.0, 1.0));
+    float er = kind == 0 ? hf * 0.6 * (1.0 - smoothstep(0.0, 0.75, d)) : hf * 0.45;
+    return clamp((d - er) / max(1.0 - er, 0.05), 0.0, 1.0);
 }
 
 // Ray segment [t0, t1] inside the horizontal slab hb…ht, for a ray from height y0 with direction dy.
@@ -101,7 +114,7 @@ fragment float4 cloudFragment(FSQOut in [[stage_in]],
     float tFirst = -1.0;
     int N = int(c.p.z);
     int NL = int(c.p.w);
-    float sig = 0.0065;
+    float sig = 0.0085;
     // the layers sit at real altitudes over the ROUND Earth (far downrange the sea is tens of km below the pad's
     // horizontal plane); without a planet: a sphere of Earth's radius under the flat site
     bool planet = f.earth.w > 0.0;
@@ -110,25 +123,26 @@ fragment float4 cloudFragment(FSQOut in [[stage_in]],
     float aC = planet ? f.earthUp.w : cam.y;
     float muC = dot(rd, upC);
     float LdUp = dot(Ld, upC);
-    // the weather here: the global cloud systems seen from orbit decide how much cumulus there is (sampled where the
-    // ray meets the cumulus layer, so a front in the distance is cloudier than the clear patch overhead)
-    {
-        float2 rr = sphereRoots(aC, muC, Re, 2200.0);
-        float tW = aC < 2200.0 ? max(rr.y, 0.0) : max(rr.x, 0.0);
-        tW = min(tW, tMax);
-        float3 nW = planet ? normalize(rd * tW - f.earth.xyz) : normalize(float3(cam.x + rd.x * tW, Re, cam.z + rd.z * tW));
-        cover = cumulusCoverage(earthCloudCover(nW, 4e-3), cover);
-    }
+    // the weather: the global cloud systems seen from orbit decide how much cumulus there is, at every point along
+    // the ray (read where it enters and leaves each layer and blended between), so the clouds over you are the ones
+    // the planet shows from space: a clear patch overhead, a solid bank toward the front on the horizon
+    float fadeA = cover;
+    float amount = f.scene.z;
     for (int k = 0; k < 2; k++) {
-        float hb = k == 0 ? 1500.0 : 4200.0, ht = k == 0 ? 2900.0 : 5000.0;
+        float hb = k == 0 ? kCuBase : 4200.0, ht = k == 0 ? kCuTop : 5000.0;
         float t0, t1;
         if (!shellRange(aC, muC, Re, hb, ht, tMax, t0, t1)) continue;
-        t1 = min(t1, t0 + (k == 0 ? 22000.0 : 30000.0));
+        t1 = min(t1, t0 + (k == 0 ? 26000.0 : 30000.0));
+        float3 nA = planet ? normalize(rd * t0 - f.earth.xyz) : normalize(float3(cam.x + rd.x * t0, Re, cam.z + rd.z * t0));
+        float3 nB = planet ? normalize(rd * t1 - f.earth.xyz) : normalize(float3(cam.x + rd.x * t1, Re, cam.z + rd.z * t1));
+        float cA = cumulusCoverage(earthCloudCover(nA, 4e-3, amount)) * fadeA;
+        float cB = cumulusCoverage(earthCloudCover(nB, 4e-3, amount)) * fadeA;
         int n = k == 0 ? N : max(N / 3, 6);
         float dtS = (t1 - t0) / float(n);
         for (int i = 0; i < 48; i++) {
             if (i >= n || T < 0.02) break;
             float tt = t0 + (float(i) + jit) * dtS;
+            cover = mix(cA, cB, (tt - t0) / max(t1 - t0, 1.0));
             float3 p = cam + rd * tt;
             float hy = rayAltitude(aC, muC, Re, tt);
             float dc = slabDensity(p, hy, k, cover, drift, bt, dt, false);
@@ -150,7 +164,9 @@ fragment float4 cloudFragment(FSQOut in [[stage_in]],
             float powder = 1.0 - exp(-d * 2.6);
             float hN = clamp((hy - hb) / (ht - hb), 0.0, 1.0);
             float3 direct = sunL * ms * ph * mix(0.5, 1.0, powder);
-            float3 amb = mix(skyHz * 0.55, skyUp * 0.95, hN);
+            // skylight: the tops see the whole blue sky, the flat bases only the ground and the haze below (grey,
+            // darker the thicker the cloud above them)
+            float3 amb = mix(skyHz * 0.38, skyUp * 0.95, smoothstep(0.0, 0.5, hN)) * mix(0.55, 1.0, smoothstep(0.0, 0.35, hN));
             float st = exp(-d * sig * dtS);
             Ls += T * (direct + amb) * (1.0 - st);
             T *= st;
@@ -164,7 +180,7 @@ fragment float4 cloudFragment(FSQOut in [[stage_in]],
             float2 pc = cam.xz + rd.xz * tc + drift * 1.4;
             float n1 = bt.sample(kCloudS, float3(pc.x * (1.0 / 60000.0), 0.41, pc.y * (1.0 / 9000.0))).g;
             float n2 = dt.sample(kCloudS, float3(pc.x * (1.0 / 14000.0), 0.73, pc.y * (1.0 / 1400.0))).r;
-            float ci = smoothstep(0.42, 0.8, n1) * (0.45 + 0.55 * n2) * cover * 0.8;
+            float ci = smoothstep(0.42, 0.8, n1) * (0.45 + 0.55 * n2) * fadeA * (0.25 + 0.6 * amount);
             ci *= smoothstep(0.0, 0.06, abs(muC));
             float3 cc = sunL * 0.6 * min(ph, 3.0) + skyUp * 0.7;
             Ls += T * cc * ci;

@@ -268,7 +268,7 @@ inline float4 sunSphere(float3 d, constant FrameUniforms& f, float3 trans, float
 // ---------- the Moon's relief: mirror of Engine/MoonTerrain.swift (same hashes, cells, salts and crater profiles) ----
 // The craters seen from orbit ARE the craters Pot walks among: the height field is evaluated here, every generation
 // whose cells are a few pixels or bigger, with its analytic slope (no extra samples) for the sphere's normal.
-constant float kMoonR = 1737400.0;                       // CelestialBody.moon.radius = MoonTerrain.R
+#define kMoonR 1737400.0f                       // CelestialBody.moon.radius = MoonTerrain.R
 
 inline uint moonHash(int a, int b, int c) {
     uint h = uint(a) * 0x8da6b343u;
@@ -541,7 +541,7 @@ inline float4 moonSphere(float3 d, constant FrameUniforms& f, thread float& tHit
 /// Cloud cover (0..1) of the global cloud field at unit direction n from the Earth's centre: domain-warped fbm with
 /// the climate's latitude structure (convective clusters along the equator, clear subtropical highs, frontal swirls
 /// and cloud bands in the mid-latitudes), octaves faded by the pixel footprint (n units).
-inline float earthCloudCover(float3 n, float foot) {
+inline float earthCloudCover(float3 n, float foot, float amount) {
     float3 axisN = float3(0.0, 0.4384, -0.8988);
     float sl = dot(n, axisN);
     float lat = abs(sl);
@@ -562,5 +562,7 @@ inline float earthCloudCover(float3 n, float foot) {
     float subtrop = exp(-pow((lat - 0.45) / 0.12, 2.0));
     float storm = exp(-pow((lat - 0.80) / 0.12, 2.0));
     float thresh = 0.52 - 0.10 * itcz + 0.12 * subtrop - 0.10 * storm;
+    // the Clouds slider (FrameUniforms.scene.z): 0 nearly clear, 0.5 normal, 1 nearly overcast
+    thresh += (0.5 - amount) * 0.72;
     return smoothstep(thresh, thresh + 0.16, s);
 }

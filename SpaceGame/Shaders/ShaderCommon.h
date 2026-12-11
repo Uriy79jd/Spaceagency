@@ -507,24 +507,34 @@ inline float rayAltitude(float a, float mu, float R, float t) {
     return a + t * (2.0 * Ra * mu + t) / (Ra + sqrt(Ra * Ra + 2.0 * Ra * t * mu + t * t));
 }
 
-/// Cumulus "weather": how much of the sky the fair-weather cumulus covers here, from the same global cloud systems the
-/// planet shows from orbit (earthCloudCover, Space.h). `base` = the site's coverage (0.42).
-inline float cumulusCoverage(float globalCover, float base) {
-    return clamp(base * (0.3 + 1.45 * globalCover), 0.0, 0.9);
+/// Cumulus "weather": how much of the sky the cumulus covers here, from the same global cloud systems the planet
+/// shows from orbit (earthCloudCover, Space.h): a few fair-weather puffs under a clear patch, broken fields under the
+/// edge of a system, an overcast deck right under it.
+inline float cumulusCoverage(float globalCover) {
+    return clamp(0.08 + 0.92 * globalCover, 0.0, 1.0);
 }
 
-/// Base shape of the cumulus slab at world xz (wind drift included) and relative height hN (0 base … 1 top) — exactly
-/// slabDensity's kind 0 before the detail erosion, so the shell seen from space shows the same clouds.
-inline float cumulusBaseDensity(float2 xz, float hN, float cov, float2 drift, texture3d<float> bt) {
+/// Cumulus body from the base noise value (0..1) at coverage cov: how much of the noise turns into cloud. Low cover:
+/// only the strongest noise cores (scattered puffs); high cover: they merge into a lumpy deck.
+inline float cumulusBody(float base, float cov) {
+    return clamp((base - mix(0.80, 0.32, cov)) * (1.0 / 0.20), 0.0, 1.0);
+}
+
+/// Cumulus layer: 1.5 km flat bases, tops from ~0.6 km above the base (small puffs) to 3 km (big cores tower up).
+#define kCuBase 1500.0f
+#define kCuTop 4600.0f
+#define kCuNoiseH (1.0f / 7000.0f)    // horizontal scale of the base noise (1/m)
+#define kCuNoiseV (1.0f / 9000.0f)    // vertical scale
+
+/// Whether a cumulus column stands at world xz (wind drift included), 0..1 — the volumetric clouds' body low in the
+/// layer (2 km, where every cloud has its trunk), so the shell seen from high up shows the very same clouds.
+inline float cumulusColumn(float2 xz, float cov, float2 drift, texture3d<float> bt) {
     constexpr sampler s(filter::linear, address::repeat);
-    float g = smoothstep(0.0, 0.07, hN) * smoothstep(1.0, 0.35, hN);
     float2 q = xz + drift;
-    float y = 1500.0 + hN * 1400.0;
-    float4 n = bt.sample(s, float3(q.x / 9000.0, y / 6000.0, q.y / 9000.0));
+    float4 n = bt.sample(s, float3(q.x * kCuNoiseH, 2000.0 * kCuNoiseV, q.y * kCuNoiseH));
     float lowF = n.g;
     float base = (n.r + 1.0 - lowF) / (2.0 - lowF);
-    base = clamp((base - 0.70) * (1.0 / 0.24), 0.0, 1.0);
-    return clamp((base * g - (1.0 - cov)) / max(cov, 0.05), 0.0, 1.0) * cov;
+    return cumulusBody(base, cov);
 }
 
 inline float3 aerialPerspective(float3 col, float3 rel, float surfAltM, constant FrameUniforms& f) {

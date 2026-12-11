@@ -1019,7 +1019,7 @@ fragment CloudShellOut cloudShellFragment(SkyVOut in [[stage_in]], constant Fram
     float foot = max(f.space.x, 1e-6) * t / Rc / max(abs(dot(d, n)), 0.15);
     // the planet's weather (the same field that sets the clouds over you on the ground), broken into cumulus-sized
     // puffs and streets where the pixels are small enough to see them — noise on the sphere itself, so nothing tiles
-    float gc = earthCloudCover(n, foot);
+    float gc = earthCloudCover(n, foot, f.scene.z);
     float footM = foot * Rc;
     float cov = gc;
     float dv = 1.0 - smoothstep(2500.0, 9000.0, footM);
@@ -1035,6 +1035,13 @@ fragment CloudShellOut cloudShellFragment(SkyVOut in [[stage_in]], constant Fram
         s /= nrm;
         float puffs = smoothstep(0.62 - 0.5 * gc, 0.78 - 0.45 * gc, s);    // more, bigger puffs where it is cloudier
         cov = mix(gc, min(gc * 1.6, 1.0) * puffs, dv);
+    }
+    // close up (the last stretch of the climb out of / descent into the cloud layer): the very clouds the volumetric
+    // pass draws, column by column, so the hand-over between the two shows the same clouds instead of a jump
+    float dC = 1.0 - smoothstep(120.0, 500.0, footM);
+    if (dC > 0.01) {
+        float col = cumulusColumn(f.cameraWorld.xz + rel.xz, cumulusCoverage(gc), cloudP.yz, bt);
+        cov = mix(cov, smoothstep(0.0, 0.35, col), dC);
     }
     if (cov < 0.004) discard_fragment();
     // lighting: white tops in sunlight (reddened toward the terminator), thicker cores brighter, thin edges greyer and

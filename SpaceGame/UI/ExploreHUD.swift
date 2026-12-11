@@ -8,6 +8,7 @@ struct ExploreHUD: View {
     let size: CGSize
     @Environment(\.uiScale) private var s
     @State private var showTime = false
+    @AppStorage(GameSettings.Key.clouds) private var clouds: Double = 0.5
 
     var body: some View {
         ZStack {
@@ -93,8 +94,26 @@ struct ExploreHUD: View {
                 }
                 Slider(value: Binding(get: { ui.timeOfDay }, set: { engine.setTimeOfDay($0) }), in: 0...23.99)
                     .tint(Theme.accent)
+                HStack {
+                    SectionLabel(text: "Clouds")
+                    Spacer()
+                    SceneText(text: ExploreHUD.cloudWord(clouds), size: 11)
+                }
+                .padding(.top, 2 * s)
+                Slider(value: $clouds, in: 0...1)
+                    .tint(Theme.accent)
             }
             .frame(width: 250 * s)
+        }
+    }
+
+    static func cloudWord(_ v: Double) -> String {
+        switch v {
+        case ..<0.15: return "Clear"
+        case ..<0.4: return "Few"
+        case ..<0.6: return "Normal"
+        case ..<0.85: return "Cloudy"
+        default: return "Overcast"
         }
     }
 
