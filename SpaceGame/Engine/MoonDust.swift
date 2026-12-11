@@ -22,7 +22,7 @@ final class MoonDust {
         var landed = false
     }
     private(set) var grains: [Grain] = []
-    var cap = 900
+    var cap = 2400
     private var rng: UInt64 = 0x5EED_D057_0BAD_CAFE
 
     private func unit() -> Double {
@@ -54,9 +54,10 @@ final class MoonDust {
             let lift = flat ? 0.03 + 0.12 * unit() : 0.25 + 0.75 * unit()
             let vel = side * (flat ? 0.7 + 0.6 * unit() : 0.25 + 0.9 * unit()) * strength
                 + forward * (0.5 + 0.8 * unit()) * strength + up * lift * strength
-            grains.append(Grain(pos: p + up * 0.03 + side * 0.08 * unit(), vel: vel, up: up, ground: g,
-                                life: 1.6 + 1.4 * unit(), size0: 0.05 + 0.04 * unit(),
-                                size1: 0.16 + 0.14 * unit() * strength, seed: Float(unit())))
+            // fine powder: each sprite is a small cloud of grains that spreads as it flies
+            grains.append(Grain(pos: p + up * 0.03 + side * 0.12 * unit(), vel: vel, up: up, ground: g,
+                                life: 1.8 + 1.6 * unit(), size0: 0.07 + 0.06 * unit(),
+                                size1: 0.24 + 0.22 * unit() * strength, seed: Float(unit())))
         }
     }
 

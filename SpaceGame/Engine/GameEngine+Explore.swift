@@ -379,8 +379,12 @@ extension GameEngine {
                 // breaks the grey crust and shows white frost (kind 3); everywhere else it is darker compacted grey
                 let latS = abs(dirL.y)
                 if latS > 0.9962 || (latS > 0.9848 && simd_length(p0) - mR < -120) { pr.kind = 3 }
-                // every step kicks a thin fan of dust that flies a clean arc and drops (no air to hold it up)
-                moonDust.kick(at: p0, up: nl, forward: pr.fwd * 0.7, strength: 0.45 + 0.35 * hard, count: Int(6 + 5 * hard))
+                // every step kicks a spray of fine powder that flies clean arcs and drops (no air to hold it up):
+                // a walk scuffs up a puff, a run throws big sprays off every footfall
+                let vL = fr.toBody(pot.velocity)
+                let run = min(simd_length(vL - nl * simd_dot(vL, nl)) / 3.0, 1.6)
+                moonDust.kick(at: p0, up: nl, forward: pr.fwd * (0.7 + 0.5 * run), strength: 0.5 + 0.35 * hard + 0.45 * run,
+                              count: Int(14 + 10 * hard + 55 * run))
             } else if pot.realm == .earth {
                 potSteps.append((p, pot.time))
                 let n = simd_normalize(p - ec)

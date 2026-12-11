@@ -9,7 +9,7 @@ import Metal
 import simd
 
 extension Renderer {
-    static let maxCrashSprites = 1_600
+    static let maxCrashSprites = 3_200                  // room for the Moon's powder sprays (MoonDust cap 2,400) on top of crash debris
     static let maxCrashDecals = 64
 
     /// A crash fireball / ground fire brighter than the plume's ground-interaction light takes plumeLight1.
