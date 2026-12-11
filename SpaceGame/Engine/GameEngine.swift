@@ -84,6 +84,10 @@ final class GameEngine {
     // BUILDER (Mega Bay)
     let builder = Builder()
     var builderMode = false
+    /// Deployable parts of a builder craft in flight (GameEngine+PartDeploy): deploy fraction and solar-wing angle
+    /// per part id, eased frame to frame.
+    var partDeploy: [Int: Float] = [:]
+    var partTrack: [Int: Float] = [:]
     var builderFocus = DVec3.zero
     var builderFocusGoal: DVec3? = nil
     /// The two-finger pivot drag is resting against the craft's top / bottom (one detent tick per arrival).

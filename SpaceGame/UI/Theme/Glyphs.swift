@@ -76,6 +76,53 @@ struct PartGlyph: View {
                     Circle().fill(Theme.glyphDeep).frame(width: w * 0.12).offset(x: w * 0.24)
                     Circle().fill(Theme.glyphDeep).frame(width: w * 0.12).offset(y: -h * 0.27)
                     Circle().fill(Theme.glyphDeep).frame(width: w * 0.12).offset(y: h * 0.27)
+                case .gridFin:
+                    // lattice panel on a hinge
+                    RoundedRectangle(cornerRadius: 2).stroke(steel, lineWidth: 2).frame(width: w * 0.62, height: h * 0.46)
+                    ForEach(0..<3, id: \.self) { i in
+                        Rectangle().fill(steel).frame(width: 1, height: h * 0.46).offset(x: w * (CGFloat(i) - 1) * 0.15)
+                        Rectangle().fill(steel).frame(width: w * 0.62, height: 1).offset(y: h * (CGFloat(i) - 1) * 0.11)
+                    }
+                    Rectangle().fill(Theme.glyphDeep).frame(width: w * 0.08, height: h * 0.5).offset(x: -w * 0.35)
+                case .landingLeg:
+                    Path { p in
+                        p.move(to: CGPoint(x: w * 0.38, y: h * 0.12)); p.addLine(to: CGPoint(x: w * 0.78, y: h * 0.86))
+                        p.move(to: CGPoint(x: w * 0.38, y: h * 0.55)); p.addLine(to: CGPoint(x: w * 0.62, y: h * 0.58))
+                    }
+                    .stroke(steel, style: StrokeStyle(lineWidth: w * 0.08, lineCap: .round))
+                    Capsule().fill(Theme.glyphDeep).frame(width: w * 0.3, height: h * 0.07).offset(x: w * 0.28, y: h * 0.38)
+                    Rectangle().fill(Theme.glyphMid).frame(width: w * 0.08, height: h * 0.8).offset(x: -w * 0.16)
+                case .catchPin:
+                    Rectangle().fill(Theme.glyphMid).frame(width: w * 0.08, height: h * 0.8).offset(x: -w * 0.2)
+                    RoundedRectangle(cornerRadius: 2).fill(steel).frame(width: w * 0.42, height: h * 0.18).offset(x: w * 0.06)
+                    Circle().fill(Theme.glyphDeep).frame(width: w * 0.16).offset(x: w * 0.26)
+                case .solarArray:
+                    HStack(spacing: 1) {
+                        ForEach(0..<4, id: \.self) { _ in Rectangle().fill(Theme.payloadPanel).frame(width: w * 0.17, height: h * 0.42) }
+                    }
+                    Rectangle().fill(steel).frame(width: w * 0.86, height: 2)
+                case .crewCabin:
+                    RoundedRectangle(cornerRadius: w * 0.12).fill(Color.white.opacity(0.9)).frame(width: w * 0.56, height: h * 0.8)
+                    HStack(spacing: w * 0.06) {
+                        ForEach(0..<3, id: \.self) { _ in Circle().fill(Theme.glyphDeep).frame(width: w * 0.1) }
+                    }
+                    .offset(y: -h * 0.2)
+                    Rectangle().fill(Theme.glyphMid).frame(width: w * 0.56, height: 1).offset(y: h * 0.05)
+                case .window:
+                    Circle().fill(steel).frame(width: w * 0.62)
+                    Circle().fill(Theme.glyphDeep).frame(width: w * 0.44)
+                    Circle().fill(Theme.glyphLight.opacity(0.5)).frame(width: w * 0.12).offset(x: -w * 0.08, y: -h * 0.08)
+                case .satBus:
+                    RoundedRectangle(cornerRadius: 2).fill(Theme.payloadGold).frame(width: w * 0.44, height: h * 0.44)
+                    Rectangle().fill(Theme.payloadPanel).frame(width: w * 0.9, height: h * 0.1)
+                    Circle().fill(steel).frame(width: w * 0.14).offset(y: -h * 0.3)
+                case .antenna:
+                    Path { p in
+                        p.addArc(center: CGPoint(x: w * 0.36, y: h * 0.5), radius: w * 0.34, startAngle: .degrees(-60), endAngle: .degrees(60), clockwise: false)
+                    }
+                    .stroke(steel, lineWidth: w * 0.07)
+                    Rectangle().fill(Theme.glyphMid).frame(width: w * 0.3, height: 2).offset(x: w * 0.05)
+                    Circle().fill(Theme.glyphDeep).frame(width: w * 0.1).offset(x: w * 0.2)
                 }
             }
             .frame(width: w, height: h)

@@ -176,7 +176,10 @@ extension Renderer {
             let k: Int = i < fs.craftDrawHeat.count ? fs.craftDrawHeat[i] : -1
             guard k >= 0, k < hus.count else { continue }
             guard let list = craftMeshes[CraftMesh.key(d.part, half: d.half)] else { continue }
-            for (m, twoSided) in list { draw(m, d.model, k, twoSided) }
+            for (m, twoSided) in list {
+                let model: float4x4 = d.part.kind.articulated ? d.model * CraftArticulation.transform(d.part, name: m.partName, d.articulation) : d.model
+                draw(m, model, k, twoSided)
+            }
         }
         enc.setCullMode(.back)
     }

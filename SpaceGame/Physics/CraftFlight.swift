@@ -209,6 +209,15 @@ struct CraftFlightPlan {
             local = MassShapes.cylinderShell(mass: m, radius: r, height: max(p.height, 0.2))
         case .rcs:
             local = MassItem(m, .zero, InertiaTensor.diagonal(DVec3(repeating: m * 0.05)))
+        case .crewCabin:
+            local = MassShapes.cylinderShell(mass: m, radius: r, height: max(p.height, 0.2))
+        case .satBus:
+            local = MassShapes.solidCylinder(mass: m, radius: r, height: max(p.height, 0.2))
+        case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna:
+            // small flush parts: a lump at their middle (a leg's along its stowed length, a fin's mid-span)
+            let L: Double = max(p.topY - p.bottomY, p.outerRadius)
+            let c: DVec3 = p.kind == .gridFin ? DVec3(p.height / 2, 0, 0) : DVec3(p.outerRadius * 0.4, (p.bottomY + p.topY) / 2, 0)
+            local = MassItem(m, c, InertiaTensor.diagonal(DVec3(repeating: m * L * L / 12)))
         }
         var c: DVec3 = pose.point(local.center)
         c.y -= origin
@@ -232,6 +241,8 @@ struct CraftFlightPlan {
         var nPods = 0
         var gasCap = 0.0, gasLoad = 0.0
         var gasAt = DVec3.zero
+        var legs = false
+        var pins: [Double] = []
         var layout: [TankSpec] = []
         var hull: [HullSection] = []
         // stable order: engines by part id (the centre engine first in presets)
@@ -279,6 +290,19 @@ struct CraftFlightPlan {
                 gasCap += p.gasCapacity
                 gasLoad += p.gasMass
                 gasAt += at * p.gasCapacity
+            case .gridFin:
+                // a lifting lattice at its mid-span: hinge along the radial, deploys with the booster's entry
+                let radial: DVec3 = pose.vector(DVec3(1, 0, 0))
+                let tangent: DVec3 = pose.vector(DVec3(0, 0, 1))
+                var at: DVec3 = pose.point(DVec3(p.height * 0.5, 0, 0))
+                at.y -= origin
+                surfaces.append(AeroSurface(id: "\(prefix).gridfin.p\(id)", kind: .gridFin, position: at, normal: tangent, hinge: radial,
+                                            area: max(p.diameter * p.height, 0.1), aspect: 1, maxDeflection: 20 * Double.pi / 180,
+                                            deployable: true))
+            case .landingLeg:
+                legs = true
+            case .catchPin:
+                pins.append(pose.position.y - origin)
             default:
                 radius = max(radius, p.radius)
             }
@@ -317,6 +341,8 @@ struct CraftFlightPlan {
             spec.n2Y = rcsY / Double(nPods)
         }
         spec.hull = hull
+        spec.landingLegs = legs
+        spec.catchPins = pins
         return Built(spec: spec, engineParts: engineParts)
     }
 
@@ -378,7 +404,11 @@ struct CraftFlightPlan {
             let w: Double = p.kind == .decoupler ? 0.012 * 0.5 : 0.005 * 1.2
             h = HullSection(name: "\(segment).\(p.kind.rawValue)\(p.id)", kind: .interstage, y0: y0, y1: y1, r0: r, r1: r,
                             material: .stainless, arealMass: w * CraftPart.steelDensity, noseBottom: 2.0 * r, noseTop: 2.0 * r)
-        case .fairing, .rcs, .rcsTank:
+        case .crewCabin, .satBus:
+            h = HullSection(name: "\(segment).\(p.kind.rawValue)\(p.id)", kind: .payload, y0: y0, y1: y1, r0: r, r1: r, material: .aluminium,
+                            arealMass: p.kind == .crewCabin ? 28 : 20, noseBottom: 2.0 * r, noseTop: 2.0 * r)
+            h.sealed = 1
+        case .fairing, .rcs, .rcsTank, .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna:
             return nil
         }
         // a rotated part (free attach, upside down) swaps its end faces
@@ -430,7 +460,7 @@ struct CraftFlightPlan {
                                 joints: inout [StructuralJoint], surfaces: inout [AeroSurface]) {
         let off: Double = simd_length(SIMD2<Double>(pose.position.x, pose.position.z))
         let axial: Bool = off < 0.2 && abs(pose.vector(DVec3(0, 1, 0)).y) > 0.99
-        guard axial, p.kind != .rcs, p.kind != .engine, p.kind != .rcsTank else { return }
+        guard axial, p.kind != .rcs, p.kind != .engine, p.kind != .rcsTank, !p.kind.flushMount else { return }
         let y0: Double = pose.position.y - origin + p.bottomY
         let y1: Double = pose.position.y - origin + p.topY
         let r: Double = p.radius

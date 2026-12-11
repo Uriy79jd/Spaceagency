@@ -75,6 +75,15 @@ extension Builder {
         commit()
     }
 
+    /// RCS tanks: inside the parent tank (hidden) or on its skin. Symmetry siblings follow.
+    func setInside(_ on: Bool) {
+        guard let s = selected, let p = craft.part(s), p.kind == .rcsTank else { return }
+        guard !on || craft.part(p.parent ?? -1)?.kind == .tank else { say("Put the RCS tank on a tank first"); return }
+        pushUndo()
+        for id in siblings(s) { craft.edit(id) { $0.inside = on ? true : nil } }
+        commit(on ? "RCS tank inside the tank" : "RCS tank on the skin")
+    }
+
     /// PART STYLE: skin finish (nil = automatic). Symmetry siblings follow.
     func setFinish(_ f: PartFinish?) {
         guard let s = selected else { return }

@@ -13,6 +13,9 @@ final class Builder {
     var craft: Craft
     var selected: Int? = nil
     var gridSnap = true
+    /// Builder view toggles (parts-library round): cut tanks / cabins open, show deployables open.
+    var cutaway = false { didSet { revision += 1 } }
+    var deployPreview = false { didSet { revision += 1 } }
     var symmetry = 1
     var undoStack: [Craft] = []
     var redoStack: [Craft] = []
@@ -233,6 +236,8 @@ final class Builder {
                 m = m * float4x4(scaling: Vec3(s, 2 - s, s))
             }
             var d = CraftDraw(part: p, model: m)
+            if cutaway && CraftMesh.hasCutaway(p.kind) { d.half = CraftMesh.cutawayHalf }
+            if p.kind.articulated { d.articulation.deploy = deployPreview ? 1 : 0 }
             let isSel = (p.id == selected || multi.contains(p.id)) && drag == nil
             // Juno selection shell: a steady translucent cyan fresnel shell with a slow, subtle breath (PBR.metal)
             if isSel { d.pulse = 0.55 + 0.25 * pulse }

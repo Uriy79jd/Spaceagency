@@ -289,6 +289,8 @@ enum EngineModel: String, Codable, CaseIterable, Identifiable {
 
 enum CraftPartKind: String, Codable, CaseIterable, Identifiable {
     case tank, engine, noseCone, fairing, payload, decoupler, interstage, rcs, rcsTank
+    // parts library (2026-12-11): CraftPartLibrary.swift has their sizes, masses and roles
+    case gridFin, landingLeg, catchPin, solarArray, crewCabin, window, satBus, antenna
 
     var id: String { rawValue }
     var name: String {
@@ -302,12 +304,18 @@ enum CraftPartKind: String, Codable, CaseIterable, Identifiable {
         case .interstage: return "Interstage"
         case .rcs: return "RCS pod"
         case .rcsTank: return "RCS tank (N₂)"
+        default: return libraryName
         }
     }
     /// Parts that split the craft into stages (the part stays with the stage below it).
     var separates: Bool { self == .decoupler || self == .interstage }
-    var resizableHeight: Bool { self == .tank || self == .noseCone || self == .fairing || self == .interstage || self == .payload || self == .rcsTank }
-    var resizableDiameter: Bool { self != .engine && self != .rcs }
+    var resizableHeight: Bool {
+        switch self {
+        case .tank, .noseCone, .fairing, .interstage, .payload, .rcsTank, .gridFin, .landingLeg, .solarArray, .crewCabin, .satBus: return true
+        default: return false
+        }
+    }
+    var resizableDiameter: Bool { self != .engine && self != .rcs && self != .landingLeg && self != .catchPin }
 }
 
 /// How a part sits on its parent (parent-local frame: origin on the axis at the part's base, +Y up).
@@ -347,6 +355,8 @@ struct CraftPart: Codable, Identifiable, Equatable {
     /// Tanks: a landing header tank (propulsion round). Kept settled by its propellant-management screen and used last:
     /// the engines switch to it for a landing burn, or when the main tanks are dry / unsettled. nil = an ordinary tank.
     var headerTank: Bool? = nil
+    /// RCS tanks: mounted inside the parent tank (hidden from outside, like Starship's COPVs). nil = on the skin.
+    var inside: Bool? = nil
 
     var radius: Double { diameter / 2 }
 
@@ -361,7 +371,8 @@ struct CraftPart: Codable, Identifiable, Equatable {
         switch kind {
         case .engine: return -(engine?.def.heightM ?? 3.1)
         case .rcs: return -0.45
-        default: return 0
+        case .tank, .noseCone, .fairing, .payload, .decoupler, .interstage, .rcsTank: return 0
+        default: return libraryBottomY
         }
     }
     var topY: Double {
@@ -369,7 +380,8 @@ struct CraftPart: Codable, Identifiable, Equatable {
         case .engine: return 0.35                        // gimbal block / thrust puck above the mount plane
         case .tank: return aftSkirt + height + forwardSkirt
         case .rcs: return 0.45
-        default: return height
+        case .noseCone, .fairing, .payload, .decoupler, .interstage, .rcsTank: return height
+        default: return libraryTopY
         }
     }
     /// Stack node heights (nil = no such node). The fairing's "top" node is its inner payload deck.
@@ -377,6 +389,8 @@ struct CraftPart: Codable, Identifiable, Equatable {
         switch kind {
         case .engine, .noseCone, .rcs, .rcsTank: return nil
         case .fairing: return CraftPart.fairingDeck
+        case .crewCabin, .satBus: return topY
+        case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna: return nil
         default: return topY
         }
     }
@@ -384,6 +398,7 @@ struct CraftPart: Codable, Identifiable, Equatable {
         switch kind {
         case .rcs, .rcsTank: return nil
         case .engine: return 0.35
+        case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna: return nil
         default: return 0
         }
     }
@@ -403,6 +418,7 @@ struct CraftPart: Codable, Identifiable, Equatable {
         switch kind {
         case .engine: return (engine?.def.exitDiameterM ?? 1.3) / 2
         case .rcs: return 0.35
+        case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna: return libraryOuterRadius
         default: return radius
         }
     }
@@ -463,6 +479,8 @@ struct CraftPart: Codable, Identifiable, Equatable {
             return 95                                                           // pod, valves, 4 cold-gas thrusters
         case .rcsTank:
             return RCSGas.copvDryMass(volume: gasVolume)
+        default:
+            return libraryDryMass
         }
     }
     var fairingNoseLength: Double { min(height * 0.62, diameter * 1.4) }
@@ -563,6 +581,7 @@ struct Craft: Codable, Equatable {
     /// Parts that can do something when an action fires.
     static func actionable(_ k: CraftPartKind) -> Bool {
         k == .engine || k == .decoupler || k == .interstage || k == .fairing || k == .payload || k == .rcs
+            || k == .landingLeg || k == .solarArray || k == .gridFin
     }
     @discardableResult
     mutating func addAction(_ name: String? = nil) -> Int {
@@ -696,9 +715,16 @@ struct Craft: Codable, Equatable {
             let radial = DVec3(cos(theta), 0, sin(theta))
             let yc: Double = min(max(y, par.bottomY), par.topY)
             let face = simd_quatd(angle: -theta, axis: DVec3(0, 1, 0))      // part +X points outward
-            if p.kind == .rcs {
+            if p.kind == .rcs || p.kind.flushMount {
+                // flush parts: their own frame starts on the parent's skin (+X outward), at height y
                 let pos: DVec3 = radial * par.outerRadius + DVec3(0, yc, 0)
                 return CraftPose(position: pos, rotation: face * rollQ)
+            }
+            if p.kind == .rcsTank && (p.inside ?? false) {
+                // inside the parent tank, against its wall: hidden from outside
+                let mid: Double = (p.bottomY + p.topY) / 2
+                let inR: Double = max(par.radius - p.outerRadius - 0.12, 0)
+                return CraftPose(position: radial * inR + DVec3(0, yc - mid, 0), rotation: face * rollQ)
             }
             // anything else stands parallel to the parent, its side touching the parent's skin, centred at y
             let mid: Double = (p.bottomY + p.topY) / 2
@@ -1028,6 +1054,7 @@ struct Craft: Codable, Equatable {
         case .interstage: return CraftPart(id: 0, kind: .interstage, diameter: 5.8, height: 6.5)
         case .rcs: return CraftPart(id: 0, kind: .rcs, diameter: 0.7, height: 0.9)
         case .rcsTank: return CraftPart(id: 0, kind: .rcsTank, diameter: RCSGas.defaultDiameter, height: RCSGas.defaultLength)
+        default: return CraftPart.libraryTemplate(kind)
         }
     }
 }

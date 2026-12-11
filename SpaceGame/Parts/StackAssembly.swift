@@ -94,6 +94,8 @@ enum StackAssembly {
         var massStations: [MassItem]? = nil                 // dry mass distribution (structure); nil = one item at `com`
         var aeroProfile: [SIMD2<Double>]? = nil             // outer mold line (y, r), increasing y; nil = cylinder 0…length
         var aeroSurfaces: [AeroSurface] = []                // fins / grid fins / flaps, segment frame
+        var landingLegs = false                             // builder crafts: landing-leg parts on this segment
+        var catchPins: [Double] = []                        // builder crafts: catch-pin heights, segment frame
         var joints: [StructuralJoint] = []                  // structural stations, segment frame
         var dryInertia: InertiaTensor { inertiaTensor ?? InertiaTensor.diagonal(inertia) }
         var profile: [SIMD2<Double>] { aeroProfile ?? [SIMD2(0, radius), SIMD2(max(length, 0.05), radius)] }

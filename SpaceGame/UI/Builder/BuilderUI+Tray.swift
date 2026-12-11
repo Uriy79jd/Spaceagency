@@ -52,15 +52,29 @@ extension BuilderUI {
                                                        tip: "\($0.name): \($0.vacuumOptimised ? "vacuum" : "sea-level") \($0.propellant.name) engine. Goes under a tank") }
         case .structural:
             return [TrayItem(id: "nose", kind: .noseCone, name: "Nose cone", tip: "Nose cone: caps the top of a stack"),
-                    TrayItem(id: "fairing", kind: .fairing, name: "Fairing", tip: "Fairing: protects the payload, separates in space")]
+                    TrayItem(id: "fairing", kind: .fairing, name: "Fairing", tip: "Fairing: protects the payload, separates in space"),
+                    TrayItem(id: "landingLeg", kind: .landingLeg, name: "Landing leg",
+                             tip: "Landing leg: folds against the hull, swings down for landing. Put 3 or 4 near the bottom of a booster"),
+                    TrayItem(id: "catchPin", kind: .catchPin, name: "Catch pin",
+                             tip: "Catch pin: the tower's arms catch the booster here. Pins below half the booster's height make it tip over")]
         case .coupling:
             return [TrayItem(id: "decoupler", kind: .decoupler, name: "Decoupler", tip: "Decoupler: splits the rocket into stages"),
                     TrayItem(id: "interstage", kind: .interstage, name: "Interstage", tip: "Interstage: separates stages and houses the upper engine")]
         case .control:
             return [TrayItem(id: "rcs", kind: .rcs, name: "RCS", tip: "RCS thrusters: turn the craft when the engines are off. Need an RCS tank on the same stage"),
-                    TrayItem(id: "rcsTank", kind: .rcsTank, name: "RCS tank", tip: "RCS tank (N₂ at 300 bar): the gas its stage's RCS thrusters fire. Drag the handles to resize")]
+                    TrayItem(id: "rcsTank", kind: .rcsTank, name: "RCS tank", tip: "RCS tank (N₂ at 300 bar): the gas its stage's RCS thrusters fire. Drag the handles to resize. It can go inside a tank (Properties)"),
+                    TrayItem(id: "gridFin", kind: .gridFin, name: "Grid fin",
+                             tip: "Grid fin: folds flat on the way up, opens and steers on the way back down. Put 4 near the top of a booster")]
         case .payload:
-            return [TrayItem(id: "payload", kind: .payload, name: "Payload", tip: "Payload: what you deliver to orbit. Set its mass in properties")]
+            return [TrayItem(id: "payload", kind: .payload, name: "Payload", tip: "Payload: what you deliver to orbit. Set its mass in properties"),
+                    TrayItem(id: "crewCabin", kind: .crewCabin, name: "Crew cabin",
+                             tip: "Crew cabin: decks with seats, bunks, lockers and ladders. Put it on a tank for a lander. Drag the handles to resize"),
+                    TrayItem(id: "window", kind: .window, name: "Window", tip: "Window: drag it onto a crew cabin"),
+                    TrayItem(id: "satBus", kind: .satBus, name: "Satellite bus",
+                             tip: "Satellite bus: avionics, reaction wheels, batteries and thrusters. Add solar arrays and an antenna"),
+                    TrayItem(id: "solarArray", kind: .solarArray, name: "Solar array",
+                             tip: "Solar array: opens in space and turns to face the Sun by itself"),
+                    TrayItem(id: "antenna", kind: .antenna, name: "Antenna dish", tip: "Antenna dish: high-gain link back to Earth")]
         }
     }
 

@@ -40,7 +40,7 @@ enum CraftMesh {
     /// Parts built for `p`. `half` (fairings only): 1 = +X half, 2 = −X half (flight, after separation).
     static func build(_ p: CraftPart, half: Int = 0) -> [MeshPart] {
         switch p.kind {
-        case .tank: return tank(p)
+        case .tank: return half == cutawayHalf ? tankCutaway(p) : tank(p)
         case .engine: return engine(p.engine ?? .raptor3)
         case .noseCone: return nose(p)
         case .fairing: return fairing(p, half: half)
@@ -49,6 +49,14 @@ enum CraftMesh {
         case .interstage: return interstage(p)
         case .rcs: return rcsPod()
         case .rcsTank: return copv(radius: Float(p.radius), length: Float(p.height), finish: p.finish)
+        case .gridFin: return gridFin(p)
+        case .landingLeg: return landingLeg(p)
+        case .catchPin: return catchPin(p)
+        case .solarArray: return solarArray(p)
+        case .crewCabin: return crewCabin(p, cutaway: half == cutawayHalf)
+        case .window: return window(p)
+        case .satBus: return satBus(p)
+        case .antenna: return antenna(p)
         }
     }
 

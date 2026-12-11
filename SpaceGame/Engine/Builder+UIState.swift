@@ -44,6 +44,9 @@ extension Builder {
         u.attachCount = attachCount
         u.launchProblem = CraftFlightPlan.problem(craft)
         u.preflight = CraftFlightPlan.preflight(craft)
+        u.catchPlan = craft.towerCatchPlan()
+        u.cutaway = cutaway
+        u.deployPreview = deployPreview
         for st in stats.stages {
             let eName: String = st.engines.first.flatMap { craft.part($0)?.engine?.name } ?? "—"
             u.stages.append(BuilderStageRow(id: st.index, engines: st.engines.count, engineName: eName,

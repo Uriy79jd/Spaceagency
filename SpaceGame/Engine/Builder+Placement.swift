@@ -51,6 +51,32 @@ extension Builder {
             guard let tank = selectedOr(.tank) else { say("Add a tank first"); undoStack.removeLast(); return }
             let t = craft.part(tank)!
             attachNew(p, parent: tank, attach: .surface(theta: 0, y: max(t.topY - 3.0, t.topY * 0.5)), symmetryN: max(symmetry, 1))
+        case .gridFin:
+            // four near the top of the selected / topmost tank, folded flat
+            guard let tank = selectedOr(.tank) else { say("Add a tank first"); undoStack.removeLast(); return }
+            let t = craft.part(tank)!
+            attachNew(p, parent: tank, attach: .surface(theta: Double.pi / 4, y: t.topY - 0.8), symmetryN: max(symmetry, 4))
+        case .landingLeg:
+            // four at the bottom of the lowest tank (hinge near its base)
+            guard let tank = engineTarget() else { say("Add a tank first"); undoStack.removeLast(); return }
+            let t = craft.part(tank)!
+            attachNew(p, parent: tank, attach: .surface(theta: 0, y: t.bottomY + 0.3), symmetryN: max(symmetry, 4))
+        case .catchPin:
+            // two, high on the lowest tank (above half its height so the tower can hold it upright)
+            guard let tank = engineTarget() else { say("Add a tank first"); undoStack.removeLast(); return }
+            let t = craft.part(tank)!
+            attachNew(p, parent: tank, attach: .surface(theta: Double.pi / 2, y: t.topY - 1.5), symmetryN: max(symmetry, 2))
+        case .window:
+            guard let cab = selectedOr(.crewCabin) else { say("Add a crew cabin first, then drag windows onto it"); undoStack.removeLast(); return }
+            let c = craft.part(cab)!
+            attachNew(p, parent: cab, attach: .surface(theta: 0, y: min(c.topY - 1.2, c.topY * 0.7)), symmetryN: max(symmetry, 1))
+        case .solarArray, .antenna:
+            // on the selected part's side (a satellite bus, cabin or tank), arrays in pairs
+            guard let s = selected.flatMap({ craft.part($0) }) ?? craft.root, s.kind != .engine, !s.kind.flushMount else {
+                say("Select a bus, cabin or tank first"); undoStack.removeLast(); return
+            }
+            let pairs: Int = kind == .solarArray ? max(symmetry, 2) : 1
+            attachNew(p, parent: s.id, attach: .surface(theta: kind == .antenna ? Double.pi / 4 : 0, y: (s.bottomY + s.topY) / 2), symmetryN: pairs)
         default:
             guard let node = freeTopNode() else { say("No free node: select a part with an open top"); undoStack.removeLast(); return }
             attachNew(p, parent: node, attach: .stackTop, symmetryN: 1)

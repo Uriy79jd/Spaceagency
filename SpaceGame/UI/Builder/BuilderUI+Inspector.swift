@@ -68,6 +68,26 @@ extension BuilderUI {
         }
         if p.kind == .tank { tankSection(p) }
         if p.kind == .engine, let e = p.engine { engineSection(p, e) }
+        if p.kind == .rcsTank {
+            PropSection("RCS tank") {
+                PropToggle(title: "Inside the tank", isOn: p.inside ?? false,
+                           tip: "Mount it inside the tank it sits on, hidden from outside") { on in
+                    engine.builderEdit { $0.setInside(on) }
+                }
+            }
+        }
+        if p.kind == .crewCabin {
+            PropSection("Crew cabin") {
+                PropRow(k: "Decks", v: "\(p.cabinDecks)", tip: "Each deck has seats, bunks and lockers; ladders join them")
+                PropRow(k: "Pressurised volume", v: String(format: "%.0f m³", p.cabinVolume))
+                PropRow(k: "Windows", v: "Drag Window parts onto the cabin")
+            }
+        }
+        if p.kind == .catchPin, let plan = b.catchPlan {
+            PropSection("Tower catch") {
+                PropRow(k: "Catch", v: plan.tipsOver ? "Tips over" : "Upright", tint: plan.tipsOver ? Theme.danger : Theme.good, tip: plan.summary)
+            }
+        }
         if p.kind == .payload {
             PropSection("Payload") {
                 PropSlider(title: "Payload mass", valueText: GameSettings.mass(p.payloadMass), value: p.payloadMass / 1000,

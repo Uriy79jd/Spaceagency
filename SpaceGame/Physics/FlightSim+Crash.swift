@@ -30,7 +30,7 @@ extension FlightSim {
 
     /// Does this segment stand on landing legs (assembly carries landingLeg parts)?
     func hasLandingLegs(_ seg: FlightSegment) -> Bool {
-        seg.spec.assembly.instances.contains { $0.template.kind == .landingLeg }
+        seg.spec.landingLegs || seg.spec.assembly.instances.contains { $0.template.kind == .landingLeg }
     }
 
     // MARK: detection (called from integrate, before the contact changes the velocity)

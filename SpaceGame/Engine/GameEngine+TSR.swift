@@ -247,6 +247,9 @@ extension GameEngine {
                 d.model = model
                 d.glow = craftGlow[id] ?? SIMD2<Float>(293, 0)
             }
+            if part.kind.articulated {
+                d.articulation = craftArticulation(f, part: part, segment: seg[pl.segment], model: model)
+            }
             if part.kind == .tank, seg[pl.segment] != nil {
                 // frost of this part's own oxidiser / fuel tanks: up to each liquid level, lagging as it drains
                 // (GameEngine+Frost; kerolox: the LOX side only)

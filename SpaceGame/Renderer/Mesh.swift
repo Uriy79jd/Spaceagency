@@ -109,6 +109,8 @@ final class GPUMesh {
     let castsShadow: Bool
     /// Tank skin / weld mesh that takes a draw's cryogenic frost (FrostUniforms); set by the renderer from part names.
     var frostable = false
+    /// The MeshPart name this mesh was built from (moving pieces of deployable parts: CraftArticulation).
+    var partName = ""
 
     init?(device: MTLDevice, data: MeshData, material: Material, castsShadow: Bool = true) {
         guard !data.vertices.isEmpty, !data.indices.isEmpty,
