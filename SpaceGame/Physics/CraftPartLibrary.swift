@@ -45,8 +45,11 @@ extension CraftPartKind {
 }
 
 extension CraftPart {
-    /// Decks of a crew cabin (floor every ~2.6 m, at least one).
-    var cabinDecks: Int { max(1, Int((height - 0.4) / 2.6)) }
+    /// Height of the equipment bay under a crew cabin's first floor; it clears the forward dome of a tank of the same
+    /// width that the cabin sits on (tank domes rise 0.32 r).
+    var cabinFloorBase: Float { min(1.3, Float(radius) * 0.35) }
+    /// Decks of a crew cabin (one every ~2.5 m above the equipment bay, at least one).
+    var cabinDecks: Int { max(1, Int((Float(height) * 0.78 - cabinFloorBase) / 2.45)) }
     /// Pressurised volume of a crew cabin (m³).
     var cabinVolume: Double { Double.pi * radius * radius * height }
 

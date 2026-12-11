@@ -73,12 +73,13 @@ extension CraftMesh {
         }
         // outer side hatch (θ = 0, deck 0): frame ring and handle
         let toX = float4x4(rotationAxis: Vec3(0, 0, 1), angle: -.pi / 2)
-        let hatchY: Float = min(1.25, Hb * 0.45)
+        let base = min(p.cabinFloorBase, Hb * 0.3)
+        let hatchY: Float = base + min(1.0, Hb * 0.3)
         port.append(MeshBuilder.lathe([SIMD2(0.5, 0.05), SIMD2(0.62, 0.05), SIMD2(0.64, 0)], segments: 36),
                     transform: float4x4(translation: Vec3(r - 0.01, hatchY, 0)) * toX)
         port.append(MeshBuilder.box(size: Vec3(0.04, 0.04, 0.3)), transform: float4x4(translation: Vec3(r + 0.06, hatchY, 0)))
         // —— inside: wall (faces inward), ceiling dome, stringer ribs
-        wallIn.append(MeshBuilder.lathe([SIMD2(ri, 0.12), SIMD2(ri, Hb)], segments: segs))
+        wallIn.append(MeshBuilder.lathe([SIMD2(ri, base), SIMD2(ri, Hb)], segments: segs))
         var ceil: [SIMD2<Float>] = []
         for i in 0...8 {
             let t = Float(i) / 8
@@ -88,19 +89,22 @@ extension CraftMesh {
         let nRibs = max(8, Int(2 * .pi * ri / 1.1))
         for k in 0..<nRibs {
             let a = Float(k) / Float(nRibs) * 2 * .pi
-            ribs.append(MeshBuilder.box(size: Vec3(0.05, Hb - 0.2, 0.07)), transform: wall(a, ri - 0.025, 0.12 + (Hb - 0.2) / 2))
+            ribs.append(MeshBuilder.box(size: Vec3(0.05, Hb - base - 0.08, 0.07)), transform: wall(a, ri - 0.025, (Hb + base) / 2))
         }
         // —— decks
         let decks = p.cabinDecks
-        let deckH = (Hb - 0.12) / Float(decks)
+        let deckH = (Hb - base) / Float(decks)
         let hatchR: Float = min(0.5, ri * 0.3)
         let ladX: Float = hatchR * 0.55
         for k in 0..<decks {
-            let y0 = 0.12 + Float(k) * deckH
+            let y0 = base + Float(k) * deckH
             let y1 = k == decks - 1 ? Hb : y0 + deckH
-            // floor (top face) with the hatch hole; underside of the deck above shows as this deck's ceiling
-            floors.append(MeshBuilder.lathe([SIMD2(hatchR, y0), SIMD2(ri, y0)], segments: segs))
-            if k > 0 {
+            // floor (top face) with the hatch hole; underside of the deck above shows as this deck's ceiling.
+            // The lowest floor is solid and closes off the equipment bay below it.
+            floors.append(MeshBuilder.lathe([SIMD2(k == 0 ? 0 : hatchR, y0), SIMD2(ri, y0)], segments: segs))
+            if k == 0 {
+                floors.append(MeshBuilder.lathe([SIMD2(ri, y0 - 0.1), SIMD2(0, y0 - 0.1)], segments: segs))
+            } else {
                 floors.append(MeshBuilder.lathe([SIMD2(ri, y0 - 0.1), SIMD2(hatchR, y0 - 0.1)], segments: segs))
                 floors.append(MeshBuilder.lathe([SIMD2(hatchR, y0 - 0.1), SIMD2(hatchR, y0)], segments: 40))      // hatch collar
                 grey.append(MeshBuilder.torus(major: hatchR + 0.03, minor: 0.025, majorSegments: 40, minorSegments: 8),
@@ -147,6 +151,12 @@ extension CraftMesh {
                     add([(MeshBuilder.cylinder(radius: 0.05, height: 0.9, segments: 10), cabinGrey)], .pi * 1.6, ri * 0.48, y0 + 0.45)
                 }
             }
+            if decks == 2 && (role == 0 || role == 1) {
+                // two-deck cabins have no galley deck: cabinets go between the seats / bunks instead
+                for a in [Float.pi / 2, Float.pi * 1.5] {
+                    add(lockers(rows: min(4, Int((y1 - y0 - 0.3) / 0.52))), a, ri - 0.3, y0)
+                }
+            }
             if role == 3 {
                 // lab / stowage racks
                 for s in 0..<6 {
@@ -166,11 +176,11 @@ extension CraftMesh {
             }
         }
         // central ladder through every hatch
-        let ladTop = 0.12 + Float(max(decks - 1, 0)) * deckH + 1.3
+        let ladTop = base + Float(max(decks - 1, 0)) * deckH + 1.3
         for z in [Float(-0.2), 0.2] {
-            ladder.append(MeshBuilder.box(size: Vec3(0.04, ladTop - 0.12, 0.04)), transform: float4x4(translation: Vec3(ladX, (ladTop + 0.12) / 2, z)))
+            ladder.append(MeshBuilder.box(size: Vec3(0.04, ladTop - base, 0.04)), transform: float4x4(translation: Vec3(ladX, (ladTop + base) / 2, z)))
         }
-        var ry: Float = 0.42
+        var ry: Float = base + 0.3
         while ry < ladTop - 0.1 {
             ladder.append(MeshBuilder.box(size: Vec3(0.03, 0.03, 0.4)), transform: float4x4(translation: Vec3(ladX, ry, 0)))
             ry += 0.3
