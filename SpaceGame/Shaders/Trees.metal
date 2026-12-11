@@ -120,11 +120,40 @@ inline float3 leafColor(float oak, float v) {
     return tex * mix(float3(1.08, 1.04, 0.82), float3(0.82, 0.92, 0.78), oak) * (0.9 + 0.2 * v);
 }
 
-vertex TreeOut treeVertex(VertexIn in [[stage_in]], uint iid [[instance_id]],
+/// GPU cull for the near trees (Renderer: before the main pass). Keeps only the instances treeVertex would draw
+/// (a tree stands in the cell and has not yet handed over to its impostor) whose bounding sphere reaches into the
+/// view, packed into ids[]; args[1] is the instance count of the indirect draw (zeroed by the CPU each frame).
+/// The same treeInstance() decides, so exactly the same trees are drawn, only the hidden ones are not computed.
+/// cp: x instances (treeNear²), y radius of the unscaled tree mesh round its root (m).
+kernel void treeCullKernel(device uint* ids [[buffer(0)]],
+                           device atomic_uint* args [[buffer(1)]],
+                           constant FrameUniforms& f [[buffer(2)]],
+                           constant TreeParams& g [[buffer(3)]],
+                           const device float4* gl [[buffer(4)]],
+                           constant NatureGround& ng [[buffer(5)]],
+                           constant float4& cp [[buffer(6)]],
+                           uint iid [[thread_position_in_grid]]) {
+    if (iid >= uint(cp.x)) return;
+    TreeInst t = treeInstance(iid, g, gl, ng);
+    if (!t.valid) return;
+    float dist = length(t.root - f.cameraWorld.xz);
+    if (smoothstep(g.lod.x, g.lod.y, dist) > 0.995) return;          // treeVertex drops these (> 0.99)
+    float2 shp = treeShape(t);
+    // mesh × crown shape × size, plus the widest wind lean and leaf flutter, plus a metre to spare
+    float rad = cp.y * t.scale * max(shp.x, shp.y) + length(g.misc.yz) * 0.2 * t.scale + 1.5;
+    float3 c = float3(t.root.x, t.groundY - t.sink * t.scale, t.root.y) - f.cameraWorld.xyz;
+    if (sphereOffScreen(f.viewProj, c, rad)) return;
+    uint slot = atomic_fetch_add_explicit(&args[1], 1u, memory_order_relaxed);
+    ids[slot] = iid;
+}
+
+vertex TreeOut treeVertex(VertexIn in [[stage_in]], uint drawId [[instance_id]],
                           constant FrameUniforms& f [[buffer(1)]],
                           constant TreeParams& g [[buffer(2)]],
                           const device float4* gl [[buffer(3)]],
-                          constant NatureGround& ng [[buffer(4)]]) {
+                          constant NatureGround& ng [[buffer(4)]],
+                          const device uint* ids [[buffer(5)]]) {
+    uint iid = g.lod.w > 0.5 ? ids[drawId] : drawId;                 // lod.w 1: drawn from the GPU cull list
     // the scanned tree (Resources/Models/tree_small_02.bin, tools/tree/convert_tree.py): position.w = ambient
     // occlusion, normal.w = wind sway weight, uv.xy = texture coordinates, uv.z = material (0 trunk, 1 branches,
     // 2 leaves), uv.w = how far out in the crown a leaf card sits

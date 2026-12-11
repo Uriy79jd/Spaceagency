@@ -39,12 +39,56 @@ inline bool onConcrete(float2 p) {
     return false;
 }
 
-vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+/// GPU cull for the grass tufts (Renderer: before the main pass). A tuft is left out only when grassVertex would
+/// draw none of its blades anyway: thinned out (LOD) at every distance its blades can stand at, behind the camera
+/// (with more margin than the vertex shader's), under the sea or above the snow line, or wholly off the sides of
+/// the view (a sphere holding the tallest, most bent tuft). The rest go into ids[] and args[1] (instance count of
+/// the indirect draw, zeroed by the CPU each frame), so the field looks exactly the same.
+kernel void grassCullKernel(device uint* ids [[buffer(0)]],
+                            device atomic_uint* args [[buffer(1)]],
+                            constant FrameUniforms& f [[buffer(2)]],
+                            constant GrassParams& g [[buffer(3)]],
+                            const device float4* gl [[buffer(4)]],
+                            constant NatureGround& ng [[buffer(5)]],
+                            uint iid [[thread_position_in_grid]]) {
+    int n = int(g.grid.w);
+    if (iid >= uint(n * n)) return;
+    float cell = g.grid.z;
+    int ix = int(iid) % n, iz = int(iid) / n;
+    float2 cellPos = g.grid.xy + (float2(float(ix), float(iz)) - float(n) * 0.5) * cell;
+    float2 cellId = floor(cellPos / cell + 0.5);
+    float r1 = hash21(cellId), r2 = hash21(cellId + 17.3);
+    float2 root = cellPos + (float2(r1, r2) - 0.5) * cell;          // blade 0; the others stand within 0.13 m of it
+    float2 cam = f.cameraWorld.xz;
+    float dist = length(root - cam);
+    // LOD: the most a blade of this tuft can show (vin grows, vout shrinks with distance); lod is 0 at or below th·0.92
+    float dn = max(dist - 0.15, 0.0), df = dist + 0.15;
+    float vin = g.band.y > g.band.x ? smoothstep(g.band.x, g.band.y, df) : 1.0;
+    float vout = 1.0 - smoothstep(g.band.z, g.band.w, dn);
+    float th = hash21(cellId + 5.31);
+    if (vin * vout < th * 0.92 - 1e-4) return;
+    // behind the camera (grassVertex: −2.5 m; the extra 0.2 m covers the other blades)
+    float3 camFwd = -float3(f.view[0][2], f.view[1][2], f.view[2][2]);
+    float2 fwdH = camFwd.xz;
+    float fl = length(fwdH);
+    if (fl > 0.2 && camFwd.y > -0.9 && dot(root - cam, fwdH / fl) < -2.7) return;
+    NatureSample gs = natureSample(root, gl, ng);
+    if (gs.inside && (gs.h < -1.0 || gs.h > 3500.0)) return;         // grass needs h > −0.06 and h < 3400
+    // tallest tuft ~1.4 m, bent over at most its own height: all of it within 1.8 m of this centre
+    float3 c = float3(root.x, gs.y + 0.6, root.y) - f.cameraWorld.xyz;
+    if (sphereOffScreen(f.viewProj, c, 2.6)) return;
+    uint slot = atomic_fetch_add_explicit(&args[1], 1u, memory_order_relaxed);
+    ids[slot] = iid;
+}
+
+vertex GrassOut grassVertex(uint vid [[vertex_id]], uint drawId [[instance_id]],
                             constant FrameUniforms& f [[buffer(1)]],
                             constant GrassParams& g [[buffer(2)]],
                             const device float4* gl [[buffer(3)]],
-                            constant NatureGround& ng [[buffer(4)]]) {
+                            constant NatureGround& ng [[buffer(4)]],
+                            const device uint* ids [[buffer(5)]]) {
     GrassOut o;
+    uint iid = g.style.y > 0.5 ? ids[drawId] : drawId;               // style.y 1: drawn from the GPU cull list
     int n = int(g.grid.w);
     float cell = g.grid.z;
     int ix = int(iid) % n, iz = int(iid) / n;

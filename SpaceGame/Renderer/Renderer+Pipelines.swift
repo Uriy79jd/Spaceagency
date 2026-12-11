@@ -15,9 +15,10 @@ extension Renderer {
 
     /// Log a resource failure once per key.
     func logOnce(_ key: String, _ message: String) {
-        guard !loggedFailures.contains(key) else { return }
-        loggedFailures.insert(key)
-        print("[Renderer] \(message)")
+        logLock.lock()                                  // also called from the pipeline warm-up thread
+        let fresh = loggedFailures.insert(key).inserted
+        logLock.unlock()
+        if fresh { print("[Renderer] \(message)") }
     }
 
     /// Switch an optional feature off (its draw is skipped because its resource is nil) and log it once.
@@ -128,195 +129,253 @@ extension Renderer {
         }
     }
 
-    func pbrPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = pbrPipelines[samples] { return p }
-        let p = makeRender("pbrVertex", "pbrFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true)
-        pbrPipelines[samples] = p
+    // MARK: per-MSAA pipeline caches (thread-safe: the warm-up below fills them off the render thread)
+
+    /// The cached pipeline for `samples`, built once. Guarded by `psoCond`, so the background warm-up and the render
+    /// thread never build the same pipeline twice: if the warm-up is compiling it right now, the render thread waits
+    /// for that compile (already under way) instead of starting a second one. A failed build is cached as nil.
+    func cachedPSO(_ cache: ReferenceWritableKeyPath<Renderer, [Int: MTLRenderPipelineState?]>, samples: Int,
+                   _ make: () -> MTLRenderPipelineState?) -> MTLRenderPipelineState? {
+        let key = "\(cache.hashValue)#\(samples)"
+        psoCond.lock()
+        while true {
+            if let p = self[keyPath: cache][samples] { psoCond.unlock(); return p }
+            if !psoBuilding.contains(key) { break }
+            psoCond.wait()
+        }
+        psoBuilding.insert(key)
+        psoCond.unlock()
+        let p = make()
+        psoCond.lock()
+        self[keyPath: cache][samples] = .some(p)
+        psoBuilding.remove(key)
+        psoCond.broadcast()
+        psoCond.unlock()
         return p
+    }
+
+    /// Compile every per-MSAA scene pipeline in the background, right after launch, so the first frames on the planet
+    /// (terrain, sea, grass, trees, bushes, sky, Pot's glass ...) never stop to compile a shader. Before this the
+    /// render thread built each of them the first time it was drawn: 10+ big pipelines (terrain, trees and grass are
+    /// long shaders) compiled one after another in the first second on the planet, which is the stutter right after
+    /// loading in, and again whenever the quality step changed the MSAA count. The sample count the game starts with
+    /// goes first, the planet's pipelines before the rest; then the other counts a quality change can switch to.
+    func warmPipelines() {
+        var counts: [Int] = [isSimulator ? 1 : max(QualityLevel.levels[quality].msaa, 1)]
+        for lv in QualityLevel.levels {
+            let m = isSimulator ? 1 : max(lv.msaa, 1)
+            if !counts.contains(m) { counts.append(m) }
+        }
+        let jobs: [(Int) -> Void] = [
+            { [weak self] s in _ = self?.terrainPipeline(samples: s) },
+            { [weak self] s in _ = self?.grassPipeline(samples: s) },
+            { [weak self] s in _ = self?.treePipeline(samples: s) },
+            { [weak self] s in _ = self?.treeImpostorPipeline(samples: s) },
+            { [weak self] s in _ = self?.bushPipeline(samples: s) },
+            { [weak self] s in _ = self?.treeShadowPipeline(samples: s) },
+            { [weak self] s in _ = self?.skyPipeline(samples: s) },
+            { [weak self] s in _ = self?.pbrPipeline(samples: s) },
+            { [weak self] s in _ = self?.padInstancedPipeline(samples: s) },
+            { [weak self] s in _ = self?.pbrBlendPipeline(samples: s) },
+            { [weak self] s in _ = self?.oceanPipeline(grid: false, samples: s) },
+            { [weak self] s in _ = self?.oceanPipeline(grid: true, samples: s) },
+            { [weak self] s in _ = self?.moonOverPipeline(samples: s) },
+            { [weak self] s in _ = self?.cloudShellPipeline(samples: s) },
+            { [weak self] s in _ = self?.oceanFogPipeline(samples: s) },
+            { [weak self] s in _ = self?.heatPipeline(samples: s) },
+            { [weak self] s in _ = self?.orbitLinePipeline(samples: s) },
+            { [weak self] s in _ = self?.ringPipeline(samples: s) },
+        ]
+        // two compiles at a time: quick, without starving the game's own threads while the menu is up
+        let q = DispatchQueue(label: "renderer.pipeline-warmup", qos: .utility, attributes: .concurrent)
+        let gate = DispatchSemaphore(value: 2)
+        q.async { [weak self] in
+            for s in counts {
+                let group = DispatchGroup()
+                for job in jobs {
+                    guard self != nil else { return }
+                    gate.wait()
+                    group.enter()
+                    q.async { job(s); gate.signal(); group.leave() }
+                }
+                group.wait()                    // the starting MSAA count completes before the others begin
+            }
+        }
+    }
+
+    func pbrPipeline(samples: Int) -> MTLRenderPipelineState? {
+        cachedPSO(\.pbrPipelines, samples: samples) {
+            makeRender("pbrVertex", "pbrFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true)
+        }
     }
 
     /// The PBR pass with premultiplied blending (Pot's helmet glass, kind 22; jet exhaust, kind 23 = alpha 0: additive),
     /// depth-tested against the opaque scene, no depth write.
     func pbrBlendPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = pbrBlendPipelines[samples] { return p }
-        let p = makeRender("pbrVertex", "pbrFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples,
-                           vertexDesc: true) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        cachedPSO(\.pbrBlendPipelines, samples: samples) {
+            makeRender("pbrVertex", "pbrFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples,
+                               vertexDesc: true) { d in
+                guard let c = d.colorAttachments[0] else { return }
+                c.isBlendingEnabled = true
+                c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+                c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+            }
         }
-        pbrBlendPipelines[samples] = p
-        return p
     }
 
     /// Reentry heating on the vehicle's own meshes (ReentryHeat.metal): same vertex layout as the PBR pass, additive
     /// HDR (rgb only), depth-tested ≥ against the opaque pass (depthLine), no depth write.
     func heatPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = heatPipelines[samples] { return p }
-        let p = makeRender("heatVertex", "heatFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples,
-                           vertexDesc: true) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
-            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        cachedPSO(\.heatPipelines, samples: samples) {
+            makeRender("heatVertex", "heatFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples,
+                               vertexDesc: true) { d in
+                guard let c = d.colorAttachments[0] else { return }
+                c.isBlendingEnabled = true
+                c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+                c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
+                c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+            }
         }
-        heatPipelines[samples] = p
-        return p
     }
 
     func grassPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = grassPipelines[samples] { return p }
-        let p = makeRender("grassVertex", "grassFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
-        grassPipelines[samples] = p
-        return p
+        cachedPSO(\.grassPipelines, samples: samples) {
+            makeRender("grassVertex", "grassFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
+        }
     }
 
     func treePipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = treePipelines[samples] { return p }
-        let p = makeRender("treeVertex", "treeFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true) { d in
-            d.isAlphaToCoverageEnabled = samples > 1          // ragged leaf clumps with a soft edge, no sorting needed
+        cachedPSO(\.treePipelines, samples: samples) {
+            makeRender("treeVertex", "treeFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples, vertexDesc: true) { d in
+                d.isAlphaToCoverageEnabled = samples > 1          // ragged leaf clumps with a soft edge, no sorting needed
+            }
         }
-        treePipelines[samples] = p
-        return p
     }
 
     /// Bushes: procedural leaf-card shrubs drawn with the tree leaf shading (Trees.metal bushVertex + treeFragment).
     func bushPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = bushPipelines[samples] { return p }
-        let p = makeRender("bushVertex", "treeFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
-            d.isAlphaToCoverageEnabled = samples > 1
+        cachedPSO(\.bushPipelines, samples: samples) {
+            makeRender("bushVertex", "treeFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+                d.isAlphaToCoverageEnabled = samples > 1
+            }
         }
-        bushPipelines[samples] = p
-        return p
     }
 
     /// Soft ground shadow under each tree: black with alpha, blended over the lit ground.
     func treeShadowPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = treeShadowPipelines[samples] { return p }
-        let p = makeRender("treeShadowVertex", "treeShadowFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-            c.sourceRGBBlendFactor = .sourceAlpha; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        cachedPSO(\.treeShadowPipelines, samples: samples) {
+            makeRender("treeShadowVertex", "treeShadowFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+                guard let c = d.colorAttachments[0] else { return }
+                c.isBlendingEnabled = true
+                c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+                c.sourceRGBBlendFactor = .sourceAlpha; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+            }
         }
-        treeShadowPipelines[samples] = p
-        return p
     }
 
     func treeImpostorPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = treeImpostorPipelines[samples] { return p }
-        let p = makeRender("treeImpostorVertex", "treeImpostorFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
-            d.isAlphaToCoverageEnabled = samples > 1          // soft silhouette edge with MSAA, no sorting needed
+        cachedPSO(\.treeImpostorPipelines, samples: samples) {
+            makeRender("treeImpostorVertex", "treeImpostorFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+                d.isAlphaToCoverageEnabled = samples > 1          // soft silhouette edge with MSAA, no sorting needed
+            }
         }
-        treeImpostorPipelines[samples] = p
-        return p
     }
 
     func orbitLinePipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = orbitLinePipelines[samples] { return p }
-        let p = makeRender("orbitLineVertex", "orbitLineFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
-            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        cachedPSO(\.orbitLinePipelines, samples: samples) {
+            makeRender("orbitLineVertex", "orbitLineFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+                guard let c = d.colorAttachments[0] else { return }
+                c.isBlendingEnabled = true
+                c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+                c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .one
+                c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+            }
         }
-        orbitLinePipelines[samples] = p
-        return p
     }
 
     /// Steering rings (SteeringRings.metal): additive glowing lines, no depth test, drawn last in the main pass.
     func ringPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = ringPipelines[samples] { return p }
-        let p = makeRender("steeringRingVertex", "steeringRingFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-            // premultiplied alpha: thin translucent lines (Juno), not additive glow
-            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        cachedPSO(\.ringPipelines, samples: samples) {
+            makeRender("steeringRingVertex", "steeringRingFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+                guard let c = d.colorAttachments[0] else { return }
+                c.isBlendingEnabled = true
+                c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+                // premultiplied alpha: thin translucent lines (Juno), not additive glow
+                c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+            }
         }
-        ringPipelines[samples] = p
-        return p
     }
 
     func terrainPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = terrainPipelines[samples] { return p }
-        let p = makeRender("terrainVertex", "terrainFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
-        terrainPipelines[samples] = p
-        return p
+        cachedPSO(\.terrainPipelines, samples: samples) {
+            makeRender("terrainVertex", "terrainFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
+        }
     }
 
     /// Ocean surface pipelines: premultiplied-alpha blend over the seafloor (src one, dst 1 − src alpha), depth .greater + write.
     func oceanPipeline(grid: Bool, samples: Int) -> MTLRenderPipelineState? {
-        if let p = (grid ? oceanGridPipelines : oceanPatchPipelines)[samples] { return p }
-        let p = makeRender(grid ? "oceanGridVertex" : "oceanPatchVertex", "oceanFragment", colors: [Renderer.hdrFormat],
-                           depth: Renderer.depthFormat, samples: samples) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add
-            c.alphaBlendOperation = .add
-            c.sourceRGBBlendFactor = .one
-            c.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            c.sourceAlphaBlendFactor = .one
-            c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        cachedPSO(grid ? \.oceanGridPipelines : \.oceanPatchPipelines, samples: samples) {
+            makeRender(grid ? "oceanGridVertex" : "oceanPatchVertex", "oceanFragment", colors: [Renderer.hdrFormat],
+                       depth: Renderer.depthFormat, samples: samples) { d in
+                guard let c = d.colorAttachments[0] else { return }
+                c.isBlendingEnabled = true
+                c.rgbBlendOperation = .add
+                c.alphaBlendOperation = .add
+                c.sourceRGBBlendFactor = .one
+                c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                c.sourceAlphaBlendFactor = .one
+                c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            }
         }
-        if grid { oceanGridPipelines[samples] = p } else { oceanPatchPipelines[samples] = p }
-        return p
     }
 
     /// Under-water fog layers (Ocean.metal oceanFogVertex/Fragment): premultiplied-alpha blend, drawn with depthLine.
     func oceanFogPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = oceanFogPipelines[samples] { return p }
-        let p = makeRender("oceanFogVertex", "oceanFogFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.sourceRGBBlendFactor = .one
-            c.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            c.sourceAlphaBlendFactor = .one
-            c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        cachedPSO(\.oceanFogPipelines, samples: samples) {
+            makeRender("oceanFogVertex", "oceanFogFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+                guard let c = d.colorAttachments[0] else { return }
+                c.isBlendingEnabled = true
+                c.sourceRGBBlendFactor = .one
+                c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                c.sourceAlphaBlendFactor = .one
+                c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            }
         }
-        oceanFogPipelines[samples] = p
-        return p
     }
 
     /// The Moon in front of the planet (PBR.metal moonOverFragment): premultiplied over, depth-tested at its distance.
     func moonOverPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = moonOverPipelines[samples] { return p }
-        let p = makeRender("skyVertex", "moonOverFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        cachedPSO(\.moonOverPipelines, samples: samples) {
+            makeRender("skyVertex", "moonOverFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+                guard let c = d.colorAttachments[0] else { return }
+                c.isBlendingEnabled = true
+                c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+                c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+            }
         }
-        moonOverPipelines[samples] = p
-        return p
     }
 
     /// Cloud shell seen from high up (PBR.metal cloudShellFragment): premultiplied over, writes its own depth.
     func cloudShellPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = cloudShellPipelines[samples] { return p }
-        let p = makeRender("skyVertex", "cloudShellFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
-            guard let c = d.colorAttachments[0] else { return }
-            c.isBlendingEnabled = true
-            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
-            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        cachedPSO(\.cloudShellPipelines, samples: samples) {
+            makeRender("skyVertex", "cloudShellFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+                guard let c = d.colorAttachments[0] else { return }
+                c.isBlendingEnabled = true
+                c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+                c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+            }
         }
-        cloudShellPipelines[samples] = p
-        return p
     }
 
     func skyPipeline(samples: Int) -> MTLRenderPipelineState? {
-        if let p = skyPipelines[samples] { return p }
-        let p = makeRender("skyVertex", "skyFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
-        skyPipelines[samples] = p
-        return p
+        cachedPSO(\.skyPipelines, samples: samples) {
+            makeRender("skyVertex", "skyFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
+        }
     }
 
     func buildPipelines() {
@@ -457,6 +516,11 @@ extension Renderer {
         natureGroundPipeline = makeCompute("natureGroundKernel")
         natureGroundBuffer = device.makeBuffer(length: Renderer.natureNodes * Renderer.natureNodes * MemoryLayout<SIMD4<Float>>.stride,
                                                options: .storageModePrivate)
+        treeCullPipeline = makeCompute("treeCullKernel")
+        grassCullPipeline = makeCompute("grassCullKernel")
+        natureCullIds = Renderer.natureCullCapacities().compactMap {
+            device.makeBuffer(length: max($0, 1) * MemoryLayout<UInt32>.stride, options: .storageModePrivate)
+        }
         noiseBasePipeline = makeCompute("noiseBaseKernel")
         noiseDetailPipeline = makeCompute("noiseDetailKernel")
         materialDetailPipeline = makeCompute("materialDetailKernel")

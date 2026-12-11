@@ -111,6 +111,10 @@ final class GPUMesh {
     var frostable = false
     /// The MeshPart name this mesh was built from (moving pieces of deployable parts: CraftArticulation).
     var partName = ""
+    /// Model-space bounding box of the vertices as built (Renderer.offScreen skips static meshes that cannot reach
+    /// the view or the shadow map).
+    let boundsLo: Vec3
+    let boundsHi: Vec3
 
     init?(device: MTLDevice, data: MeshData, material: Material, castsShadow: Bool = true) {
         guard !data.vertices.isEmpty, !data.indices.isEmpty,
@@ -122,6 +126,9 @@ final class GPUMesh {
         indexCount = data.indices.count
         self.material = material
         self.castsShadow = castsShadow
+        let bb = data.bounds
+        boundsLo = bb.0
+        boundsHi = bb.1
     }
 }
 
