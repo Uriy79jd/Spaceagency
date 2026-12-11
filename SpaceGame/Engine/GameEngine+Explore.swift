@@ -183,9 +183,18 @@ extension GameEngine {
         camera.animate(dt: camAnimDt)
         camera.mapBlend = 0
         if ui.tsrMapBlend != 0 { ui.tsrMapBlend = 0 }
-        // the orbit frame turns with Pot's local vertical (round planet / Moon), eased so it never snaps
-        let target = GameEngine.upFrame(pot.up)
-        camera.frame = simd_slerp(camera.frame, target, min(1, camAnimDt * 6))
+        // the orbit frame turns with Pot's local vertical (round planet / Moon), eased so it never snaps: the smallest
+        // turn from the frame's current up to his (parallel transport) — a fixed "from world +y" rotation spun the
+        // camera wildly wherever his up pointed near −y (much of the Moon)
+        let curUp = simd_act(camera.frame, DVec3(0, 1, 0))
+        let k = min(1, camAnimDt * 6)
+        let c = simd_dot(curUp, pot.up)
+        if c < 0.999999 {
+            var ax = simd_cross(curUp, pot.up)
+            if simd_length(ax) < 1e-9 { ax = simd_act(camera.frame, DVec3(1, 0, 0)) }      // exactly opposite
+            let ang = acos(max(min(c, 1), -1)) * k
+            camera.frame = simd_normalize(simd_quatd(angle: ang, axis: simd_normalize(ax)) * camera.frame)
+        }
         frameExploreCamera()
         let fp = camera.distance < 1.0
         if fp != potFirstPerson { potFirstPerson = fp; ui.potFirstPerson = fp }

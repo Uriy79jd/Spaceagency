@@ -32,6 +32,7 @@ final class MoonGround {
     private(set) var anchor = DVec3(0, 0, 1)
     private var east = DVec3(1, 0, 0), north = DVec3(0, 1, 0)
     private var anchorID = 0
+    private var anchored = false
 
     private var centres: [SIMD2<Double>?] = Array(repeating: nil, count: 5)
     private var meshes: [GPUMesh?] = Array(repeating: nil, count: 5)
@@ -68,9 +69,9 @@ final class MoonGround {
     /// Called every frame with Pot's body-frame position: swaps in finished meshes, queues the next rebuild.
     func update(focus: DVec3) {
         let q = simd_normalize(focus)
-        if centres.allSatisfy({ $0 == nil }) && meshes.allSatisfy({ $0 == nil }) && !busy {
-            setAnchor(q)
-        }
+        // anchor once on arrival (it used to re-anchor every frame until the first grid arrived — and every arrival
+        // was then thrown away as belonging to an old anchor: the ground never appeared)
+        if !anchored { setAnchor(q); anchored = true }
         lock.lock()
         for d in done where d.anchor == anchorID {
             meshes[d.level] = d.mesh

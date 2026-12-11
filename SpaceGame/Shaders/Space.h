@@ -383,7 +383,10 @@ inline float4 moonSphere(float3 d, constant FrameUniforms& f, thread float& tHit
     if (R <= 0.0) return float4(0.0);
     float3 oc = f.moonCentre.xyz;
     float dist = length(oc);
-    if (dist <= R) return float4(0.0);
+    // standing on it (crater floors lie below the mean radius): the smooth sphere just under the eye still fills the
+    // view beyond the meshed ground round Pot (Renderer+Moon), instead of the Moon vanishing
+    R = min(R, dist - 3.0);
+    if (R <= 0.0) return float4(0.0);
     float3 cd = oc / dist;
     float cosA = dot(d, cd);
     if (cosA <= 0.0) return float4(0.0);
