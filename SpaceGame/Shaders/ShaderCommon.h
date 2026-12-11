@@ -162,6 +162,11 @@ struct ParticleSimUniforms {
     float4 axis;             // xyz exhaust axis (world), w outdoor site (1) / hangar floor only (0)
     float4 exitPos;          // xyz nozzle exit (world), w unused
     float4 wind;             // xyz wind velocity (world, m/s) that drifting gas/steam relaxes toward
+    // RCS ice crystals (kind 9) live in the controlled craft's free-falling frame (positions relative to its centre
+    // of mass, so they stay precise in orbit, where world positions are thousands of km from the origin)
+    float4 craft;            // xyz craft centre of mass, camera-relative; w 1 = valid (0: kind 9 is not drawn)
+    float4 craftAccel;       // xyz the craft's non-gravitational acceleration (world axes, m/s²): thrust, drag, pad
+    float4 craftAir;         // xyz the air's velocity relative to the craft (world axes, m/s), w air density fraction
 };
 
 // One instanced pad member (launch tower lattice, stair treads, deflector ribs, bolts, fence; Renderer+Pad.swift).

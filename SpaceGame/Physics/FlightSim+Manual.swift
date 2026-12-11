@@ -239,23 +239,49 @@ extension FlightSim {
         return true
     }
 
+    /// Roll angle wrapped to −180…180°.
+    static func wrapRollDeg(_ r: Double) -> Double {
+        var x: Double = r.truncatingRemainder(dividingBy: 360)
+        if x > 180 { x -= 360 }
+        if x <= -180 { x += 360 }
+        return x
+    }
+
     /// One manual control step (replaces autopilot(dt) while the player flies).
     func manualControl(_ dt: Double) {
         if manual == nil { takeManual() }
         guard var m = manual else { return }
-        // the stick / roll buttons move the target
-        if simd_length(m.stick) > 0.001 {
-            if abs(m.stick.x) + abs(m.stick.y) > 0.001 { m.lock = .none }
+        // the stick moves the pitch / heading target
+        if abs(m.stick.x) + abs(m.stick.y) > 0.001 {
+            m.lock = .none
             let k: Double = ManualTuning.stickRateDeg * dt
             m.targetPitchDeg = clampd(m.targetPitchDeg + m.stick.x * k, -90, 90)
             var h: Double = m.targetHeadingDeg + m.stick.y * k
             h = h.truncatingRemainder(dividingBy: 360)
             if h < 0 { h += 360 }
             m.targetHeadingDeg = h
-            var r: Double = m.targetRollDeg + m.stick.z * ManualTuning.rollRateDeg * dt
-            if r > 180 { r -= 360 }
-            if r < -180 { r += 360 }
-            m.targetRollDeg = r
+            manual = m
+        }
+        // roll arrows (Camren 2026-12-11: "holding the arrow will turn it, and letting go will automatically stabilize
+        // itself"): while held the roll target rides a short lead ahead of the craft's actual roll (growing over
+        // ManualTuning.rollRampTime, so the roll starts gently), and the craft rolls at its own capped rate — the target
+        // never runs away from it. On release the target drops to where the roll naturally stops (current roll + the
+        // braking distance at the planned deceleration), so it settles and holds without swinging back.
+        if abs(m.stick.z) > 0.001 {
+            let b = controlledBody
+            m.rollRamp = min(1, m.rollRamp + dt / ManualTuning.rollRampTime)
+            let lead: Double = ManualTuning.rollLeadMinDeg + (ManualTuning.rollLeadMaxDeg - ManualTuning.rollLeadMinDeg) * m.rollRamp
+            m.targetRollDeg = FlightSim.wrapRollDeg(rollDeg(b) + clampd(m.stick.z, -1, 1) * lead)
+            m.rollHeld = true
+            manual = m
+        } else if m.rollHeld {
+            let b = controlledBody
+            let w: Double = b.omega.y
+            let a: Double = max(1e-4, min(manualAuthority(b, rcs: m.rcs).y, ManualTuning.maxAccel) * ManualTuning.brakeShare)
+            let stopDeg: Double = (w * abs(w) / (2 * a)) * 180 / Double.pi
+            m.targetRollDeg = FlightSim.wrapRollDeg(rollDeg(b) + clampd(stopDeg, -45, 45))
+            m.rollHeld = false
+            m.rollRamp = 0
             manual = m
         }
         if m.lock != .none, let pg = prograde {
@@ -348,7 +374,11 @@ extension FlightSim {
         let airK: Double = smoothstepd(2_000, 15_000, b.dynamicPressure)
         // engines off the turn runs on cold gas: a gentler rate cap (the gas a turn costs grows with its peak rate)
         let coldGas: Bool = !engines.contains { b.contains($0.segment) && $0.running && $0.sim.thrust > 0 }
-        let rate0: Double = coldGas ? ManualTuning.maxRateRCS : ManualTuning.maxRate
+        // small turns gentle, big turns (a flip) fast: the caps grow with the size of the turn
+        let bigK: Double = smoothstepd(ManualTuning.bigTurnFrom, ManualTuning.bigTurnFull, ang)
+        let rateSmall: Double = coldGas ? ManualTuning.maxRateRCS : ManualTuning.maxRate
+        let rateBig: Double = coldGas ? ManualTuning.maxRateRCSBig : ManualTuning.maxRateBig
+        let rate0: Double = rateSmall + (rateBig - rateSmall) * bigK
         let maxRate: Double = rate0 + (ManualTuning.maxRateAir - rate0) * airK
         // gimbal shaping (Ren 2026-12-08: "gimbal very weird in manual, too much"): the bells deflect in proportion to
         // the stick (a ring drag counts as the stick it would take), less in thick air, at a command slew well under
@@ -361,11 +391,11 @@ extension FlightSim {
         let authQ: DVec3 = authFull + (authAir - authFull) * airK
         let lim: DVec3 = structuralAlphaLimit(b)
         // handling cap: the bells + actuators lag ~0.3 s, so a stack asked for 0.2 rad/s² overshot its rate cap by 40 %
-        let capA: Double = ManualTuning.maxAccel
+        let capA: Double = ManualTuning.maxAccel + (ManualTuning.maxAccelBig - ManualTuning.maxAccel) * bigK * (1 - airK)
         let auth = DVec3(min(authQ.x, lim.x, capA), min(authQ.y, capA), min(authQ.z, lim.z, capA))
         func rateCmd(_ ei: Double, _ ai: Double) -> Double {
             let brake: Double = (2 * ManualTuning.brakeShare * ai * abs(ei)).squareRoot()
-            let mag: Double = min(maxRate, min(brake, 1.5 * abs(ei)))
+            let mag: Double = min(maxRate, min(brake, ManualTuning.settleGain * abs(ei)))
             return ei < 0 ? -mag : mag
         }
         var wc = DVec3(rateCmd(eb.x, auth.x), rateCmd(rollErr, auth.y), rateCmd(eb.z, auth.z))

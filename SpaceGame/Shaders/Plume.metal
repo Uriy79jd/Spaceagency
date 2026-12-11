@@ -189,7 +189,7 @@ fragment PlumeOut plumeFragment(PlumeVOut in [[stage_in]],
                 // ---- cold-gas RCS jet: short directional cone that widens fast; white at the nozzle fading to clear
                 //      (condensation in air), a wide faint blue-grey fan in vacuum. Not a flame: no bell glow, no core.
                 if (z >= 0.0) {
-                    float tanC = mix(0.22, 0.9, vac);
+                    float tanC = mix(0.22, 1.1, vac);              // vacuum: the gas fans out wide (Camren 12-11)
                     float Rc = Re + z * tanC;
                     float xc = r / Rc;
                     if (xc < 1.3) {

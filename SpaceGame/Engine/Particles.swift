@@ -5,6 +5,7 @@ enum ParticleKind: Int {
     case vapor = 0, dust = 1, cloud = 2, spark = 3, debris = 4, greenSpark = 5, spray = 6     // spray: white water droplets (ballistic)
     case coldGas = 7                           // RCS N₂ puff: params.x = 7 + 0.45 × air fraction (drag), Particles.metal
     case water = 8                             // liquid water (deluge jets): ballistic streaks, glassy; bursts into spray on impact
+    case iceCrystal = 9                        // RCS N₂ ice crystals (Camren 2026-12-11): craft-relative, sunlit sparkles
 }
 
 /// A particle as the CPU describes it at spawn time. The GPU owns it from then on.
@@ -44,6 +45,11 @@ struct ParticleSimUniforms {
     var axis = Vec4.zero
     var exitPos = Vec4.zero
     var wind = Vec4.zero
+    /// RCS ice crystals (kind 9): craft centre of mass camera-relative (w 1 = valid), its non-gravitational
+    /// acceleration, and the air's velocity relative to it (w air density fraction). See ShaderCommon.h.
+    var craft = Vec4.zero
+    var craftAccel = Vec4.zero
+    var craftAir = Vec4.zero
 }
 
 /// Particle emitter front-end. Particles live entirely on the GPU in a fixed-size ring buffer

@@ -58,6 +58,8 @@ final class GameEngine {
     var tsrCraftSegs: [String] = []
     /// RCS jet level per thruster id (0…1): the PWM on/off with ~50 ms ramps (emitTSRRCS), drawn by tsrRCSJets.
     var rcsJetLevel: [String: Double] = [:]
+    /// Seconds since each firing RCS port's pulse began (emitTSRRCS): the pop at the start of every pulse.
+    var rcsPulseAge: [String: Double] = [:]
     var plasmaSegHeat: [String: Int] = [:]
     // cryogenic tank frost (GameEngine+Frost): wall frost history per tank of the current flight, the sim's last tank
     // export, and the TV-1 lagging frost lines
@@ -75,10 +77,14 @@ final class GameEngine {
     var ringDragging: SteeringRing? = nil
     var ringLastDetent = Int.min
     var ringLastLock: ManualLock = .none
-    /// Relative ring drag (Ren 13:08 "very touchy"): the finger's ring angle at the last move (unwrapped), and the
-    /// continuous value being dragged (heading deg, or θ on the pitch ring) = the target at touch-down + finger travel.
-    var ringLastFingerAngle = 0.0
+    /// Ring drag (Camren 2026-12-11 "very touchy, drags one way then the other"): a screen-space slider frozen at
+    /// touch-down (GameEngine+Manual.ringPanBegan): the ring frame, the screen direction the value grows along, the
+    /// finger's start point and the value there. The drag never re-projects the moving 3-D ring, so it cannot flip.
     var ringDragValue = 0.0
+    var ringDragBase = 0.0
+    var ringDragStart = CGPoint.zero
+    var ringDragAxis = SIMD2<Double>(0, -1)
+    var ringDragFrame: RingFrame? = nil
     var ringFrame: RingFrame? = nil
     var ringCentre = Vec4.zero
     // BUILDER (Mega Bay)
