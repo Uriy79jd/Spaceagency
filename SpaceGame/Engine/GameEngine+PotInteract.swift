@@ -15,7 +15,7 @@ extension GameEngine {
         let ray = camera.ray(at: p, viewSize: viewSize)
         // carrying a rock: any tap throws it (checked before the helmet, which sits just above the rock in his arms)
         if let pk = MoonRockField.shared.pick, pk.phase == .carry { return moonRockTap(ray) }
-        if potFirstPerson { return moonRockTap(ray) }
+        if potFirstPerson { return cabinVisit == nil ? moonRockTap(ray) : false }
         // the helmet's centre in the world, as he is posed now (leaning, banking, bobbing)
         let body = pot.pose(firstPerson: false).body
         let hc = body * Vec4(PotGear.helmetCentre, 1)
@@ -28,6 +28,8 @@ extension GameEngine {
         let c = simd_dot(oc, oc) - r * r
         let disc = b * b - c
         guard disc >= 0, -b + disc.squareRoot() > 0 else {
+            if cabinVisit != nil { return false }                                  // inside a cabin: only the visor
+            if cabinTap(ray) { return true }                                       // a crew cabin: go inside (GameEngine+Cabin)
             if standTap(ray) { return true }                                       // the test stand: engine picker
             return moonRockTap(ray)                                                // a rock to pick up or toss
         }

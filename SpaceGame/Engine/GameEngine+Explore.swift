@@ -68,8 +68,10 @@ extension GameEngine {
     }
 
     func openExplore(_ spot: ExploreSpot) {
-        if !tsrMode || tsrPlan != nil { enterTSR() }
+        // a custom craft that has not launched stays on the pad (Pot can walk up to it and tap its crew cabin)
+        if !tsrMode || (tsrPlan != nil && (tsr?.tPlus != nil || spot != .pad)) { enterTSR() }
         guard canExplore else { return }
+        if cabinVisit != nil { cabinVisit = nil; ui.inCabin = false }
         hideMenu()
         explore = spot
         ui.explore = spot.rawValue
@@ -136,6 +138,23 @@ extension GameEngine {
 
     func leaveExplore() {
         guard explore != nil else { return }
+        if let v = cabinVisit {
+            // out of the cabin: back on the pad beside the craft when it stands there, else back to the flight view
+            cabinVisit = nil
+            ui.inCabin = false
+            if v.fromPad, let wp = craftPartWorldPose(v.partID), let f = tsr, f.tPlus == nil {
+                let r = (tsrPlan?.craft.part(v.partID)?.radius ?? 3) + 6
+                pot.reset(at: wp.origin + DVec3(r, 0, 0))             // on the ground, facing the craft
+                pot.realm = .earth
+                camera.frame = GameEngine.upFrame(pot.up)
+                camera.yaw = behindYaw()
+                camera.distance = 4.2
+                camera.pitch = 0.2
+                potFirstPerson = false
+                frameExploreCamera()
+                return
+            }
+        }
         explore = nil
         ui.explore = nil
         potStick = .zero
@@ -163,7 +182,19 @@ extension GameEngine {
         return -simd_act(camera.frame, DVec3(cp * sin(camera.yaw), sin(pe), cp * cos(camera.yaw)))
     }
 
-    private func frameExploreCamera() {
+    func frameExploreCamera() {
+        if let v = cabinVisit {
+            // inside the cabin: the eye stays within its walls, no ground or planet clamp
+            camera.minDistance = 0.45
+            camera.maxDistance = cabinCameraMax(v)
+            camera.pitchMin = -1.3
+            camera.pitchMax = 1.35
+            camera.near = 0.03
+            camera.planet = nil
+            camera.floorY = -1e12
+            camera.follow(pot.position + pot.up * 1.2)
+            return
+        }
         camera.minDistance = 0.55
         camera.maxDistance = 3.0e7
         camera.pitchMin = -1.2
@@ -220,6 +251,7 @@ extension GameEngine {
     /// Fixed step: Pot's controls → motion (camera-relative joystick), the Moon carrying him along.
     func stepExplore(_ dt: Double) {
         guard explore != nil else { return }
+        if cabinVisit != nil { stepCabin(dt); return }      // inside a crew cabin (GameEngine+Cabin)
         let moonNow = moonWorld()
         if let m = moonNow, let last = lastMoonWorld {
             // near the Moon (on it, or within ~60,000 km) Pot moves with it round the Earth; close to it he also turns
@@ -553,6 +585,7 @@ extension GameEngine {
                           Vec4(simd_normalize(Vec3(aw.x, aw.y, aw.z)), cosf(35 * .pi / 180)))
         }
         pot.lightsOn = dark > 0.2
+        if cabinVisit != nil { cabinLights(into: &f, cam: cam) }    // the cabin's own lights (GameEngine+Cabin)
         f.orbitLine = []
         f.orbitLineRanges = []
         f.steeringRings = []
@@ -581,6 +614,7 @@ extension GameEngine {
 
     /// HUD line for the explore view (pushed at ~10 Hz).
     func exploreInfoText() -> String {
+        if cabinVisit != nil { return cabinInfoText() }
         let ec = GameEngine.earthCentreWorld
         let p = pot.position
         switch pot.realm {

@@ -320,6 +320,8 @@ final class GameUIModel: ObservableObject {
     /// EXPLORE (GameEngine+Explore): the spot being explored (ExploreSpot raw value, nil = not exploring), Pot's
     /// status line, first-person view, and the time of day (hours, Engine/SkyClock.swift).
     @Published var explore: String? = nil
+    @Published var inCabin = false                     // Pot inside a crew cabin (GameEngine+Cabin)
+    @Published var craftHasCabin = false               // the flown craft has a crew cabin (flight HUD: Go inside)
     @Published var exploreInfo = ""
     @Published var potFirstPerson = false
     @Published var timeOfDay: Double = 10.6

@@ -170,6 +170,7 @@ final class GameEngine {
 
     // EXPLORE (GameEngine+Explore.swift): Pot the explorer, his controls, the time of day
     var explore: ExploreSpot? = nil
+    var cabinVisit: CabinVisit? = nil                  // Pot inside a crew cabin (GameEngine+Cabin)
     let pot = PotWalker()
     var potStick = SIMD2<Double>(0, 0)
     var potUp = false

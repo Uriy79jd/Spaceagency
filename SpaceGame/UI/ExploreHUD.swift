@@ -14,7 +14,7 @@ struct ExploreHUD: View {
         ZStack {
             topBar
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            if showTime {
+            if showTime && !ui.inCabin {
                 timePanel
                     .padding(.top, 56 * s)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -30,7 +30,11 @@ struct ExploreHUD: View {
                         HStack(alignment: .bottom, spacing: 8 * s) {
                             HoldButton(symbol: "arrow.down.to.line", title: "Down") { engine.potDown = $0 }
                             HoldButton(symbol: "figure.jumprope", title: "Jump") { if $0 { engine.potJumpRequest = true } }
-                            HoldButton(symbol: "flame.fill", title: "Jet", big: true) { engine.potUp = $0 }
+                            if ui.inCabin {
+                                HoldButton(symbol: "arrow.up", title: "Up", big: true) { engine.potUp = $0 }
+                            } else {
+                                HoldButton(symbol: "flame.fill", title: "Jet", big: true) { engine.potUp = $0 }
+                            }
                         }
                     }
                 }
@@ -44,7 +48,8 @@ struct ExploreHUD: View {
 
     private var topBar: some View {
         HStack(spacing: 4 * s) {
-            IconButton(symbol: "chevron.left", label: "Back") { engine.leaveExplore() }
+            IconButton(symbol: "chevron.left", label: ui.inCabin ? "Leave cabin" : "Back") { engine.leaveExplore() }
+            if !ui.inCabin {
             HStack(spacing: 2 * s) {
                 ForEach(ExploreSpot.allCases) { spot in
                     IconButton(symbol: spot.symbol, label: spot.title, active: ui.explore == spot.rawValue) {
@@ -55,10 +60,11 @@ struct ExploreHUD: View {
             .padding(.horizontal, 3 * s)
             .background(Theme.panel(Theme.tileRadius * s).frame(height: 30 * s))
             IconButton(symbol: "clock.fill", label: ExploreHUD.clock(ui.timeOfDay), active: showTime, toggles: true) { showTime.toggle() }
+            }
             IconButton(symbol: ui.uiHidden ? "eye" : "eye.slash", active: ui.uiHidden, toggles: true) { ui.uiHidden.toggle() }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 0) {
-                SceneText(text: (ExploreSpot(rawValue: ui.explore ?? "")?.title ?? "Explore").uppercased(), size: 12)
+                SceneText(text: ui.inCabin ? "CREW CABIN" : (ExploreSpot(rawValue: ui.explore ?? "")?.title ?? "Explore").uppercased(), size: 12)
                 SceneText(text: ui.exploreInfo, size: 8, soft: true, numeric: true)
             }
             .allowsHitTesting(false)
