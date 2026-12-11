@@ -377,6 +377,9 @@ final class PotWalker {
         } else {
             if jetOn {
                 vV += (max(g, 1.62) * 1.45 + (realm == .earth ? 0 : 1.5)) * dt - g * dt
+                // coming down, the pack brakes hard (a retro burn): a fall from a few hundred metres can be stopped
+                // before the ground instead of hitting it at full speed
+                if vV < 0 { vV = min(vV + 7 * dt, 0) }
                 vV = min(vV, vMaxUp)
             } else if down && !onGround {
                 vV -= (g + 6) * dt
@@ -396,6 +399,7 @@ final class PotWalker {
         let jetDrive = (jetOn && !(inWater && immersion > 0.9)) || (realm == .space && (mag > 0.05 || down))
         jet += ((jetDrive ? 1 : 0) - jet) * min(1, dt * 10)
         velocity = vH + up * vV
+        let wasOnGround = onGround
         var p = position + velocity * dt
         // ground / solids per realm
         var n = up
@@ -410,7 +414,10 @@ final class PotWalker {
             if r <= support + 0.002 {
                 // step up smoothly (kerbs, slabs, stair treads: no jump needed), land on anything lower
                 let rise = support - r
-                let newR = rise > 0.06 ? r + min(rise, dt * 3.5) : support
+                // step up smoothly only when walking onto something (kerbs, slabs, treads); a landing from the air
+                // stops on the surface at once (it used to rise out of the ground at 3.5 m/s after sinking in)
+                let stepping = wasOnGround && rise <= PotWalker.stepUp + 0.05
+                let newR = stepping && rise > 0.06 ? r + min(rise, dt * 3.5) : support
                 p = ec + n * newR
                 if vV < 0 { velocity -= n * simd_dot(velocity, n) }
                 onGround = true
@@ -437,7 +444,10 @@ final class PotWalker {
             lastAGL = max(r - support, 0)
             if r <= support + 0.002 {
                 let rise = support - r
-                let newR = rise > 0.06 ? r + min(rise, dt * 3.0) : support
+                // as on the Earth: a landing stops on the ground at once (he used to sink in a fall's last frame and be
+                // pushed back up at 3 m/s); only walking up onto a rock eases up
+                let stepping = wasOnGround && rise <= PotWalker.stepUp + 0.05
+                let newR = stepping && rise > 0.06 ? r + min(rise, dt * 3.0) : support
                 p = m + n * newR
                 if vV < 0 { velocity -= n * simd_dot(velocity, n) }
                 onGround = true

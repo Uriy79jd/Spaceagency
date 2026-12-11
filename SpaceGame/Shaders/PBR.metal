@@ -1112,7 +1112,10 @@ fragment MoonOverOut moonOverFragment(SkyVOut in [[stage_in]], constant FrameUni
     float h = max(f.earthUp.w, 0.0);
     float3 trM = sunTransmittance(dot(d, f.earthUp.xyz), h, f.earth.w);
     o.color = float4(moon.rgb * trM * moon.a, moon.a);
-    float4 cp = f.viewProj * float4(d * tM, 1.0);
+    // depth: halfway from the Moon to the Earth along the ray, so it still replaces the Earth behind it but never the
+    // meshed ground round Pot (crater floors lie below the smooth sphere): the pass can run on the Moon too, where the
+    // Earth used to show through the Moon beyond the meshed ground
+    float4 cp = f.viewProj * float4(d * (0.5 * (tM + tE)), 1.0);
     o.depth = clamp(cp.z / cp.w, 0.0, 1.0);
     return o;
 }

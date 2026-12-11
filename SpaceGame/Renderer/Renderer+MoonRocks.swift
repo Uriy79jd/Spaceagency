@@ -29,7 +29,14 @@ final class LooseRockMeshes {
             let uv = SIMD2(Float(U - floor(U / 1024) * 1024), Float(V - floor(V / 1024) * 1024))
             md.vertices.append(Vertex(position: Vec4(off.float, 1), normal: Vec4(0, 1, 0, 0), uv: Vec4(uv.x, uv.y, 0, 1)))
         }
-        md.indices = ico.indices
+        // the rock's basis (ax, up, az) is left-handed, which mirrors the icosphere: wind each triangle the other way
+        // round so it is counter-clockwise from outside, as the Moon's rock mesh does (the near rocks, the ones Pot can
+        // move, were drawn inside out: solid from afar, see-through up close showing only their inside)
+        var ti = 0
+        while ti + 2 < ico.indices.count {
+            md.indices += [ico.indices[ti], ico.indices[ti + 2], ico.indices[ti + 1]]
+            ti += 3
+        }
         var acc = [Vec3](repeating: .zero, count: md.vertices.count)
         var t = 0
         while t + 2 < md.indices.count {

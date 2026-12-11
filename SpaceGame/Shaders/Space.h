@@ -586,6 +586,21 @@ inline float4 moonSphere(float3 d, constant FrameUniforms& f, thread float& tHit
     // earthshine on the night side: the sunlit Earth, full when the Moon is new
     float earthFull = 0.5 * (1.0 + dot(L, -toE));
     col += alb * E * max(dot(n, toE), 0.0) * earthFull * 0.0012 * float3(0.85, 0.92, 1.0);
+    // near the Moon (its orbit, the descent, standing on it): the same surface as the meshed ground round Pot
+    // (PBR.metal kind 24): neutral grey regolith toned by this place's albedo, lit like the ground by the key light,
+    // with the regolith's back-scatter, so the sphere beyond the meshed ground no longer looks a different, browner,
+    // brighter Moon (the grey square in the tan Moon)
+    float altM = dist - f.moonCentre.w;
+    float nearM = 1.0 - smoothstep(600000.0, 6000000.0, altM);
+    if (nearM > 0.0) {
+        float lum = dot(alb, float3(0.2126, 0.7152, 0.0722));
+        float3 albG = float3(0.135, 0.130, 0.124) * (lum / 0.139) * 0.97;
+        float NoL = max(dot(Np, L), 0.0) * term;
+        float phaseA = acos(clamp(dot(L, -d), -1.0, 1.0));
+        float3 colG = albG / M_PI_F * f.lightColor.rgb * f.lightDir.w * NoL * (1.0 + 0.4 * exp(-phaseA / 0.12));
+        colG += albG * E * max(dot(n, toE), 0.0) * earthFull * 0.0012 * float3(0.85, 0.92, 1.0);
+        col = mix(col, colG, nearM);
+    }
     return float4(col, cov);
 }
 

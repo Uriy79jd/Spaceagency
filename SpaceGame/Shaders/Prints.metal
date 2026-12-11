@@ -32,9 +32,9 @@ vertex PrintOut printVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     float3 up = p.up.xyz, fw = p.fwd.xyz;
     float3 ac = normalize(cross(up, fw));                 // right-handed (across, up, along): winding stays outward
     bool scour = p.up.w > 3.5;
-    float x = (c & 1u) ? (scour ? 0.85 : 0.12) : (scour ? -0.85 : -0.12);
-    float y = (c & 2u) ? (scour ? 0.18 : 0.08) : (scour ? -0.18 : -0.08);
-    float z = (c & 4u) ? (scour ? 0.85 : 0.24) : (scour ? -0.85 : -0.13);
+    float x = (c & 1u) ? (scour ? 1.7 : 0.12) : (scour ? -1.7 : -0.12);
+    float y = (c & 2u) ? (scour ? 0.5 : 0.08) : (scour ? -0.5 : -0.08);
+    float z = (c & 4u) ? (scour ? 1.7 : 0.24) : (scour ? -1.7 : -0.13);
     float3 w = p.centre.xyz + ac * x + up * y + fw * z;
     PrintOut o;
     o.position = f.viewProj * float4(w, 1.0);
@@ -91,12 +91,12 @@ inline float printH(float2 q, float side, float D, float kind) {
 inline float scourH(float2 q, float D, float seed) {
     float r = length(q);
     float a = atan2(q.y, q.x);
-    float R = 0.55 + 0.08 * sin(a * 3.0 + seed * 6.0);                    // not a perfect circle
+    float R = 1.15 + 0.12 * sin(a * 3.0 + seed * 6.0);                    // not a perfect circle (~2.3 m across)
     float bowl = 1.0 - smoothstep(0.15 * R, R, r);
     bowl = bowl * bowl * (3.0 - 2.0 * bowl);
     float streak = 0.5 + 0.5 * sin(a * 23.0 + seed * 11.0 + 3.0 * sin(a * 5.0 + seed));
     float h = -D * bowl * (1.0 - 0.25 * streak * smoothstep(0.1, 0.4, r));
-    float zl = (r - 1.08 * R) / 0.09;
+    float zl = (r - 1.08 * R) / 0.18;
     h += D * 0.22 * exp(-zl * zl);
     return h;
 }
@@ -125,13 +125,13 @@ fragment float4 printFragment(PrintOut in [[stage_in]],
     // only the ground itself: not his boot standing in the print, not anything above or below
     float side = p.centre.w, D = p.misc.x, kind = p.up.w, seed = p.misc.y;
     bool scour = kind > 3.5;
-    float onGround = 1.0 - (scour ? smoothstep(0.10, 0.16, abs(hz)) : smoothstep(0.03, 0.06, abs(hz)));
-    float edge = scour ? 1.0 - smoothstep(0.7, 0.82, length(q))
+    float onGround = 1.0 - (scour ? smoothstep(0.30, 0.45, abs(hz)) : smoothstep(0.03, 0.06, abs(hz)));
+    float edge = scour ? 1.0 - smoothstep(1.45, 1.65, length(q))
                        : (1.0 - smoothstep(0.09, 0.115, abs(q.x))) * (1.0 - smoothstep(0.2, 0.235, q.y)) * smoothstep(-0.125, -0.1, q.y);
     float k = p.fwd.w * onGround * edge;
     if (k < 0.004) return float4(1.0);
     // slope of the print's height field → the shaded normal
-    const float e = scour ? 0.01 : 0.0025;
+    const float e = scour ? 0.02 : 0.0025;
     float h0 = printHeight(q, side, D, kind, seed);
     float hx = (printHeight(q + float2(e, 0.0), side, D, kind, seed) - printHeight(q - float2(e, 0.0), side, D, kind, seed)) / (2.0 * e);
     float hy = (printHeight(q + float2(0.0, e), side, D, kind, seed) - printHeight(q - float2(0.0, e), side, D, kind, seed)) / (2.0 * e);
@@ -154,7 +154,7 @@ fragment float4 printFragment(PrintOut in [[stage_in]],
         float2 dir = Lt / lt;
         float rise = max(nl0, 0.0) / lt;                  // height gained per metre toward the light
         for (int i = 1; i <= 5; i++) {
-            float s = (0.008 * float(i * i) * 0.6 + 0.004) * (scour ? 4.0 : 1.0);
+            float s = (0.008 * float(i * i) * 0.6 + 0.004) * (scour ? 8.0 : 1.0);
             float hs = printHeight(q + dir * s, side, D, kind, seed);
             vis *= 1.0 - smoothstep(0.0, 0.0025, hs - (h0 + s * rise));
         }

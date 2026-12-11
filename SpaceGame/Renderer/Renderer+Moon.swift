@@ -43,6 +43,7 @@ final class MoonGround {
     private var rockMesh: (mesh: GPUMesh, anchor: DVec3)? = nil
     private var rockCentre: DVec3? = nil
     private var busy = false
+    private var nextLevel = 0            // round robin over the out-of-date grids
     private var built: [Bool] = Array(repeating: false, count: MoonGround.levels)   // built for the current anchor
     private var done: [(level: Int, anchor: Int, dir: DVec3, centre: SIMD2<Double>, hole: SIMD2<Double>?, mesh: GPUMesh?)] = []
     private var rocksDone: (anchor: Int, dir: DVec3, centre: DVec3, mesh: GPUMesh?)? = nil
@@ -97,20 +98,33 @@ final class MoonGround {
             setAnchor(q)
         }
         let p2 = plane(q)
-        // the next job: the finest grid whose snapped centre (or inner hole) is out of date
-        for k in 0..<MoonGround.levels {
+        func want(_ k: Int) -> SIMD2<Double> {
             let snap = MoonGround.spacing[k] * 4
-            let want = SIMD2((p2.x / snap).rounded() * snap, (p2.y / snap).rounded() * snap)
-            let inner: SIMD2<Double>? = k > 0 ? centres[k - 1] : nil
-            if centres[k] != want || !built[k] || (k > 0 && holeFor[k] != inner) {
-                if k > 0 && inner == nil { break }            // the finer grid first (its hole needs it)
-                build(level: k, centre: want, hole: inner)
-                return
-            }
+            return SIMD2((p2.x / snap).rounded() * snap, (p2.y / snap).rounded() * snap)
         }
-        // boulders round him (rebuilt every 25 m)
+        // first any grid not built yet for this anchor (finest first: a hole needs the finer grid's centre). Then the
+        // grids that are out of date, taken in turn: always rebuilding the finest one first starved the coarser ones
+        // while Pot moved (the 0.5 m grid is out of date every 2 m), so the ground stopped at a small grey square in
+        // the middle of the smooth sphere
+        for k in 0..<MoonGround.levels where !built[k] {
+            let inner: SIMD2<Double>? = k > 0 ? centres[k - 1] : nil
+            if k > 0 && inner == nil { break }
+            build(level: k, centre: want(k), hole: inner)
+            return
+        }
+        // boulders round him (rebuilt every 25 m; before the grid round so moving never starves them)
         if rockCentre == nil || simd_length(q * MoonTerrain.R - (rockCentre ?? .zero)) > 25 || MoonRockField.shared.consumeRebuild() {
             buildRocks(around: q)
+            return
+        }
+        for step in 0..<MoonGround.levels {
+            let k = (nextLevel + step) % MoonGround.levels
+            let inner: SIMD2<Double>? = k > 0 ? centres[k - 1] : nil
+            if centres[k] != want(k) || (k > 0 && holeFor[k] != inner) {
+                nextLevel = (k + 1) % MoonGround.levels
+                build(level: k, centre: want(k), hole: inner)
+                return
+            }
         }
     }
 

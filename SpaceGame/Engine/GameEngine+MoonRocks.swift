@@ -65,6 +65,11 @@ extension GameEngine {
         let potL = fr.toBody(pot.position - m)
         field.scan(around: potL)
         field.step(dt: dt)
+        // rocks landing, rolling and sliding kick up regolith like his boots (MoonDust, body frame)
+        for e in field.dustEvents where e.count > 0 {
+            moonDust.kick(at: e.at, up: e.up, forward: e.forward, strength: e.strength, count: min(e.count, 80))
+        }
+        field.dustEvents.removeAll()
 
         // boots and body against the loose rocks
         var rng = field.rng

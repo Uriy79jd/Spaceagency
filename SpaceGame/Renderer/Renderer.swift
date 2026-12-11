@@ -820,7 +820,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             }
             // the Moon wherever it passes in front of the planet (terrain, sea and cloud shell were drawn before the sky)
-            if outdoor && fs.earthCentre != nil && fs.moonCentre != nil && fs.moonSurface == nil, let mo = moonOverPipeline(samples: msaa) {
+            if outdoor && fs.earthCentre != nil && fs.moonCentre != nil, let mo = moonOverPipeline(samples: msaa) {
                 enc.setRenderPipelineState(mo)
                 enc.setDepthStencilState(depthLine)
                 enc.setCullMode(.none)

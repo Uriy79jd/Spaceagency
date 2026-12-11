@@ -141,6 +141,11 @@ final class MoonRockField {
     /// Where a rock comes to rest: sitting on the dust (a moved rock no longer sinks in).
     private func restHover(_ r: Rock) -> Double { r.radius * r.shape.y * 0.88 }
 
+    /// Regolith the moving rocks throw up this step (body frame), for MoonDust: where, local up, travel direction,
+    /// how hard and how many grains. GameEngine+MoonRocks hands them to the dust each frame.
+    var dustEvents: [(at: DVec3, up: DVec3, forward: DVec3, strength: Double, count: Int)] = []
+    private var dustAcc: [UInt32: Double] = [:]
+
     func step(dt: Double) {
         for k in Array(rocks.keys) {
             guard var r = rocks[k], r.state == .moving else { continue }
@@ -155,6 +160,12 @@ final class MoonRockField {
             if rr <= floorR {
                 r.pos = n * floorR
                 let vn = simd_dot(r.vel, n)
+                if vn < -0.4 {
+                    // it lands (dropped, tossed, bouncing): a puff of regolith round where it hit
+                    let hit = min(-vn, 6)
+                    dustEvents.append((at: n * groundRadius(n), up: n, forward: .zero, strength: 0.6 + 0.5 * hit,
+                                       count: Int(8 + 30 * hit * r.radius)))
+                }
                 if vn < 0 {
                     r.vel -= n * vn * (vn < -0.4 ? 1.3 : 1.0)          // a small bounce off the dust
                     r.spin *= 0.7
@@ -165,11 +176,23 @@ final class MoonRockField {
                 var vt = r.vel - n * simd_dot(r.vel, n)
                 vt *= exp(-dt * (r.radius < MoonRockField.kickMax ? 2.2 : 4.0))   // dust drags it to a stop
                 r.vel = vt + n * max(simd_dot(r.vel, n), 0)
+                // rolling or sliding through the dust: a trickle of grains kicked up ahead and to the sides, as his boots do
+                let sp = simd_length(vt)
+                if sp > 0.12 {
+                    let acc = (dustAcc[k] ?? 0) + (10 + 60 * r.radius) * min(sp, 3) * dt
+                    let cnt = Int(acc)
+                    dustAcc[k] = acc - Double(cnt)
+                    if cnt > 0 {
+                        dustEvents.append((at: n * groundRadius(n), up: n, forward: vt / sp, strength: 0.4 + 0.35 * min(sp, 3),
+                                           count: cnt))
+                    }
+                }
                 // rolling, not sliding
                 let rollR = max(r.radius * r.shape.y, 0.03)
                 r.spin = simd_cross(n, vt) / rollR
                 if simd_length(vt) < 0.03 && simd_dot(r.vel, n) < 0.05 {
                     r.vel = .zero; r.spin = .zero; r.state = .rest
+                    dustAcc[k] = nil
                 }
             }
             let w = simd_length(r.spin)

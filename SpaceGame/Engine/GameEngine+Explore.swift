@@ -334,11 +334,13 @@ extension GameEngine {
             moonBlastTime = pot.time
             let ref: DVec3 = abs(dirL.y) < 0.9 ? DVec3(0, 1, 0) : DVec3(1, 0, 0)
             let t = simd_normalize(simd_cross(dirL, ref))
-            if let i = potPrints.lastIndex(where: { $0.moon && $0.kind == 4 && simd_length($0.pos - gp) < 0.5 }) {
-                potPrints[i].depth = min(potPrints[i].depth + Float(0.004 * k), 0.05)
+            // a real little crater: a few cm at once, up to ~30 cm the longer and lower he hovers (it was capped at
+            // 5 cm over a 1 m dish and grew by mm, too faint to see)
+            if let i = potPrints.lastIndex(where: { $0.moon && $0.kind == 4 && simd_length($0.pos - gp) < 0.8 }) {
+                potPrints[i].depth = min(potPrints[i].depth + Float(0.03 * k), 0.3)
             } else {
                 potPrints.append(PotPrint(pos: gp, fwd: t, up: dirL, side: 1, born: pot.time, life: 1e9, kind: 4,
-                                          depth: Float(0.008 * k), seed: Double(potPrints.count % 97) * 0.618, moon: true))
+                                          depth: Float(0.04 * k), seed: Double(potPrints.count % 97) * 0.618, moon: true))
             }
         }
     }
