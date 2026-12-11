@@ -85,20 +85,36 @@ enum PartFinish: String, Codable, CaseIterable, Identifiable {
 /// Engine models the builder offers. Each family is one propellant; sea-level and vacuum variants.
 enum EngineModel: String, Codable, CaseIterable, Identifiable {
     case raptor3, raptor3Vac, merlin1D, merlinVac, rs25, j2x
+    // parts-library round (2026-12-11): generic engines inspired by real families (names are the game's own)
+    case halberd, corvid, lumenVac, ember, granite, colossus, pixie, pixieVac
 
     var id: String { rawValue }
     var propellant: Propellant {
         switch self {
-        case .raptor3, .raptor3Vac: return .methalox
-        case .merlin1D, .merlinVac: return .kerolox
-        case .rs25, .j2x: return .hydrolox
+        case .raptor3, .raptor3Vac, .halberd, .corvid: return .methalox
+        case .merlin1D, .merlinVac, .colossus, .pixie, .pixieVac: return .kerolox
+        case .rs25, .j2x, .lumenVac, .ember, .granite: return .hydrolox
         }
     }
-    var vacuumOptimised: Bool { self == .raptor3Vac || self == .merlinVac || self == .j2x }
+    var vacuumOptimised: Bool {
+        switch self {
+        case .raptor3Vac, .merlinVac, .j2x, .lumenVac, .ember, .pixieVac: return true
+        default: return false
+        }
+    }
     var name: String { def.name }
+    /// Engines from the parts-library round: drawn by EngineDetailMesh (turbopumps, manifolds, valves, actuators).
+    var detailed: Bool {
+        switch self {
+        case .halberd, .corvid, .lumenVac, .ember, .granite, .colossus, .pixie, .pixieVac: return true
+        default: return false
+        }
+    }
 
-    /// The equivalent engine of another propellant family (same role: sea level / vacuum).
+    /// The equivalent engine of another propellant family (same role: sea level / vacuum). The same family keeps
+    /// the engine the player picked.
     func switched(to p: Propellant) -> EngineModel {
+        if p == propellant { return self }
         switch (p, vacuumOptimised) {
         case (.methalox, false): return .raptor3
         case (.methalox, true): return .raptor3Vac
@@ -174,6 +190,83 @@ enum EngineModel: String, Codable, CaseIterable, Identifiable {
                 cStar: 2_330, mixtureRatio: 6.0, minThrottle: 0.8, maxGimbalDeg: 4, gimbalRateDegS: 15,
                 oxPumpRPM: 8_000, fuelPumpRPM: 27_000, pickRadius: 1.6,
                 description: "Gas-generator hydrolox upper-stage engine.")
+        default:
+            return EngineModel.makeLibrary(m)
+        }
+    }
+
+    /// The parts-library engines (sized so throat, expansion ratio, chamber pressure and exit diameter agree with the
+    /// quoted thrust; c* set from the quoted vacuum Isp). Generic names; the descriptions say what inspired them.
+    private static func makeLibrary(_ m: EngineModel) -> PartDefinition {
+        let g = 1.2
+        switch m {
+        case .halberd:
+            // ORSC methalox booster engine: 2,450 kN SL / 2,680 kN vac, Isp 310 / 339 s, Pc 134 bar, ε 21
+            return PartDefinition(
+                id: "halberd", name: "Halberd", category: "engine", mesh: "halberd", massKg: 2_100, heightM: 4.6,
+                exitDiameterM: 1.72, chamberPressureBar: 134, thrustSeaLevelN: 2_450_000, expansionRatio: 21, gamma: g,
+                cStar: 1_821, mixtureRatio: 3.6, minThrottle: 0.65, maxGimbalDeg: 7, gimbalRateDegS: 20,
+                oxPumpRPM: 19_000, fuelPumpRPM: 19_000, pickRadius: 0.95,
+                description: "Oxidiser-rich staged-combustion methalox booster engine, inspired by Blue Origin's BE-4.")
+        case .corvid:
+            // ORSC methalox, reusable medium booster: 733 kN SL / 794 kN vac, Isp 303 / 328 s, Pc 117 bar, ε 16
+            return PartDefinition(
+                id: "corvid", name: "Corvid", category: "engine", mesh: "corvid", massKg: 1_050, heightM: 3.3,
+                exitDiameterM: 0.88, chamberPressureBar: 117, thrustSeaLevelN: 733_000, expansionRatio: 16, gamma: g,
+                cStar: 1_790, mixtureRatio: 3.6, minThrottle: 0.5, maxGimbalDeg: 8, gimbalRateDegS: 25,
+                oxPumpRPM: 24_000, fuelPumpRPM: 24_000, pickRadius: 0.55,
+                description: "Simple, reusable oxidiser-rich methalox engine, inspired by Rocket Lab's Archimedes.")
+        case .lumenVac:
+            // hydrolox vacuum engine, deep throttling: 710 kN vac, Isp 445 s, Pc 50 bar, ε 85
+            return PartDefinition(
+                id: "lumenvac", name: "Lumen Vac", category: "engine", mesh: "lumenvac", massKg: 1_450, heightM: 4.9,
+                exitDiameterM: 2.8, chamberPressureBar: 50,
+                thrustSeaLevelN: seaLevelRating(vacThrust: 710_000, pcBar: 50, eps: 85, gamma: g), expansionRatio: 85, gamma: g,
+                cStar: 2_248, mixtureRatio: 6.0, minThrottle: 0.2, maxGimbalDeg: 5, gimbalRateDegS: 15,
+                oxPumpRPM: 20_000, fuelPumpRPM: 36_000, pickRadius: 1.45,
+                description: "Tap-off hydrolox upper-stage engine with a big radiatively cooled bell, inspired by Blue Origin's BE-3U.")
+        case .ember:
+            // closed expander hydrolox vacuum engine: 110 kN vac, Isp 465 s, Pc 44 bar, ε 280 (deployable extension)
+            return PartDefinition(
+                id: "ember", name: "Ember", category: "engine", mesh: "ember", massKg: 300, heightM: 4.1,
+                exitDiameterM: 2.1, chamberPressureBar: 44,
+                thrustSeaLevelN: seaLevelRating(vacThrust: 110_000, pcBar: 44, eps: 280, gamma: g), expansionRatio: 280, gamma: g,
+                cStar: 2_266, mixtureRatio: 6.0, minThrottle: 0.8, maxGimbalDeg: 4, gimbalRateDegS: 10,
+                oxPumpRPM: 12_000, fuelPumpRPM: 90_000, pickRadius: 1.05,
+                description: "Expander-cycle hydrolox upper-stage engine with a carbon nozzle extension, inspired by the RL10 family.")
+        case .granite:
+            // gas-generator hydrolox booster engine, ablative nozzle: 3,137 kN SL / 3,550 kN vac, Isp 364 / 412 s
+            return PartDefinition(
+                id: "granite", name: "Granite", category: "engine", mesh: "granite", massKg: 6_700, heightM: 5.2,
+                exitDiameterM: 2.3, chamberPressureBar: 102, thrustSeaLevelN: 3_137_000, expansionRatio: 21.5, gamma: g,
+                cStar: 2_211, mixtureRatio: 6.0, minThrottle: 0.57, maxGimbalDeg: 6, gimbalRateDegS: 15,
+                oxPumpRPM: 8_000, fuelPumpRPM: 30_000, pickRadius: 1.2,
+                description: "Big, simple gas-generator hydrolox booster engine with an ablative nozzle, inspired by the RS-68A.")
+        case .colossus:
+            // gas-generator kerolox heavy booster engine: 6,770 kN SL / 7,770 kN vac, Isp 265 / 304 s, Pc 70 bar, ε 16
+            return PartDefinition(
+                id: "colossus", name: "Colossus", category: "engine", mesh: "colossus", massKg: 8_400, heightM: 5.8,
+                exitDiameterM: 3.55, chamberPressureBar: 70, thrustSeaLevelN: 6_770_000, expansionRatio: 16, gamma: g,
+                cStar: 1_659, mixtureRatio: 2.36, minThrottle: 1.0, maxGimbalDeg: 6, gimbalRateDegS: 10,
+                oxPumpRPM: 5_500, fuelPumpRPM: 5_500, pickRadius: 1.8,
+                description: "Huge gas-generator kerolox engine with a turbine-exhaust manifold around the bell, inspired by the Saturn V F-1.")
+        case .pixie:
+            // electric-pump kerolox small-launcher engine: 25 kN SL / 31 kN vac, Pc 35 bar, ε 12
+            return PartDefinition(
+                id: "pixie", name: "Pixie", category: "engine", mesh: "pixie", massKg: 35, heightM: 0.9,
+                exitDiameterM: 0.28, chamberPressureBar: 35, thrustSeaLevelN: 24_900, expansionRatio: 12, gamma: g,
+                cStar: 1_834, mixtureRatio: 2.36, minThrottle: 0.6, maxGimbalDeg: 6, gimbalRateDegS: 40,
+                oxPumpRPM: 40_000, fuelPumpRPM: 40_000, pickRadius: 0.2,
+                description: "Battery-driven electric-pump kerolox engine with a printed chamber, inspired by Rocket Lab's Rutherford.")
+        default:
+            // pixieVac: vacuum version, 25.8 kN vac, Isp 343 s, ε 60
+            return PartDefinition(
+                id: "pixievac", name: "Pixie Vac", category: "engine", mesh: "pixievac", massKg: 40, heightM: 1.35,
+                exitDiameterM: 0.54, chamberPressureBar: 35,
+                thrustSeaLevelN: seaLevelRating(vacThrust: 25_800, pcBar: 35, eps: 60, gamma: g), expansionRatio: 60, gamma: g,
+                cStar: 1_755, mixtureRatio: 2.36, minThrottle: 0.6, maxGimbalDeg: 4, gimbalRateDegS: 30,
+                oxPumpRPM: 40_000, fuelPumpRPM: 40_000, pickRadius: 0.32,
+                description: "Vacuum version of the Pixie electric-pump engine, inspired by Rocket Lab's Rutherford Vacuum.")
         }
     }
 

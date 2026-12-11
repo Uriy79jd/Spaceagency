@@ -39,6 +39,10 @@ enum EngineLook {
             return generic(re, h, bellTop: -1.5, throat: 0.14)
         case .j2x:
             return generic(re, h, bellTop: -1.6, throat: 0.16)
+        default:
+            // parts-library engines: throat and throat height from their detailed design (EngineDetailMesh)
+            if let ds = EngineDetailMesh.design(e) { return generic(re, h, bellTop: ds.throatY, throat: ds.rt) }
+            return generic(re, h, bellTop: -h * 0.35, throat: re * 0.2)
         }
     }
 

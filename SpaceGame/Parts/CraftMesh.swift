@@ -145,6 +145,7 @@ enum CraftMesh {
     static func engine(_ e: EngineModel) -> [MeshPart] {
         let d = e.def
         let lk = EngineLook.bell(e)          // throat / bell-top numbers shared with the plume and the liner glow
+        if let ds = EngineDetailMesh.design(e) { return EngineDetailMesh.build(ds) }
         switch e {
         case .raptor3:
             return StackMesh.scaledRaptor(Float(d.exitDiameterM / 2) / RaptorMesh.exitRadius)
@@ -165,6 +166,10 @@ enum CraftMesh {
         case .j2x:
             return bellEngine(exitR: Float(d.exitDiameterM / 2), height: Float(d.heightM), throatR: lk.throatRadius, headR: 0.45, bellTop: lk.liner.y,
                               bell: Material(baseColor: Vec3(0.12, 0.12, 0.13), metallic: 0.4, roughness: 0.5, kind: .nozzle), turbopump: true)
+        default:
+            // detailed engines are built above; this keeps the switch total
+            return bellEngine(exitR: Float(d.exitDiameterM / 2), height: Float(d.heightM), throatR: lk.throatRadius, headR: 0.3, bellTop: lk.liner.y,
+                              bell: Material.nozzleBlack, turbopump: true)
         }
     }
 
