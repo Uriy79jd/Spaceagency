@@ -629,9 +629,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                     var op = PlanetOcean.params(camera: fs.cameraWorld, earthCentre: ec, time: fs.oceanTime, quality: quality,
                                                 pixelAngle: pixAng)
                     if !fs.potRipples.isEmpty {
-                        var rp = Array(fs.potRipples.suffix(6))
-                        while rp.count < 6 { rp.append(.zero) }
-                        op.ripples = (rp[0], rp[1], rp[2], rp[3], rp[4], rp[5])
+                        var rp = Array(fs.potRipples.suffix(12))
+                        while rp.count < 12 { rp.append(.zero) }
+                        op.ripples = (rp[0], rp[1], rp[2], rp[3], rp[4], rp[5], rp[6], rp[7], rp[8], rp[9], rp[10], rp[11])
                     }
                     var waveTable = PlanetOcean.waves(camera: fs.cameraWorld, time: fs.oceanTime)
                     let waveBytes = waveTable.count * MemoryLayout<SIMD4<Float>>.stride

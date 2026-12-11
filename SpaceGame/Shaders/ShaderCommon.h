@@ -887,7 +887,12 @@ inline float3 psWaveDisplacement(float2 xz, constant float4* wv, int count, floa
 /// Per-pixel swell: x,y,z = normal (world x, up, world z), w = height (m). `footprint` = metres per pixel at the
 /// point: each wave fades out below ~2 px per wavelength (no sparkle / aliasing). `extra` returns
 /// x = lost slope fraction (0..1, widens the glint), y = crest folding (Σ q k a sin, foam > ~0.45), z = foam breakup 0..1.
-inline float4 psWaveNormalHeight(float2 xz, constant float4* wv, int count, float footprint, thread float3& extra) {
+/// `wxz` = world x, z (low-frequency noise only), `vary` 0..1: away from the camera each swell component swells and
+/// fades in its own patches (~9 wavelengths across) and its crests bend (a slow phase warp), so the dozen plane waves
+/// never add up to one regular lattice seen from high up — the real sea's endless variety. Near the camera (vary 0)
+/// the field is exactly PlanetSurface's, the one the mesh and the buoyancy use.
+inline float4 psWaveNormalHeight(float2 xz, constant float4* wv, int count, float footprint, thread float3& extra,
+                                 float2 wxz, float vary) {
     float3 nrm = float3(0.0, 1.0, 0.0);
     float hgt = 0.0, fold = 0.0, slopeAll = 0.0, slopeKept = 0.0;
     float th3 = 0.0, th5 = 0.0, th7 = 0.0, th9 = 0.0;
@@ -895,6 +900,13 @@ inline float4 psWaveNormalHeight(float2 xz, constant float4* wv, int count, floa
         float4 a = wv[2 * i], b = wv[2 * i + 1];
         float kl = 6.2831853 / b.y;
         float th = dot(a.xy, xz) + a.z;
+        float gm = 1.0;
+        if (vary > 0.0) {
+            float fi = float(i);
+            float2 pg = wxz * (1.0 / (b.y * 9.0)) + float2(fi * 7.31, fi * 3.17);
+            gm = mix(1.0, 0.15 + 1.6 * vnoise2(pg), vary);
+            th += vary * 5.0 * (vnoise2(wxz * (1.0 / (b.y * 5.0)) + float2(fi * 1.91, 11.3 - fi * 2.7)) - 0.5);
+        }
         if (i == 3) th3 = th;
         if (i == 5) th5 = th;
         if (i == 7) th7 = th;
@@ -904,7 +916,7 @@ inline float4 psWaveNormalHeight(float2 xz, constant float4* wv, int count, floa
         slopeAll += ka;
         if (f <= 0.0) continue;
         slopeKept += ka * f;
-        float amp = a.w * f;
+        float amp = a.w * f * gm;
         float wa = kl * amp;
         float c = cos(th), sn = sin(th);
         float2 dir = a.xy / kl;

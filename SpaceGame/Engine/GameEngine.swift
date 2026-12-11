@@ -175,6 +175,7 @@ final class GameEngine {
     var lastMoonWorld: DVec3? = nil
     var potHoverDemo = false                     // screenshot argument -potJet: hover ~5 m up on the jetpack
     var potRipples: [(DVec3, Double, Double)] = []   // Pot's water hits (world point, Pot time, strength): rings on the sea
+    var potWakeTime = 0.0                            // Pot time of the last wake ring the engine dropped behind him
     var potPrints: [PotPrint] = []                   // his boot prints in sand / regolith (GameEngine+Explore)
     var potSteps: [(DVec3, Double)] = []             // his recent steps on the Earth (world, Pot time): trampled grass
     var timeOfDay: Double = UserDefaults.standard.object(forKey: "timeOfDay") as? Double ?? SkyClock.defaultHours

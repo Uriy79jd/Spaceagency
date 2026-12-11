@@ -289,8 +289,19 @@ extension GameEngine {
             }
         }
         pot.splashes.removeAll()
+        // swimming or wading: a steady trail of rings behind him (a wake that spreads and fades), and a gentle ring
+        // now and then while he floats still and paddles
+        if pot.inWater {
+            let vH = pot.velocity - pot.up * simd_dot(pot.velocity, pot.up)
+            let sp = simd_length(vH)
+            let gap = sp > 0.3 ? max(0.12, 0.32 - sp * 0.06) : 1.4
+            if pot.time - potWakeTime > gap {
+                potWakeTime = pot.time
+                potRipples.append((pot.position, pot.time, sp > 0.3 ? min(0.25 + sp / 3.0, 0.8) : 0.18))
+            }
+        }
         potRipples.removeAll { pot.time - $0.1 > 7 || pot.time < $0.1 }
-        if potRipples.count > 6 { potRipples.removeFirst(potRipples.count - 6) }
+        if potRipples.count > 12 { potRipples.removeFirst(potRipples.count - 12) }
         PotWalker.bayHeight = builder.bayHeight
         recordFootfalls(moon: moonNow)
     }

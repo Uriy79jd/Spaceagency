@@ -21,7 +21,7 @@ struct OceanParams {
     float4 wave;     // x pixel angle (rad per px), y wave count, z wave time (s), w camera altitude above the datum (signed m)
     float4 misc;     // x under water, y wave-normal fade distance (m), z wave amplitude scale, w camera depth below the surface (m)
     float4 ring;     // x inner radius of this grid draw (0 = near grid), y / z keep horizontal distance in [y, z), w far grid radius
-    float4 ripples[6]; // rings from Pot's water hits: camera-relative x, z, age (s), strength (0 = none)
+    float4 ripples[12]; // rings from Pot's water hits and wake: camera-relative x, z, age (s), strength (0 = none)
 };
 
 struct OceanVOut {
@@ -91,6 +91,18 @@ vertex OceanVOut oceanGridVertex(uint vid [[vertex_id]],
     float sea = psSeaState(normalize(wp - f.earth.xyz), h);
     dsp.y *= sea;
     dsp.xz *= min(sea, 1.2);
+    // Pot's rings and wake lift the water itself where the grid is fine enough to carry them (the first ~25 m)
+    if (spacing < 0.35) {
+        for (int ri = 0; ri < 12; ri++) {
+            float4 rp = op.ripples[ri];
+            if (rp.w <= 0.0) continue;
+            float rr = length(xz - rp.xy);
+            float front = 0.3 + 0.85 * rp.z;
+            float wdt = 0.25 + 0.35 * rp.z;
+            float env = exp(-pow((rr - front) / wdt, 2.0)) * exp(-rp.z * 0.55) * rp.w;
+            dsp.y += env * 0.07 * sin(9.0 * (rr - front));
+        }
+    }
     wp += t1 * dsp.x + up * dsp.y + t2 * dsp.z;
     OceanVOut o;
     o.position = f.viewProj * float4(wp, 1.0);
@@ -147,7 +159,10 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     float cosV = max(abs(dot(V, up)), 0.02);
     float footprint = dist * op.wave.x / sqrt(cosV);
     float3 wx = float3(1.0, 0.0, 0.0);
-    float4 wnh = nFade > 0.0 ? psWaveNormalHeight(in.xz, wv, int(op.wave.y), footprint, wx) : float4(0.0, 1.0, 0.0, 0.0);
+    float2 wxz0 = f.cameraWorld.xz + in.xz;
+    float vary = smoothstep(90.0, 450.0, dist);         // near Pot / a boat: exactly the swell the physics floats on
+    float4 wnh = nFade > 0.0 ? psWaveNormalHeight(in.xz, wv, int(op.wave.y), footprint, wx, wxz0, vary)
+                             : float4(0.0, 1.0, 0.0, 0.0);
     // sea state (PlanetSurface.seaState): the swell scales with it; far out, the swell also comes in groups (wave
     // groups beating against each other) rather than as one even pattern
     float sea = psSeaState(up, hF);
@@ -172,7 +187,7 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     // short-lived ring of white water where he hit)
     float2 ripS = float2(0.0);
     float ripFoam = 0.0;
-    for (int ri = 0; ri < 6; ri++) {
+    for (int ri = 0; ri < 12; ri++) {
         float4 rp = op.ripples[ri];
         if (rp.w <= 0.0) continue;
         float2 dv = in.xz - rp.xy;
@@ -182,7 +197,7 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
         float wdt = 0.25 + 0.35 * age;
         float env = exp(-pow((rr - front) / wdt, 2.0)) * exp(-age * 0.55) * rp.w;
         if (env < 1e-3) continue;
-        ripS += (dv / max(rr, 1e-3)) * (env * 0.45 * sin(9.0 * (rr - front)));
+        ripS += (dv / max(rr, 1e-3)) * (env * 0.7 * sin(9.0 * (rr - front)));
         ripFoam += env * exp(-age * 1.6) * smoothstep(0.5, 1.0, rp.w);
     }
     wn = normalize(wn / max(wn.y, 0.2) + float3(-det.x * dA - ripS.x, 0.0, -det.y * dA - ripS.y));
