@@ -197,6 +197,7 @@ struct FrameState {
     var potHelmet = Vec4.zero              // his helmet, camera-relative; w = 1 under water (breathing bubbles)
     var potFlood: (pos: Vec4, dir: Vec4)? = nil   // his suit floodlights as one spot light: camera-relative position, w intensity; aim, w cos(cone)
     var potLamp: Vec4? = nil               // his helmet lamp as a point light: camera-relative position, w intensity
+    var looseMoonRocks: [LooseRockDraw] = []   // Moon rocks Pot can move, where they are now (Renderer+MoonRocks)
 }
 
 /// One crash debris piece to draw: DebrisKind raw value, camera-relative model (unit mesh scaled to the piece),

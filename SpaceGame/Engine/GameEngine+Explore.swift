@@ -250,11 +250,13 @@ extension GameEngine {
         if simd_length(fwd) < 1e-4 { fwd = pot.heading }
         fwd = simd_normalize(fwd)
         let right = simd_normalize(simd_cross(fwd, up))
-        let move = fwd * potStick.y + right * potStick.x
+        var move = fwd * potStick.y + right * potStick.x
+        if let walkTo = moonRockApproach() { move = walkTo }        // walking over to a rock he was asked to pick up
         let face: DVec3? = potFirstPerson ? fwd : nil
         PotWalker.waveClock = (tsrMode ? tsr?.waveClock : nil) ?? simTime        // float on the waves that are drawn
         pot.step(dt: dt, move: move, jetOn: potUp, down: potDown, jump: potJumpRequest, faceDir: face, moon: moonNow, sun: sunWorld)
         potJumpRequest = false
+        stepMoonRocks(dt, moon: moonNow)                              // Moon rocks he kicks, rolls, picks up (GameEngine+MoonRocks)
         // the jetpack's exhaust is steam: clear while hot, it condenses into a white cloud a metre or so below the
         // nozzles and drifts away (Earth only: in vacuum it just flashes off)
         if pot.jet > 0.05 && pot.realm == .earth && !pot.inWater {
@@ -392,6 +394,7 @@ extension GameEngine {
             return Vec4(Float(rel.x), Float(rel.z), Float(pot.time - r.1), Float(r.2))
         }
         f.potHelmet = Vec4(((pot.position + pot.up * 1.17 + pot.heading * 0.03) - cam).float, pot.underwater ? 1 : 0)
+        moonRockFrame(into: &f, cam: cam)
         // boot prints near the camera (nearest 60), Moon prints carried round with its body frame
         let ecW = GameEngine.earthCentreWorld
         let mfr: MoonTerrain.Frame? = lastMoonWorld.map { MoonTerrain.frame(moon: $0, earth: ecW) }

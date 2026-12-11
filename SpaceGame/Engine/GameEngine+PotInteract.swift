@@ -1,6 +1,6 @@
 // GameEngine+PotInteract.swift — things you do with Pot by tapping while exploring: tap his helmet and he lowers his
-// gold sun visor with his hands (tap again: he lifts it). Kept apart from the exploring code so more interactions
-// (picking things up) can live here.
+// gold sun visor with his hands (tap again: he lifts it). On the Moon, tap a small rock and he picks it up (tap it
+// again: he tosses it; GameEngine+MoonRocks).
 // Depends on: PotWalker (Engine/Pot.swift), PotGear (helmet layout), Camera rays.
 
 import Foundation
@@ -24,7 +24,7 @@ extension GameEngine {
         let b = simd_dot(oc, ray.direction)
         let c = simd_dot(oc, oc) - r * r
         let disc = b * b - c
-        guard disc >= 0, -b + disc.squareRoot() > 0 else { return false }
+        guard disc >= 0, -b + disc.squareRoot() > 0 else { return moonRockTap(ray) }   // a rock to pick up or toss
         pot.toggleVisor()
         UIFeedback.play(.select)
         return true

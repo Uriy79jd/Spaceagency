@@ -57,6 +57,12 @@ final class PotWalker {
     var visorFrom = PotGear.visorUpAngle, visorTo = PotGear.visorUpAngle
     /// His suit lights (helmet EVA lights and shoulder floodlights) are on: set by the engine at night / under water.
     var lightsOn = false
+    /// Hands on something (GameEngine+MoonRocks: rolling a boulder, picking up or carrying a rock): both hands reach for
+    /// these points in his own frame (x right, y up, z forward, feet at the origin), blended in by handBlend.
+    var handBlend = 0.0
+    var handL = Vec3(-0.15, 0.85, 0.4), handR = Vec3(0.15, 0.85, 0.4)
+    var crouch = 0.0                    // 0 standing … 1 crouched down to the ground (picking a rock up)
+    var pushLean = 0.0                  // 0 … 1 leaning into a rock he rolls
 
     static let radius = 0.30
     static let height = 1.44                // to the top of his helmet bubble
@@ -416,7 +422,7 @@ final class PotWalker {
             let fr = MoonTerrain.frame(moon: m, earth: ec)
             var local = fr.toBody(p - m)
             var r = simd_length(local)
-            var support = r < mR + 3_000 ? MoonTerrain.supportRadius(local) : mR
+            var support = r < mR + 3_000 ? MoonRockField.shared.supportRadius(local) : mR   // loose rocks where they are now
             if onGround && support - r > PotWalker.stepUp {
                 // a boulder face too tall to step onto: rock is solid — he stops against it (jump or jet over it)
                 let hor = p - position - up * simd_dot(p - position, up)
@@ -424,7 +430,7 @@ final class PotWalker {
                 velocity = up * simd_dot(velocity, up)
                 local = fr.toBody(p - m)
                 r = simd_length(local)
-                support = r < mR + 3_000 ? MoonTerrain.supportRadius(local) : mR
+                support = r < mR + 3_000 ? MoonRockField.shared.supportRadius(local) : mR
             }
             let nl = local / max(r, 1)
             n = fr.toWorld(nl)
@@ -589,13 +595,14 @@ final class PotWalker {
         // swimming: tipped forward into the water when moving (upright, treading water, when still)
         let tS = Float(time)
         let hSpeed = Float(min(simd_length(velocity - up * simd_dot(velocity, up)) / 1.2, 1))
-        let lean: Float = (0.06 * walk + 0.16 * run) * (1 - sw) + sw * (0.2 + 1.05 * hSpeed)
+        let cr = Float(crouch), pl = Float(pushLean)
+        let lean: Float = (0.06 * walk + 0.16 * run) * (1 - sw) + sw * (0.2 + 1.05 * hSpeed) + 0.42 * cr + 0.3 * pl
         let rock: Float = 0.05 * walk * sinf(ph) * (1 - run * 0.6)
         // in the air he pitches and banks about his middle (~0.7 m up): belly-down in free fall, leaning into jetpack
         // flight (more speed, more lean), rolled into turns
         let pitchAir: Float = (sd * 1.35 + Float(flyLean) * (1 - sd)) * (1 - sw)
         let bankA: Float = Float(bank) * (1 - sw)
-        let body = T(0, bob, 0) * T(0, 0.7, 0) * Rz(bankA) * Rx(pitchAir) * T(0, -0.7, 0)
+        let body = T(0, bob - 0.2 * cr, 0) * T(0, 0.7, 0) * Rz(bankA) * Rx(pitchAir) * T(0, -0.7, 0)
             * Rz(rock) * Rx(lean)
         pose[0] = body * T(0, 0.5, 0) * S(1, breathe, 1) * T(0, -0.5, 0)        // torso breathes about the hips
         // the hard gear on his back and chest (jetpack, tanks, nozzles, harness, life-support pack, hoses) is rigid: it
@@ -616,6 +623,8 @@ final class PotWalker {
             knee += (0.2 + 0.07 * sinf(tS * 1.7 + phase * 0.7 + 0.8) - knee) * flyN * (1 - sw)
             hip += (0.25 + 0.07 * sinf(tS * 2.3 + phase) - hip) * sd
             knee += (0.95 + 0.12 * sinf(tS * 2.9 + phase) - knee) * sd
+            hip += -0.85 * cr - 0.3 * pl * (1 - cr)                    // crouching / leaning into a push
+            knee += 1.5 * cr + 0.25 * pl * (1 - cr)
             let spread: Float = 0.05 + 0.3 * sd + 0.05 * flyN
             let thigh = body * T(side * 0.115, 0.58, 0) * Rz(side * spread) * Rx(hip)
             let shin = thigh * T(0, -0.24, 0) * Rx(knee)
@@ -671,18 +680,17 @@ final class PotWalker {
             // for the visor's edge and pull it down
             let reachFade: Float = visorDown ? 1 : 1 - PotWalker.smooth(PotGear.reachAngle, PotGear.reachAngle - 0.25, vAng)
             let hbS = hb * reachFade
-            if hbS > 0.001 {
-                // two-bone IK (upper arm 0.22 m, forearm to the wrist 0.215 m) in his body frame, elbows out to the side
+            // two-bone IK (upper arm 0.22 m, forearm to the wrist 0.215 m) in his body frame toward wrist target w
+            func twoBone(_ w: Vec3, pole: Vec3) -> (float3x3, Float) {
                 let l1: Float = 0.22, l2: Float = 0.215
-                let w = PotGear.visorGrip(angle: max(vAng, PotGear.reachAngle), side: side, lift: L(1.17))
                 var dv = w - shoulder
                 var d = simd_length(dv)
                 dv /= max(d, 1e-4)
                 d = min(max(d, abs(l1 - l2) + 0.01), l1 + l2 - 0.002)
                 let along = (l1 * l1 - l2 * l2 + d * d) / (2 * d)
                 let hgt = (max(l1 * l1 - along * along, 0)).squareRoot()
-                let pv = simd_normalize(PotGear.elbowPole * Vec3(side, 1, 1))
-                let pp = simd_normalize(pv - dv * simd_dot(pv, dv))
+                let pv = simd_normalize(pole)
+                let pp = simd_normalize(pv - dv * simd_dot(pv, dv) + Vec3(0, 0, 1e-5))
                 let e = shoulder + dv * along + pp * hgt
                 let wrist = shoulder + dv * d
                 let yL = -(e - shoulder) / l1
@@ -690,12 +698,27 @@ final class PotWalker {
                 var zL = fdir - yL * simd_dot(fdir, yL)
                 zL = simd_length(zL) > 1e-4 ? simd_normalize(zL) : Vec3(0, 0, 1)
                 let xL = simd_cross(yL, zL)
-                let ik = float3x3(columns: (xL, yL, zL))
-                let elbowIK = atan2f(-simd_dot(fdir, zL), simd_dot(fdir, -yL))
+                return (float3x3(columns: (xL, yL, zL)), atan2f(-simd_dot(fdir, zL), simd_dot(fdir, -yL)))
+            }
+            if hbS > 0.001 {
+                // elbows out to the side, clear of the helmet, the neck ring and the chest
+                let w = PotGear.visorGrip(angle: max(vAng, PotGear.reachAngle), side: side, lift: L(1.17))
+                let (ik, elbowIK) = twoBone(w, pole: PotGear.elbowPole * Vec3(side, 1, 1))
                 let q = simd_slerp(simd_quatf(rot3(upperL)), simd_quatf(ik), hbS)
                 upperL = float4x4(translation: shoulder) * float4x4(q)
                 elbow += (elbowIK - elbow) * hbS
                 foreZ *= 1 - hbS
+            }
+            // hands on a rock (rolling one, picking one up, carrying it): the targets are in his own frame, so they
+            // stay put on the rock while his body bobs and leans; elbows down and out
+            let hbH = Float(handBlend) * (1 - hbS)
+            if hbH > 0.001 {
+                let tw = body.inverse * Vec4(side < 0 ? handL : handR, 1)
+                let (ik, elbowIK) = twoBone(Vec3(tw.x, tw.y, tw.z), pole: Vec3(side * 0.7, -1, -0.35))
+                let q = simd_slerp(simd_quatf(rot3(upperL)), simd_quatf(ik), hbH)
+                upperL = float4x4(translation: shoulder) * float4x4(q)
+                elbow += (elbowIK - elbow) * hbH
+                foreZ *= 1 - hbH
             }
             let upper = body * upperL
             let fore = upper * T(0, -0.22, 0) * Rz(foreZ) * Rx(elbow)

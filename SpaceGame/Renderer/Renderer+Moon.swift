@@ -102,7 +102,7 @@ final class MoonGround {
             }
         }
         // boulders round him (rebuilt every 25 m)
-        if rockCentre == nil || simd_length(q * MoonTerrain.R - (rockCentre ?? .zero)) > 25 {
+        if rockCentre == nil || simd_length(q * MoonTerrain.R - (rockCentre ?? .zero)) > 25 || MoonRockField.shared.consumeRebuild() {
             buildRocks(around: q)
         }
     }
@@ -258,6 +258,7 @@ final class MoonGround {
         let base = a * MoonTerrain.R
         var rocks = MoonTerrain.rocks(near: q, radius: 45, small: true, big: false)
         rocks += MoonTerrain.rocks(near: q, radius: 140, small: false, big: true)
+        rocks.removeAll { MoonRockField.shared.isLoose($0.seed) }      // the ones Pot can move: Renderer+MoonRocks
         if rocks.isEmpty { return nil }
         let ico = icosphere()
         var md = MeshData()
