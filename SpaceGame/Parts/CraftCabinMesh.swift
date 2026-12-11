@@ -342,7 +342,7 @@ extension CraftMesh {
         feed.append(MeshBuilder.cylinder(radius: dr, height: h * 0.98, segments: 20), transform: float4x4(translation: Vec3(0, a + h * 0.49, 0)))
         var sy = yb + 2.0
         while sy < a + h - 0.5 {
-            for ang in [Float.pi, 0.5 * .pi, 1.5 * .pi] {
+            for ang in [Float.pi, Float.pi * 0.5, Float.pi * 1.5] {
                 feed.append(plate(Vec3(0, sy, 0), Vec3(cosf(ang) * ri, sy, sinf(ang) * ri), width: 0.06, thickness: 0.06))
             }
             sy += 3
