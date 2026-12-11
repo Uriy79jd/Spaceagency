@@ -390,7 +390,9 @@ final class PotWalker {
                 // air drag (terminal velocity ~55 m/s for a person; much higher in thin air up high)
                 let rho = exp(-max(altE, 0) / 8500)
                 let sp = simd_length(vH + up * vV)
-                let k = 0.0032 * rho * sp * dt
+                // in the skydive (no thrust) he streamlines into a steep dive: terminal speed ~88 m/s at sea level
+                // instead of ~55, and far faster up high where the air is thin
+                let k = (0.0032 - 0.00193 * skydive) * rho * sp * dt
                 vV /= 1 + k; vH /= 1 + k
             }
         }
@@ -691,8 +693,9 @@ final class PotWalker {
             let reachFade: Float = visorDown ? 1 : 1 - PotWalker.smooth(PotGear.reachAngle, PotGear.reachAngle - 0.25, vAng)
             let hbS = hb * reachFade
             // two-bone IK (upper arm 0.22 m, forearm to the wrist 0.215 m) in his body frame toward wrist target w
-            func twoBone(_ w: Vec3, pole: Vec3) -> (float3x3, Float) {
-                let l1: Float = 0.22, l2: Float = 0.215
+            func twoBone(_ w: Vec3, pole: Vec3, reach: Float = 0) -> (float3x3, Float) {
+                // reach > 0: the target is a point on the hand that far past the wrist, along the forearm
+                let l1: Float = 0.22, l2: Float = 0.215 + reach
                 var dv = w - shoulder
                 var d = simd_length(dv)
                 dv /= max(d, 1e-4)
@@ -713,7 +716,7 @@ final class PotWalker {
             if hbS > 0.001 {
                 // elbows out to the side, clear of the helmet, the neck ring and the chest
                 let w = PotGear.visorGrip(angle: max(vAng, PotGear.reachAngle), side: side, lift: L(1.17))
-                let (ik, elbowIK) = twoBone(w, pole: PotGear.elbowPole * Vec3(side, 1, 1))
+                let (ik, elbowIK) = twoBone(w, pole: PotGear.elbowPole * Vec3(side, 1, 1), reach: PotGear.fingerReach)
                 let q = simd_slerp(simd_quatf(rot3(upperL)), simd_quatf(ik), hbS)
                 upperL = float4x4(translation: shoulder) * float4x4(q)
                 elbow += (elbowIK - elbow) * hbS
@@ -748,7 +751,8 @@ final class PotWalker {
                 let eye = head * T(side * PotMesh.eyeOffset.x, PotMesh.eyeOffset.y, PotMesh.eyeOffset.z)
                 out.append((PotMesh.eye, eye))
                 // eyelid: a skin cap round the eye, rotated down over it to blink (rests up and back when open)
-                let lid: Float = -0.95 + 2.6 * Float(blink)
+                // in free fall his eyes go wide with the thrill (lids pulled further back)
+                let lid: Float = -0.95 - 0.3 * Float(skydive) + 2.6 * Float(blink)
                 out.append((PotMesh.eyelid, eye * Rx(lid)))
             }
             // the helmet: hard shell with its EVA lights over the bubble, the gold visor between them

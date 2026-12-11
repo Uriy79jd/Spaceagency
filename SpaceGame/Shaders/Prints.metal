@@ -12,8 +12,9 @@ struct PrintInst {
     float4 centre;     // xyz ankle point on the ground, camera-relative; w side (−1 / +1: the soles are handed)
     float4 fwd;        // xyz unit, along the boot (toe); w strength 0…1 (fading)
     float4 up;         // xyz unit ground normal; w kind: 0 dry sand, 1 lunar regolith, 2 wet sand,
-                       //   3 lunar regolith over polar ice (frost in the floor), 4 jetpack scour (a shallow dish, Moon)
-    float4 misc;       // x depth (m), y seed, z, w unused
+                       //   3 lunar regolith over polar ice (frost in the floor), 4 jetpack scour (a shallow dish, Moon),
+                       //   5 the hollow a moved rock leaves where it sat, 6 a stretch of a pushed / rolled rock's drag track
+    float4 misc;       // x depth (m), y seed, z rock marks: radius (5) / half-length (6), w half-width (m)
 };
 
 struct PrintOut {
@@ -31,10 +32,21 @@ vertex PrintOut printVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     uint c = kBoxIdx[vid];
     float3 up = p.up.xyz, fw = p.fwd.xyz;
     float3 ac = normalize(cross(up, fw));                 // right-handed (across, up, along): winding stays outward
-    bool scour = p.up.w > 3.5;
+    bool scour = p.up.w > 3.5 && p.up.w < 4.5;
     float x = (c & 1u) ? (scour ? 1.7 : 0.12) : (scour ? -1.7 : -0.12);
     float y = (c & 2u) ? (scour ? 0.5 : 0.08) : (scour ? -0.5 : -0.08);
     float z = (c & 4u) ? (scour ? 1.7 : 0.24) : (scour ? -1.7 : -0.13);
+    if (p.up.w > 4.5) {
+        // rock marks: a box round the hollow / the track stretch, with room for the heaped rim
+        float R = max(p.misc.z, 0.02), W = max(p.misc.w, 0.02);
+        bool hollow = p.up.w < 5.5;
+        float ex = hollow ? 1.6 * R : 1.8 * W;
+        float ez = hollow ? 1.6 * R : R + 1.8 * W;
+        float ey = max(0.15, hollow ? 0.6 * R : 0.6 * W) + 0.1;
+        x = (c & 1u) ? ex : -ex;
+        y = (c & 2u) ? ey : -ey;
+        z = (c & 4u) ? ez : -ez;
+    }
     float3 w = p.centre.xyz + ac * x + up * y + fw * z;
     PrintOut o;
     o.position = f.viewProj * float4(w, 1.0);
@@ -101,7 +113,34 @@ inline float scourH(float2 q, float D, float seed) {
     return h;
 }
 
-inline float printHeight(float2 q, float side, float D, float kind, float seed) {
+/// The hollow a rock leaves where it sat: a round dish its own size (R), as deep as it was sunk in the dust, its floor
+/// smooth and packed where the rock pressed it, a low rim of dust that had been heaped against it.
+inline float hollowH(float2 q, float D, float R, float seed) {
+    float a = atan2(q.y, q.x);
+    float Rr = R * (1.0 + 0.08 * sin(a * 2.0 + seed * 7.0) + 0.05 * sin(a * 5.0 + seed * 3.0));   // a rock's outline
+    float r = length(q) / Rr;
+    float bowl = 1.0 - smoothstep(0.25, 1.0, r);
+    bowl = bowl * bowl * (3.0 - 2.0 * bowl);
+    float zl = (r - 1.12) / 0.2;
+    return -D * bowl + D * 0.25 * exp(-zl * zl);
+}
+
+/// A stretch of a rock's drag track (half-length L along q.y, half-width W): a rounded groove ploughed through the
+/// dust, combed by lines along it where the rock's lumps dragged, the dust pushed aside into low berms.
+inline float furrowH(float2 q, float D, float L, float W, float seed) {
+    float dz = max(abs(q.y) - L, 0.0);
+    float d = length(float2(q.x, dz)) / W;
+    float groove = 1.0 - smoothstep(0.35, 1.0, d);
+    groove = groove * groove * (3.0 - 2.0 * groove);
+    float comb = 0.5 + 0.5 * sin(q.x / W * 9.0 + seed * 5.0);
+    float h = -D * groove * (1.0 - 0.3 * comb * smoothstep(0.1, 0.6, 1.0 - d));
+    float zb = (d - 1.2) / 0.3;
+    return h + D * 0.35 * exp(-zb * zb);
+}
+
+inline float printHeight(float2 q, float side, float D, float kind, float seed, float4 misc) {
+    if (kind > 5.5) return furrowH(q, D, misc.z, misc.w, seed);
+    if (kind > 4.5) return hollowH(q, D, misc.z, seed);
     return kind > 3.5 ? scourH(q, D, seed) : printH(q, side, D, kind);
 }
 
@@ -124,17 +163,26 @@ fragment float4 printFragment(PrintOut in [[stage_in]],
     float hz = dot(rel, up);
     // only the ground itself: not his boot standing in the print, not anything above or below
     float side = p.centre.w, D = p.misc.x, kind = p.up.w, seed = p.misc.y;
-    bool scour = kind > 3.5;
+    bool scour = kind > 3.5 && kind < 4.5;
+    bool rockMark = kind > 4.5;
+    float mR = max(p.misc.z, 0.02), mW = max(p.misc.w, 0.02);
     float onGround = 1.0 - (scour ? smoothstep(0.30, 0.45, abs(hz)) : smoothstep(0.03, 0.06, abs(hz)));
     float edge = scour ? 1.0 - smoothstep(1.45, 1.65, length(q))
                        : (1.0 - smoothstep(0.09, 0.115, abs(q.x))) * (1.0 - smoothstep(0.2, 0.235, q.y)) * smoothstep(-0.125, -0.1, q.y);
+    if (rockMark) {
+        // the ground only (the dust's own bumps under a big rock's mark: allow a little more height), out to the rim
+        float tol = 0.05 + 0.12 * (kind < 5.5 ? mR : mW);
+        onGround = 1.0 - smoothstep(tol, tol * 1.8, abs(hz));
+        edge = kind < 5.5 ? 1.0 - smoothstep(1.35 * mR, 1.55 * mR, length(q))
+                          : 1.0 - smoothstep(1.5, 1.75, length(float2(q.x, max(abs(q.y) - mR, 0.0))) / mW);
+    }
     float k = p.fwd.w * onGround * edge;
     if (k < 0.004) return float4(1.0);
     // slope of the print's height field → the shaded normal
-    const float e = scour ? 0.02 : 0.0025;
-    float h0 = printHeight(q, side, D, kind, seed);
-    float hx = (printHeight(q + float2(e, 0.0), side, D, kind, seed) - printHeight(q - float2(e, 0.0), side, D, kind, seed)) / (2.0 * e);
-    float hy = (printHeight(q + float2(0.0, e), side, D, kind, seed) - printHeight(q - float2(0.0, e), side, D, kind, seed)) / (2.0 * e);
+    const float e = scour ? 0.02 : (rockMark ? clamp(0.06 * (kind < 5.5 ? mR : mW), 0.003, 0.03) : 0.0025);
+    float h0 = printHeight(q, side, D, kind, seed, p.misc);
+    float hx = (printHeight(q + float2(e, 0.0), side, D, kind, seed, p.misc) - printHeight(q - float2(e, 0.0), side, D, kind, seed, p.misc)) / (2.0 * e);
+    float hy = (printHeight(q + float2(0.0, e), side, D, kind, seed, p.misc) - printHeight(q - float2(0.0, e), side, D, kind, seed, p.misc)) / (2.0 * e);
     float3 n = normalize(up - ac * hx - fw * hy);
     float3 L = normalize(f.lightDir.xyz);
     float nl0 = dot(up, L);
@@ -154,8 +202,8 @@ fragment float4 printFragment(PrintOut in [[stage_in]],
         float2 dir = Lt / lt;
         float rise = max(nl0, 0.0) / lt;                  // height gained per metre toward the light
         for (int i = 1; i <= 5; i++) {
-            float s = (0.008 * float(i * i) * 0.6 + 0.004) * (scour ? 8.0 : 1.0);
-            float hs = printHeight(q + dir * s, side, D, kind, seed);
+            float s = (0.008 * float(i * i) * 0.6 + 0.004) * (scour ? 8.0 : (rockMark ? max(6.0 * (kind < 5.5 ? mR : mW), 1.0) : 1.0));
+            float hs = printHeight(q + dir * s, side, D, kind, seed, p.misc);
             vis *= 1.0 - smoothstep(0.0, 0.0025, hs - (h0 + s * rise));
         }
     }

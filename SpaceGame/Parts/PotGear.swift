@@ -17,26 +17,35 @@ enum PotGear {
     static let helmetCentre = Vec3(0, 1.17, 0.02)
     static let shellR: Float = 0.293, shellInner: Float = 0.284
     static let visorR: Float = 0.2775               // between the bubble (0.27) and the shell (0.284): it slides under the shell
-    static let visorHalf: Float = 0.95              // angular radius of the visor (rad)
     static let faceDir = simd_normalize(Vec3(0, -0.15, 0.99))
     static let faceOpen: Float = 1.25               // the shell's face opening (angle from faceDir, rad)
     static let shellLowestY: Float = -0.55          // the shell's bottom edge (direction y): just above the neck ring
-    /// Visor angles (rotation about the helmet's x axis): lowered over the face (its lower edge just above the neck
-    /// ring), raised up under the shell.
-    static let visorDownAngle: Float = -0.36, visorUpAngle: Float = -1.35
-    /// Where his hands hold the visor: its lower edge either side of the pull tab (azimuth from the bottom, rad). The
-    /// IK target is his wrist, `wristOut` m out from the visor along the radius, so the mitten's fingers reach the
-    /// grip. His short arms reach it from the lowered position up to `reachAngle`; past that the visor slides on by
-    /// itself. (Checked against the sculpted sleeves, 7.3 / 6.3 cm radius, the shell, the neck ring and the torso:
-    /// clear all the way, elbows out to the sides and a little down.)
-    static let gripPhi: Float = 0.5, wristOut: Float = 0.15, reachAngle: Float = -0.6
+    /// The visor is shaped like the shell's face opening and a little bigger (`visorHalf` round faceDir), cut off
+    /// at the bottom where the glass meets the neck ring (`visorBottomY`, direction y). Lowered (angle 0) it covers
+    /// the whole opening, the glass to the neck ring and a few degrees past the rim at the sides. Raised it turns up
+    /// and over about the helmet's x axis until it is entirely under the shell (the two cones are then more than
+    /// visorHalf + faceOpen apart, so no part of it shows in the opening). Angles: rotation about the helmet's x axis.
+    static let visorHalf: Float = 1.29
+    static let visorBottomY: Float = -0.60
+    static let visorDownAngle: Float = 0, visorUpAngle: Float = -2.58
+    /// Where his hands hold the visor: the two grip tabs on its lower edge either side of the pull tab (`gripX`, the
+    /// direction's x, lowered frame). The IK reaches with the whole hand, the fingers' middle (`fingerReach` m along
+    /// the forearm past the wrist) onto the tab, so his gloves close on it instead of stopping short in the air. His
+    /// short arms reach it from the lowered position up to `reachAngle`; past that the visor slides on by itself.
+    static let gripX: Float = 0.40, fingerReach: Float = 0.135, reachAngle: Float = -0.6
+    static let wristOut: Float = 0.006
     static let elbowPole = Vec3(1, -0.8, 0)
 
-    /// The wrist target in Pot's body frame for the visor at `angle`, `side` −1 left / +1 right.
+    /// A point on the visor's lower edge (lowered frame, unit direction) at x = `x`.
+    static func visorEdge(x: Float) -> Vec3 {
+        let y = visorBottomY
+        let z = (max(1 - x * x - y * y, 0)).squareRoot()
+        return Vec3(x, y, z)
+    }
+
+    /// The grip tab his fingers hold, in Pot's body frame, for the visor at `angle`, `side` −1 left / +1 right.
     static func visorGrip(angle: Float, side: Float, lift: Float = 0) -> Vec3 {
-        let s = sinf(visorHalf)
-        let dir = Vec3(side * s * sinf(gripPhi), -s * cosf(gripPhi), cosf(visorHalf))
-        let loc = dir * (visorR + 0.006 + wristOut)
+        let loc = visorEdge(x: side * gripX) * (visorR + 0.006 + wristOut)
         let c = cosf(angle), sn = sinf(angle)
         let r = Vec3(loc.x, loc.y * c - loc.z * sn, loc.y * sn + loc.z * c)
         return helmetCentre + Vec3(0, lift, 0) + r
@@ -172,18 +181,66 @@ enum PotGear {
         return m
     }
 
-    /// Gold sun visor (helmet frame, pole along +z, posed by a rotation about x): a spherical cap with a rolled
-    /// edge, a pull tab at the bottom and the two grip tabs his gloves hold.
+    /// Gold sun visor (helmet frame, as lowered; posed by a rotation about x): the face opening's shape a little
+    /// bigger, cut off at the neck ring, with a rolled lower edge, a pull tab at the bottom and the two grip tabs his
+    /// gloves hold.
     static func visor() -> MeshData {
         var m = MeshData()
-        let cap = PotMesh.cap(radius: visorR, maxAngle: visorHalf, rings: 14, segments: 56)
-        m.append(cap, transform: float4x4(rotationAxis: Vec3(1, 0, 0), angle: .pi / 2))
-        let s = sinf(visorHalf), c = cosf(visorHalf)
-        for (phi, size) in [(Float(0), Vec3(0.05, 0.016, 0.012)), (gripPhi, Vec3(0.03, 0.022, 0.014)), (-gripPhi, Vec3(0.03, 0.022, 0.014))] {
-            let d = Vec3(s * sinf(phi), -s * cosf(phi), c)
+        // polar grid round faceDir: φ = 0 at the bottom, θ out to visorHalf or to the cut at the bottom
+        let ax = faceDir
+        let ex = Vec3(1, 0, 0)
+        let eDown = simd_normalize(Vec3(0, -1, 0) - ax * simd_dot(Vec3(0, -1, 0), ax))
+        func dir(_ th: Float, _ ph: Float) -> Vec3 { ax * cosf(th) + (eDown * cosf(ph) + ex * sinf(ph)) * sinf(th) }
+        let seg = 96
+        var thMax: [Float] = []
+        for j in 0...seg {
+            let ph = Float(j) / Float(seg) * 2 * .pi
+            var t = visorHalf
+            let steps = 260
+            for k in 1...steps {
+                let th = visorHalf * Float(k) / Float(steps)
+                if dir(th, ph).y < visorBottomY { t = visorHalf * Float(k - 1) / Float(steps); break }
+            }
+            thMax.append(t)
+        }
+        func edge(_ u: Float) -> Float {
+            let x = u * Float(seg)
+            let j = min(Int(x), seg - 1)
+            let f = x - Float(j)
+            return thMax[j] * (1 - f) + thMax[j + 1] * f
+        }
+        let dirFn: (Float, Float) -> Vec3 = { u, v in dir(edge(u) * v, u * 2 * .pi) }
+        spherePatch(&m, cols: seg, rows: 18, radius: visorR, inward: false, dir: dirFn)
+        // rolled edge: a thin bead round the rim, so the visor reads as a solid piece and not a paper-thin sheet
+        let base = UInt32(m.vertices.count)
+        let lip = 6, hr: Float = 0.0035
+        for j in 0...seg {
+            let u = Float(j) / Float(seg)
+            let th = edge(u), ph = u * 2 * .pi
+            let d = dir(th, ph)
+            let outward = simd_normalize(dir(th + 0.01, ph) - d)
+            for k in 0...lip {
+                let a = Float(k) / Float(lip) * 2 * .pi
+                let n = d * cosf(a) + outward * sinf(a)
+                let p = d * visorR + n * hr
+                m.vertices.append(Vertex(position: Vec4(p, 1), normal: Vec4(n, 0), uv: Vec4(p, 0)))
+            }
+        }
+        let start = m.indices.count
+        let w = UInt32(lip + 1)
+        for j in 0..<seg {
+            for k in 0..<lip {
+                let a = base + UInt32(j) * w + UInt32(k)
+                m.indices += [a, a + 1, a + w, a + w, a + 1, a + w + 1]
+            }
+        }
+        orient(&m, from: start)
+        // the pull tab in the middle of the lower edge and the two grip tabs either side
+        for (x, size) in [(Float(0), Vec3(0.05, 0.016, 0.012)), (gripX, Vec3(0.03, 0.022, 0.014)), (-gripX, Vec3(0.03, 0.022, 0.014))] {
+            let d = simd_normalize(visorEdge(x: x) + Vec3(0, 0.03, 0))
             let p = d * (visorR + 0.006)
             // the tab lies on the visor surface: x along the edge, z out of the surface
-            let tz = d, tx = simd_normalize(simd_cross(Vec3(0, 0, 1), d) + Vec3(1e-4, 0, 0))
+            let tz = d, tx = simd_normalize(simd_cross(Vec3(0, 1, 0), d) + Vec3(1e-4, 0, 0))
             let ty = simd_cross(tz, tx)
             let rot = float4x4(columns: (Vec4(tx, 0), Vec4(ty, 0), Vec4(tz, 0), Vec4(p, 1)))
             m.append(MeshBuilder.box(size: size), transform: rot)

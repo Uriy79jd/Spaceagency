@@ -11,8 +11,11 @@ extension GameEngine {
     /// A tap in the 3D view while exploring. Returns true if it did something.
     @discardableResult
     func exploreTap(at p: CGPoint) -> Bool {
-        guard explore != nil, !potFirstPerson else { return false }
+        guard explore != nil else { return false }
         let ray = camera.ray(at: p, viewSize: viewSize)
+        // carrying a rock: any tap throws it (checked before the helmet, which sits just above the rock in his arms)
+        if let pk = MoonRockField.shared.pick, pk.phase == .carry { return moonRockTap(ray) }
+        if potFirstPerson { return moonRockTap(ray) }
         // the helmet's centre in the world, as he is posed now (leaning, banking, bobbing)
         let body = pot.pose(firstPerson: false).body
         let hc = body * Vec4(PotGear.helmetCentre, 1)

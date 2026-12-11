@@ -7,6 +7,7 @@
 //   mid and big (0.22 … 1.2 m)     pushed: he leans in and rolls it ahead of him, slower the bigger it is
 //   radius ≤ 0.25 m                picked up with a tap: he walks over, crouches, lifts it in both hands; tap it again
 //                                  and he tosses it
+//   moving one leaves a hollow where it sat and a drag track behind it in the dust (groundMarks)
 //   bigger than 1.2 m              fixed in the ground, as before
 // Everything here is in the Moon's body frame (from its centre, metres), like MoonTerrain.
 // Pure math: Foundation + simd. Depends on: MoonTerrain (rocks, sample, supportRadius's formula).
@@ -47,13 +48,14 @@ final class MoonRockField {
     private var lastScan = DVec3(1e9, 0, 0)
 
     // Pot's hands (GameEngine+MoonRocks): the rock he is walking over to pick up / crouching for / carrying
-    enum Pick { case approach, crouch, carry }
+    enum Pick { case approach, crouch, carry, toss }
     var pick: (seed: UInt32, phase: Pick, t: Double)? = nil
     var rng: UInt32 = 0x9E37_79B9
     var pushBlend = 0.0                 // his arms on a rock he is rolling (smoothed)
     var pushTarget: DVec3? = nil        // that rock's centre (body frame)
     var pushRadius = 0.5
     var heldRel = simd_quatd(angle: 0, axis: DVec3(0, 1, 0))   // the carried rock's turn relative to Pot
+    var tossDir = DVec3(0, 0, 1)      // body frame, along the ground: where a tap sends the carried rock
     var grabFrom = DVec3.zero           // where (his frame) the rock lay when his hands closed on it
 
     // MARK: asked by the Moon's rock mesh (background queue)
@@ -89,6 +91,8 @@ final class MoonRockField {
         pick = nil
         pushBlend = 0
         pushTarget = nil
+        groundMarks.removeAll()
+        trackFrom.removeAll()
     }
 
     // MARK: shape (the same random draws, in the same order, as the Moon's rock mesh)
@@ -146,6 +150,45 @@ final class MoonRockField {
     var dustEvents: [(at: DVec3, up: DVec3, forward: DVec3, strength: Double, count: Int)] = []
     private var dustAcc: [UInt32: Double] = [:]
 
+    /// Marks the rocks leave in the regolith this step (body frame), for the ground decals (GameEngine+MoonRocks →
+    /// potPrints): `hollow` where a rock sat before it first moved (round, its own footprint, as deep as it was sunk
+    /// in), `furrow` a stretch of drag track behind a rock pushed or rolled along the ground (from `from` to `to`).
+    enum MarkKind { case hollow, furrow }
+    var groundMarks: [(kind: MarkKind, from: DVec3, to: DVec3, up: DVec3, width: Double, depth: Double)] = []
+    private var trackFrom: [UInt32: DVec3] = [:]
+
+    /// The rock's half-width on the ground (its footprint radius).
+    private func footprint(_ r: Rock) -> Double { r.radius * max(r.shape.x, r.shape.z) * 0.9 }
+
+    /// The first time a rock leaves the place MoonTerrain put it: a hollow there, the size of its footprint.
+    private func markMoved(_ r: inout Rock) {
+        if r.moved { return }
+        r.moved = true
+        let n = simd_normalize(r.restCentre)
+        let g = n * groundRadius(n)
+        let fp = footprint(r)
+        let sunk = max(restHover(r) - r.hover, 0)
+        groundMarks.append((kind: .hollow, from: g, to: g, up: n, width: fp, depth: min(max(sunk * 0.8, 0.03), 0.25, fp * 0.45)))
+        trackFrom[r.seed] = g
+    }
+
+    /// A rock moving along the ground: lay its drag track in short straight stretches as it goes.
+    private func trackFurrow(_ r: Rock) {
+        let n = simd_normalize(r.pos)
+        let g = n * groundRadius(n)
+        guard let from = trackFrom[r.seed] else { trackFrom[r.seed] = g; return }
+        let seg = simd_length(g - from)
+        let fp = footprint(r)
+        if seg >= max(0.25, min(fp * 0.8, 0.6)) {
+            // a groove about half the rock's width, shallower than its hollow; small rocks only scratch the dust
+            groundMarks.append((kind: .furrow, from: from, to: g, up: n, width: max(fp * 0.55, 0.04),
+                                depth: min(0.012 + 0.08 * r.radius, 0.09)))
+            trackFrom[r.seed] = g
+        } else if seg > 3 {
+            trackFrom[r.seed] = g
+        }
+    }
+
     func step(dt: Double) {
         for k in Array(rocks.keys) {
             guard var r = rocks[k], r.state == .moving else { continue }
@@ -172,7 +215,9 @@ final class MoonRockField {
                 }
                 onGround = true
             }
+            if !onGround && rr > floorR + 0.05 { trackFrom[k] = nil }
             if onGround {
+                trackFurrow(r)
                 var vt = r.vel - n * simd_dot(r.vel, n)
                 vt *= exp(-dt * (r.radius < MoonRockField.kickMax ? 2.2 : 4.0))   // dust drags it to a stop
                 r.vel = vt + n * max(simd_dot(r.vel, n), 0)
@@ -232,7 +277,9 @@ final class MoonRockField {
                 let side = simd_normalize(simd_cross(up, dir))
                 r.vel = vh * (1.2 + 0.5 * rnd()) + dir * 0.3 + side * (rnd() - 0.5) * 0.6 * speed + up * (0.5 + 0.7 * rnd()) * min(speed, 2.5) * 0.6
                 r.spin = DVec3(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5) * 14
-                r.state = .moving; r.moved = true; r.cooldown = 0.35
+                markMoved(&r)
+                trackFrom[r.seed] = nil                                   // it flies off: no drag track from here
+                r.state = .moving; r.cooldown = 0.35
                 rocks[k] = r
             } else {
                 // walking into a bigger rock: he leans on it and rolls it ahead of him, slower the bigger it is
@@ -252,7 +299,8 @@ final class MoonRockField {
                     let rollR = max(r.radius * r.shape.y, 0.05)
                     let axis = simd_normalize(simd_cross(n, dir) + DVec3(1e-9, 0, 0))
                     r.rot = simd_normalize(simd_quatd(angle: s / rollR, axis: axis) * r.rot)
-                    r.moved = true
+                    markMoved(&r)
+                    trackFurrow(r)
                     rocks[k] = r
                     if r.radius >= 0.3 { pushing = (r.seed, r.pos, r.radius) }
                 }
@@ -270,7 +318,8 @@ final class MoonRockField {
         r.pos = centre
         r.state = .held
         r.vel = .zero; r.spin = .zero
-        r.moved = true
+        markMoved(&r)
+        trackFrom[seed] = nil
         r.hover = restHover(r)
         if let q = rotationFollow { r.rot = q }
         rocks[seed] = r

@@ -48,7 +48,8 @@ extension Renderer {
             guard let m = mesh else { continue }
             let two = potTwoSided[id]
             if two && !shadowPass { enc.setCullMode(.none) }
-            drawMesh(enc, m, model: model)
+            // the head carries his free-fall grin (PBR.metal kind 21, extra.z)
+            drawMesh(enc, m, model: model, extraZW: id == PotMesh.head ? SIMD2(fs.potThrill, 0) : .zero)
             if two && !shadowPass { enc.setCullMode(.back) }
         }
     }

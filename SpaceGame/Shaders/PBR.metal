@@ -778,21 +778,41 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         c *= 0.93 + 0.1 * vnoise3(lp * 90.0);
         float rough = 0.5;
         if (in.uv.w > 0.5 && in.uv.w < 1.5) {
+            float thrill = clamp(d.extra.z, 0.0, 1.0);         // the head's draw: extra.z = free-fall grin (Renderer+Pot)
             lp *= 1.22 / 1.30;                                 // face layout drawn for the head at 1.22 × (sculpted at 1.30 ×)
             float mask = clamp((0.02 - lp.y) / 0.06, 0.0, 1.0) * clamp((lp.z - 0.02) / 0.07, 0.0, 1.0);
             c = mix(c, float3(0.88, 0.84, 0.56), mask * 0.85);
             for (int sd = -1; sd <= 1; sd += 2) {
                 float dc = length(lp - float3(float(sd) * 0.088, -0.04, 0.12));
-                c = mix(c, float3(0.96, 0.56, 0.46), pow(clamp(1.0 - dc / 0.032, 0.0, 1.0), 1.5) * 0.4);   // cheeks
+                c = mix(c, float3(0.96, 0.56, 0.46), pow(clamp(1.0 - dc / 0.032, 0.0, 1.0), 1.5) * (0.4 + 0.25 * thrill));   // cheeks
                 float dn = length(lp - float3(float(sd) * 0.012, -0.0073, 0.186));
                 c = mix(c, float3(0.16, 0.13, 0.08), 1.0 - smoothstep(0.003, 0.0055, dn));               // nostrils
             }
             float ym = -0.068 + 2.2 * lp.x * lp.x;                                     // the smile turns up
             float w = 0.0042 * (1.0 - 0.45 * smoothstep(0.03, 0.058, abs(lp.x)));
-            float sm = (1.0 - smoothstep(w * 0.6, w, abs(lp.y - ym))) * (1.0 - smoothstep(0.052, 0.06, abs(lp.x)))
-                     * smoothstep(0.06, 0.09, lp.z);
+            float front = smoothstep(0.06, 0.09, lp.z);
+            float sm = (1.0 - smoothstep(w * 0.6, w, abs(lp.y - ym))) * (1.0 - smoothstep(0.052, 0.06, abs(lp.x))) * front;
             c = mix(c, float3(0.20, 0.07, 0.06), sm);
             h -= sm * 0.0015;
+            // free fall (thrill 0…1, Engine/Pot skydive): the smile opens into a big wide grin, top teeth showing and
+            // the tongue at the bottom, the open mouth widest in the middle and closing at the turned-up corners
+            if (thrill > 0.01) {
+                float ax = abs(lp.x);
+                float half_ = 0.056;
+                float ytop = -0.0655 + 1.7 * lp.x * lp.x;
+                float shape = pow(clamp(1.0 - (ax / half_) * (ax / half_), 0.0, 1.0), 0.7);
+                float ybot = ytop - 0.026 * thrill * shape;
+                float edge = 0.0012;
+                float inMouth = smoothstep(ybot - edge, ybot + edge, lp.y) * (1.0 - smoothstep(ytop - edge, ytop + edge, lp.y))
+                              * (1.0 - smoothstep(half_ - 0.004, half_, ax)) * front;
+                float3 mc = float3(0.24, 0.04, 0.05);                                              // inside
+                float depthT = clamp((lp.y - ybot) / max(ytop - ybot, 1e-4), 0.0, 1.0);
+                mc = mix(float3(0.80, 0.36, 0.38), mc, smoothstep(0.18, 0.42, depthT) + smoothstep(0.03, 0.045, ax));  // tongue
+                mc = mix(mc, float3(0.97, 0.96, 0.92), smoothstep(0.80, 0.86, depthT));           // top teeth
+                c = mix(c, mc, inMouth);
+                h -= inMouth * 0.003 * (1.0 - depthT);
+                rough = mix(rough, 0.25, inMouth);
+            }
             rough = mix(rough, 0.38, mask);
         }
         m.albedo = c;

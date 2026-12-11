@@ -876,18 +876,24 @@ final class Renderer: NSObject, MTKViewDelegate {
             rp.colorAttachments[0].loadAction = .load
             rp.colorAttachments[0].storeAction = .store
             if let enc = cb.makeRenderCommandEncoder(descriptor: rp) {
-                var prints = Array(fs.potPrints.prefix(60))
+                let all = Array(fs.potPrints.prefix(180))
                 enc.setRenderPipelineState(pso)
                 enc.setFrontFacing(.counterClockwise)
                 enc.setCullMode(.front)                    // back faces only: each pixel once, camera inside or not
                 enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
-                let len = MemoryLayout<PrintInstance>.stride * prints.count
-                enc.setVertexBytes(&prints, length: len, index: 2)
-                enc.setFragmentBytes(&prints, length: len, index: 2)
                 enc.setFragmentTexture(depth, index: 0)
                 enc.setFragmentTexture(shadowMap, index: 1)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36, instanceCount: prints.count)
+                // in batches of 60 (setBytes stays under its 4 KB limit): boot prints plus the rocks' hollows and tracks
+                var start = 0
+                while start < all.count {
+                    var prints = Array(all[start..<min(start + 60, all.count)])
+                    let len = MemoryLayout<PrintInstance>.stride * prints.count
+                    enc.setVertexBytes(&prints, length: len, index: 2)
+                    enc.setFragmentBytes(&prints, length: len, index: 2)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36, instanceCount: prints.count)
+                    start += 60
+                }
                 enc.endEncoding()
             }
         }

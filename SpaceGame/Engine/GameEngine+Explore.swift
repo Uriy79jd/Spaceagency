@@ -43,10 +43,12 @@ struct PotPrint {
     var side: Double
     var born: Double          // Pot time
     var life: Double          // s
-    var kind: Float           // 0 dry sand, 1 regolith, 2 wet sand, 3 regolith over polar ice, 4 jet scour (Moon)
+    var kind: Float           // 0 dry sand, 1 regolith, 2 wet sand, 3 regolith over polar ice, 4 jet scour (Moon),
+                              // 5 hollow where a moved rock sat, 6 drag track of a pushed / rolled rock
     var depth: Float          // m
     var seed: Double
     var moon: Bool
+    var size: SIMD2<Float> = .zero   // rock marks (kinds 5 hollow, 6 drag track): x radius / half-length, y half-width (m)
 }
 
 extension GameEngine {
@@ -447,6 +449,7 @@ extension GameEngine {
         let pp = pot.pose(firstPerson: potFirstPerson)
         f.potParts = pp.parts.map { ($0.0, base * $0.1) }
         f.potBones = pp.bones
+        f.potThrill = Float(pot.skydive)
         if pot.realm == .moon, let m = lastMoonWorld, !moonDust.grains.isEmpty {
             f.crashSprites += moonDust.instances(cam: cam, moon: m, frame: MoonTerrain.frame(moon: m, earth: GameEngine.earthCentreWorld))
         }
@@ -456,7 +459,7 @@ extension GameEngine {
         }
         f.potHelmet = Vec4(((pot.position + pot.up * 1.17 + pot.heading * 0.03) - cam).float, pot.underwater ? 1 : 0)
         moonRockFrame(into: &f, cam: cam)
-        // boot prints near the camera (nearest 60), Moon prints carried round with its body frame
+        // boot prints and rock marks near the camera (nearest 180), Moon prints carried round with its body frame
         let ecW = GameEngine.earthCentreWorld
         let mfr: MoonTerrain.Frame? = lastMoonWorld.map { MoonTerrain.frame(moon: $0, earth: ecW) }
         var near: [(Double, PrintInstance)] = []
@@ -475,11 +478,11 @@ extension GameEngine {
             inst.centre = Vec4(rel.float, Float(pr.side))
             inst.fwd = Vec4(fw.float, Float(fade))
             inst.up = Vec4(upv.float, pr.kind)
-            inst.misc = Vec4(pr.depth, Float(pr.seed), 0, 0)
+            inst.misc = Vec4(pr.depth, Float(pr.seed), pr.size.x, pr.size.y)
             near.append((d2, inst))
         }
         near.sort { $0.0 < $1.0 }
-        f.potPrints = near.prefix(60).map { $0.1 }
+        f.potPrints = near.prefix(180).map { $0.1 }
         // trampled grass: where he stands, and his recent steps
         if pot.realm == .earth {
             var tr: [Vec4] = [Vec4(Float(pot.position.x), Float(pot.position.z), pot.onGround && !pot.inWater ? 1 : 0, 0.42)]

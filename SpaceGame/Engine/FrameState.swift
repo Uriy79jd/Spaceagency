@@ -189,10 +189,11 @@ struct FrameState {
     var moonCentre: DVec3? = nil
     // Pot, the explorer (Engine/Pot.swift → Renderer+Pot.swift): camera-relative model of each body part
     var potParts: [(Int, float4x4)] = []
+    var potThrill: Float = 0               // Pot's free-fall grin 0…1 (his skydive pose; PBR.metal kind 21)
     var potBones: [float4x4] = []          // Pot's suit skin matrices (his own frame; PotMesh.suit's draw carries the base)
     var moonSurface: MoonSurfaceFrame? = nil  // Pot near the Moon: its ground is meshed round him (Renderer+Moon)
     var potRipples: [Vec4] = []            // rings on the sea from Pot: camera-relative x, z, age (s), strength
-    var potPrints: [PrintInstance] = []    // his boot prints near the camera (Shaders/Prints.metal), ≤ 60
+    var potPrints: [PrintInstance] = []    // his boot prints near the camera (Shaders/Prints.metal) and rock marks, ≤ 180
     var potTrample: [Vec4] = []            // GrassParams.trample: [0] where he stands, then his recent steps
     var potHelmet = Vec4.zero              // his helmet, camera-relative; w = 1 under water (breathing bubbles)
     var potFlood: (pos: Vec4, dir: Vec4)? = nil   // his suit floodlights as one spot light: camera-relative position, w intensity; aim, w cos(cone)

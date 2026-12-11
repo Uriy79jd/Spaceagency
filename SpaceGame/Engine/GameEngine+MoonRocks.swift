@@ -1,6 +1,6 @@
 // GameEngine+MoonRocks.swift — Pot and the Moon's rocks (Engine/MoonRocks.swift): small rocks skip away from his boots
 // and drift down in the low gravity, bigger ones he leans on and rolls with both hands, and a small one he can pick up
-// with a tap (he walks over, crouches, lifts it in both hands and carries it; tap it again and he tosses it).
+// with a tap (he walks over, crouches, lifts it in both hands and carries it; tap anywhere and he tosses it that way).
 // Hooks: stepExplore calls stepMoonRocks after Pot's step and asks moonRockApproach for his walk to a rock; exploreTap
 // calls moonRockTap; exploreFrame calls moonRockFrame for the draw list.
 // Depends on: MoonRockField, MoonTerrain (frame), PotWalker (hands, crouch), Camera rays.
@@ -53,7 +53,7 @@ extension GameEngine {
     func stepMoonRocks(_ dt: Double, moon: DVec3?) {
         let field = rockField
         guard pot.realm == .moon, let m = moon else {
-            if let pk = field.pick, pk.phase == .carry { field.release(pk.seed, velocity: .zero, spin: .zero) }
+            if let pk = field.pick, pk.phase == .carry || pk.phase == .toss { field.release(pk.seed, velocity: .zero, spin: .zero) }
             field.pick = nil
             field.pushBlend = max(field.pushBlend - dt * 4, 0)
             pot.handBlend = max(pot.handBlend - dt * 4, 0)
@@ -70,6 +70,22 @@ extension GameEngine {
             moonDust.kick(at: e.at, up: e.up, forward: e.forward, strength: e.strength, count: min(e.count, 80))
         }
         field.dustEvents.removeAll()
+        // the hollows rocks leave where they sat and the drag tracks behind them (ground decals, like his prints)
+        for mk in field.groundMarks {
+            var fwd = mk.to - mk.from
+            fwd -= mk.up * simd_dot(fwd, mk.up)
+            let len = simd_length(fwd)
+            if len > 1e-4 { fwd /= len } else {
+                var a = simd_cross(mk.up, DVec3(0, 0, 1))
+                if simd_length(a) < 0.1 { a = simd_cross(mk.up, DVec3(1, 0, 0)) }
+                fwd = simd_normalize(simd_cross(a, mk.up))
+            }
+            let hollow = mk.kind == .hollow
+            potPrints.append(PotPrint(pos: (mk.from + mk.to) * 0.5, fwd: fwd, up: mk.up, side: 1, born: pot.time, life: 1e9,
+                                      kind: hollow ? 5 : 6, depth: Float(mk.depth), seed: Double(potPrints.count % 97) * 0.618,
+                                      moon: true, size: SIMD2(Float(hollow ? mk.width : len * 0.5), Float(mk.width))))
+        }
+        field.groundMarks.removeAll()
 
         // boots and body against the loose rocks
         var rng = field.rng
@@ -134,6 +150,34 @@ extension GameEngine {
                 let mid = carryMid + Vec3(0, 0.01 * sinf(Float(pot.time) * 1.9), 0)
                 hands = (mid - spread, mid + spread)
                 field.hold(pk.seed, at: fr.toBody(potWorld(mid) - m), rotationFollow: potQuat(fr) * field.heldRel)
+            case .toss:
+                // a two-handed chest toss: he turns to where you tapped, draws the rock in and down a little,
+                // then pushes it up and out and lets go at the top of the swing
+                handBlend = 1
+                let t = Float(pk.t)
+                let dirW = fr.toWorld(field.tossDir)
+                if simd_length(dirW) > 0.1 {
+                    pot.heading = simd_normalize(pot.heading + (simd_normalize(dirW) - pot.heading) * min(dt * 14, 1))
+                }
+                let wind = carryMid + Vec3(0, -0.12, -0.12)
+                let fling = Vec3(0, 1.12, 0.62 + rr)
+                let mid = t < 0.16 ? carryMid + (wind - carryMid) * PotWalker.smooth(0, 0.16, t)
+                                   : wind + (fling - wind) * PotWalker.smooth(0.16, 0.3, t)
+                hands = (mid - spread, mid + spread)
+                if t < 0.3 {
+                    field.hold(pk.seed, at: fr.toBody(potWorld(mid) - m), rotationFollow: potQuat(fr) * field.heldRel)
+                } else {
+                    // it sails off and drifts down in the low gravity
+                    let up = fr.toBody(pot.up)
+                    let v = fr.toBody(pot.velocity) + field.tossDir * 3.2 + up * 2.2
+                    var h = field.rng
+                    func rnd() -> Double { h = MoonTerrain.next(h); return MoonTerrain.unit(h) - 0.5 }
+                    field.release(pk.seed, velocity: v, spin: DVec3(rnd(), rnd(), rnd()) * 6)
+                    field.rng = h
+                    field.pick = nil
+                    hands = (fling - spread, fling + spread)
+                    handBlend = 0
+                }
             }
             if field.pick != nil { field.pick = pk }
         } else if field.pick != nil {
@@ -156,7 +200,7 @@ extension GameEngine {
 
     // MARK: tapping a rock
 
-    /// Tap on a small rock: he goes and picks it up. Tap the rock he carries: he tosses it.
+    /// Tap on a small rock: he goes and picks it up. While he carries one, a tap anywhere tosses it that way.
     func moonRockTap(_ ray: Ray) -> Bool {
         guard pot.realm == .moon, let m = lastMoonWorld else { return false }
         let field = rockField
@@ -170,20 +214,17 @@ extension GameEngine {
             let t = -b - disc.squareRoot()
             return t > 0 ? t : nil
         }
-        if let pk = field.pick, pk.phase == .carry, let r = field.rocks[pk.seed] {
-            if hit(m + fr.toWorld(r.pos), r.radius * 1.4 + 0.12) != nil {
-                // a gentle toss ahead of him: it sails and drifts down in the low gravity
-                let fwd = fr.toBody(pot.heading), up = fr.toBody(pot.up)
-                let v = fr.toBody(pot.velocity) + fwd * 1.8 + up * 1.4
-                var h = field.rng
-                func rnd() -> Double { h = MoonTerrain.next(h); return MoonTerrain.unit(h) - 0.5 }
-                field.release(pk.seed, velocity: v, spin: DVec3(rnd(), rnd(), rnd()) * 6)
-                field.rng = h
-                field.pick = nil
-                UIFeedback.play(.select)
-                return true
-            }
-            return false
+        if var pk = field.pick, pk.phase == .carry {
+            // carrying: a tap anywhere tosses it toward where you tapped (along the ground, from where he stands)
+            let up = fr.toBody(pot.up)
+            var d = fr.toBody(ray.direction)
+            d -= up * simd_dot(d, up)
+            if simd_length(d) < 0.05 { d = fr.toBody(pot.heading); d -= up * simd_dot(d, up) }
+            field.tossDir = simd_length(d) > 1e-6 ? simd_normalize(d) : fr.toBody(pot.heading)
+            pk.phase = .toss; pk.t = 0
+            field.pick = pk
+            UIFeedback.play(.select)
+            return true
         }
         if field.pick != nil { return false }
         let potL = fr.toBody(pot.position - m)

@@ -5,7 +5,10 @@
 # 4×u8 bone indices + 4f weights; then u32 indices (counter-clockwise seen from outside).
 # Suit bones: 0 torso, 1/2 left thigh/shin, 4/5 right thigh/shin, 7/8 left upper arm/forearm, 10/11 right.
 import numpy as np, struct, sys
-from skimage.measure import marching_cubes
+try:
+    from skimage.measure import marching_cubes
+except ImportError:          # numpy-only fallback (surface nets) for machines without scikit-image
+    marching_cubes = None
 
 
 def smin(a, b, k):
@@ -87,13 +90,77 @@ def head_sdf(p):
         d = np.maximum(d, -sock + 0.0) if False else -smin(-d, sock, 0.012)
     return d
 
+def surface_nets(f, vol, lo, step):
+    """One vertex per grid cell the surface crosses (mean of its edge crossings, pulled onto the surface), two
+    triangles per crossed grid edge. Same open boundary as marching cubes where the shape leaves the box."""
+    nx, ny, nz = vol.shape
+    inside = vol < 0
+    c = np.stack(np.meshgrid(np.arange(2), np.arange(2), np.arange(2), indexing='ij'), -1).reshape(-1, 3)
+    corners = np.stack([vol[i:nx - 1 + i, j:ny - 1 + j, k:nz - 1 + k] for i, j, k in c], -1)   # (cx,cy,cz,8)
+    sgn = corners < 0
+    active = sgn.any(-1) & ~sgn.all(-1)
+    cid = -np.ones(active.shape, np.int64)
+    cells = np.argwhere(active)
+    cid[tuple(cells.T)] = np.arange(len(cells))
+    # the 12 cube edges as corner index pairs
+    edges = [(a, b) for a in range(8) for b in range(a + 1, 8) if np.abs(c[a] - c[b]).sum() == 1]
+    cv = corners[tuple(cells.T)]
+    acc = np.zeros((len(cells), 3)); cnt = np.zeros(len(cells))
+    for a, b in edges:
+        da, db = cv[:, a], cv[:, b]
+        m = (da < 0) != (db < 0)
+        t = np.where(m, da / np.where(m, da - db, 1), 0)
+        pt = c[a] + (c[b] - c[a]) * t[:, None]
+        acc += pt * m[:, None]; cnt += m
+    v = lo + (cells + acc / cnt[:, None]) * step
+    for _ in range(3):   # pull onto the surface along the field's gradient
+        e = step * 0.25
+        g = np.stack([f(v + [e, 0, 0]) - f(v - [e, 0, 0]), f(v + [0, e, 0]) - f(v - [0, e, 0]), f(v + [0, 0, e]) - f(v - [0, 0, e])], -1) / (2 * e)
+        gl = np.linalg.norm(g, axis=-1, keepdims=True) + 1e-12
+        d = f(v)[:, None]
+        v = v - np.clip(d / gl, -step * 0.5, step * 0.5) * g / gl
+    faces = []
+    for ax in range(3):
+        o1, o2 = [a for a in range(3) if a != ax]
+        sl = [slice(None)] * 3; sl[ax] = slice(0, -1)
+        sr = [slice(None)] * 3; sr[ax] = slice(1, None)
+        cross = inside[tuple(sl)] != inside[tuple(sr)]
+        idx = np.argwhere(cross)
+        # interior edges only: the four cells around it must exist
+        ok = (idx[:, o1] > 0) & (idx[:, o1] < vol.shape[o1] - 1) & (idx[:, o2] > 0) & (idx[:, o2] < vol.shape[o2] - 1)
+        idx = idx[ok]
+        def cell(d1, d2):
+            q = idx.copy(); q[:, o1] -= d1; q[:, o2] -= d2
+            return cid[tuple(q.T)]
+        q00, q10, q11, q01 = cell(1, 1), cell(0, 1), cell(0, 0), cell(1, 0)
+        flip = inside[tuple(idx.T)]
+        t1 = np.stack([q00, q10, q11], -1); t2 = np.stack([q00, q11, q01], -1)
+        t1[flip] = t1[flip][:, [0, 2, 1]]; t2[flip] = t2[flip][:, [0, 2, 1]]
+        faces += [t1, t2]
+    faces = np.concatenate(faces)
+    faces = faces[(faces >= 0).all(-1)]
+    # wind every triangle counter-clockwise seen from outside (the field's gradient at its centre points out)
+    a, b, cc = v[faces[:, 0]], v[faces[:, 1]], v[faces[:, 2]]
+    m = (a + b + cc) / 3
+    e = step * 0.25
+    g = np.stack([f(m + [e, 0, 0]) - f(m - [e, 0, 0]), f(m + [0, e, 0]) - f(m - [0, e, 0]), f(m + [0, 0, e]) - f(m - [0, 0, e])], -1)
+    wrong = np.sum(np.cross(b - a, cc - a) * g, -1) < 0
+    faces[wrong] = faces[wrong][:, [0, 2, 1]]
+    # drop slivers (all three corners pulled onto one point)
+    a, b, cc = v[faces[:, 0]], v[faces[:, 1]], v[faces[:, 2]]
+    faces = faces[np.linalg.norm(np.cross(b - a, cc - a), axis=-1) > 1e-10]
+    return v, faces
+
 def mesh_from_sdf(f, lo, hi, step):
     xs = np.arange(lo[0], hi[0] + step, step); ys = np.arange(lo[1], hi[1] + step, step); zs = np.arange(lo[2], hi[2] + step, step)
     X, Y, Z = np.meshgrid(xs, ys, zs, indexing='ij')
     P = np.stack([X, Y, Z], -1)
     vol = f(P.reshape(-1, 3)).reshape(X.shape)
-    v, faces, _, _ = marching_cubes(vol, 0.0, spacing=(step, step, step))
-    v = v + np.array(lo)
+    if marching_cubes is not None:
+        v, faces, _, _ = marching_cubes(vol, 0.0, spacing=(step, step, step))
+        v = v + np.array(lo)
+    else:
+        v, faces = surface_nets(f, vol, np.array(lo, float), step)
     # normals from the field
     e = 0.0015
     n = np.stack([f(v + [e, 0, 0]) - f(v - [e, 0, 0]), f(v + [0, e, 0]) - f(v - [0, e, 0]), f(v + [0, 0, e]) - f(v - [0, 0, e])], -1)
@@ -173,10 +240,13 @@ def mirror_x(v, n, f):
 
 if __name__ == '__main__':
     OUT = sys.argv[1]
-    gv, gn, gf = mesh_from_sdf(glove_sdf, (-0.06, -0.14, -0.06), (0.06, 0.03, 0.1), 0.0032)
+    only = sys.argv[2] if len(sys.argv) > 2 else None   # e.g. "gloves": rebuild just those
+    gv, gn, gf = mesh_from_sdf(glove_sdf, (-0.06, -0.21, -0.06), (0.06, 0.03, 0.1), 0.0032)   # fingertips reach y ≈ -0.185
     print('glove', len(gv), 'verts', len(gf), 'tris')
     write(OUT + '/pot_glove_r.bin', gv, gn, gf)
     write(OUT + '/pot_glove_l.bin', *mirror_x(gv, gn, gf))
+    if only == 'gloves':
+        sys.exit(0)
     bv, bn, bf = mesh_from_sdf(boot_sdf, (-0.1, -0.12, -0.1), (0.1, 0.03, 0.21), 0.0042)
     print('boot', len(bv), 'verts', len(bf), 'tris')
     write(OUT + '/pot_boot_r.bin', bv, bn, bf)
