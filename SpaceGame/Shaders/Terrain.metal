@@ -1,4 +1,5 @@
 #include "ShaderCommon.h"
+#include "GroundMaterials.h"
 
 // Whole-world terrain patches (Renderer/PlanetTerrain.swift), TSR mode only. Placeholder colour by height / slope
 // (sand, grass, rock) and a depth-coloured seafloor until the ocean (piece D) exists. Lit like PBR.metal:
@@ -115,7 +116,9 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
                                 constant FrameUniforms& f [[buffer(1)]],
                                 constant TerrainParams& tp [[buffer(3)]],
                                 depth2d<float> shadowMap [[texture(0)]],
-                                texturecube<float> envMap [[texture(1)]]) {
+                                texturecube<float> envMap [[texture(1)]],
+                                texture2d_array<float> groundAlb [[texture(2)]],
+                                texture2d_array<float> groundNH [[texture(3)]]) {
     // pits / trenches below the pad plane: the site meshes provide their walls and floors
     if (inBox(in.worldPos, tp.cut0Min, tp.cut0Max) || inBox(in.worldPos, tp.cut1Min, tp.cut1Max)) discard_fragment();
 
@@ -134,6 +137,8 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
     float pixAng = 2.0 / max(f.proj[1][1] * f.screen.y, 1.0);
     float footprint = dist * pixAng / sqrt(max(abs(dot(V, N)), 0.05));
     float3 q = tp.detail.xyz + in.worldPos;
+    float3 dqx = dfdx(q), dqy = dfdy(q);                                 // for the ground textures' gradients (uniform flow)
+    float gw[GROUND_LAYERS] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};   // ground texture layer weights (GroundMaterials.h)
     int oct = int(tp.detail.w + 0.5);
     float4 dA = terrainDetail(q, footprint, oct, 0x51ed270bu);           // albedo / bump detail
     float macro = tNoiseD(q / 256.0, 16, 0x2545f491u).x;                  // ~250 m patches (period 16 cells = 4096 m)
@@ -162,6 +167,7 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         alb *= 0.9 + 0.35 * dA.x;
         rough = 0.6;
         bump = 0.6 * (1.0 - smoothstep(2.0, 12.0, dep));
+        gw[GL_SAND] = 1.0 - smoothstep(6.0, 30.0, dep);
         // wave ripple marks in the sand (~12 cm, crests across the swell, wandering and forking), shell grit between
         float rf = (1.0 - smoothstep(0.02, 0.07, footprint)) * (1.0 - smoothstep(4.0, 30.0, dep));
         if (rf > 0.0) {
@@ -180,6 +186,9 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         alb = mix(alb, scrub * 1.1, smoothstep(40.0, 300.0, h) * 0.6);
         alb = mix(alb, alpine, smoothstep(900.0, 1800.0, h));            // darker montane forest / meadow
         bump = 0.35;
+        gw[GL_GRASS] = veg;
+        gw[GL_DRYGRASS] = 1.0 - veg;
+        gwMix(gw, GL_LITTER, smoothstep(900.0, 1800.0, h) * 0.6);
         // continental-scale land cover, the way the planet looks from altitude: deserts in the subtropical belts,
         // steppe, grassland, dark forest and boreal forest by climate + large-scale noise (~1,000 km down to ~60 km),
         // blended in away from the launch site so the Texas coast stays as it is
@@ -199,7 +208,19 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
             biome = mix(biome, forestC, smoothstep(0.55, 0.80, wetness));
             biome *= 0.85 + 0.3 * dA.x;
             float padDist = sqrt(psPadDist2(n)) * tp.earth.w;
-            alb = mix(alb, biome, smoothstep(20000.0, 150000.0, padDist) * 0.9);
+            float bk = smoothstep(20000.0, 150000.0, padDist) * 0.9;
+            alb = mix(alb, biome, bk);
+            {
+                float wDes = 1.0 - smoothstep(0.12, 0.32, wetness);
+                float wFor = smoothstep(0.55, 0.80, wetness);
+                float wGr = smoothstep(0.32, 0.52, wetness) * (1.0 - wFor);
+                float wSt = max(1.0 - wDes - wGr - wFor, 0.0);
+                gwMix(gw, GL_DRYGRASS, bk * wSt * 0.7);
+                gwMix(gw, GL_DIRT, bk * (wSt * 0.3 + wDes * (1.0 - mid)));
+                gwMix(gw, GL_SAND, bk * wDes * mid);
+                gwMix(gw, GL_GRASS, bk * wGr);
+                gwMix(gw, GL_LITTER, bk * wFor);
+            }
         }
         // Boca Chica around the TSR launch complex (Renderer/Pad, fence x −100…158, z −62…54 in the pad frame): pale
         // compacted sand flats with tyre tracks inside and ~150 m around the fence, broken by low green dune-scrub
@@ -232,6 +253,13 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
             float padNear = 1.0 - smoothstep(900.0, 2600.0, length(lp));
             alb = mix(alb, padAlb, max(flats, padNear));
             rough = mix(rough, 0.92, max(flats, padNear));
+            {
+                float pk = max(flats, padNear);
+                gwMix(gw, GL_SAND, pk * (1.0 - cover) * (1.0 - dampP * 0.5));
+                gwMix(gw, GL_DIRT, pk * (1.0 - cover) * dampP * 0.5);
+                gwMix(gw, GL_GRASS, pk * cover * (1.0 - smoothstep(0.5, 0.85, m2) * 0.5));
+                gwMix(gw, GL_DRYGRASS, pk * cover * smoothstep(0.5, 0.85, m2) * 0.5);
+            }
             bump = mix(bump, mix(0.75, 0.55, cover), max(flats, padNear));
         }
         // sand: the pad's dunes + beach, and a beach strip on every other coast
@@ -251,10 +279,14 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         float wrackH = 1.15 + 0.06 * (vnoise2(float2(along * 0.03, 7.0)) - 0.5) + 0.03 * (vnoise2(float2(along * 0.11, 2.0)) - 0.5);
         float wrack = (1.0 - smoothstep(0.03, 0.12, abs(h - wrackH))) * smoothstep(0.42, 0.68, vnoise2(q.xz * 1.6) * 0.6 + vnoise2(q.xz * 6.0) * 0.4);
         sand = mix(sand, float3(0.20, 0.17, 0.11), wrack * 0.85 * (padW > 0.5 ? 1.0 : 0.6));
-        sand = mix(sand, sandWet, wet);
+        // wet sand reads as dark, packed sand with its grains still showing (matte), not as water: only the thin
+        // film the last wave left right at the waterline is glossy
+        sand = mix(sand, sandWet * 1.12, wet);
         alb = mix(alb, sand, sandy);
-        rough = mix(rough, mix(0.85, 0.28, wet), sandy);
-        bump = mix(bump, mix(0.9, 0.4, wet), sandy);
+        float film = wet * (1.0 - smoothstep(0.04, 0.22, h));
+        rough = mix(rough, mix(0.86, mix(0.6, 0.34, film), wet), sandy);
+        bump = mix(bump, mix(0.9, 0.7, wet), sandy);
+        gwMix(gw, GL_SAND, sandy);
         // dry sand close up: wind ripples (~9 cm, crests along the shore) and glinting quartz grains
         float dryS = sandy * (1.0 - wet) * (1.0 - damp);
         float wf = (1.0 - smoothstep(0.015, 0.05, footprint)) * dryS;
@@ -290,6 +322,11 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         }
         alb = mix(alb, rk, rocky);
         rough = mix(rough, 0.78, rocky);
+        gwMix(gw, GL_ROCK, rocky);
+        {
+            float screeW = smoothstep(0.55, 0.7, flatness) * (1.0 - smoothstep(0.78, 0.9, flatness));
+            gwMix(gw, GL_GRAVEL, rocky * screeW * 0.6);
+        }
         bump = mix(bump, 1.4, rocky);
         // snow & ice: above the latitude snow line on flat-ish ground (steep faces stay rock), polar caps everywhere
         float sl = snowLine(sinLat);
@@ -303,6 +340,18 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         alb = mix(alb, sn, snow);
         rough = mix(rough, 0.5, snow);
         bump = mix(bump, 0.25, snow);
+        for (int k = 0; k < GROUND_LAYERS; k++) gw[k] *= 1.0 - snow;
+    }
+    // ground detail textures close up (GroundMaterials.h): grass blades, pebbly dirt, sand grains, rock, scree, with
+    // real parallax depth nearest the camera; the procedural colour above keeps the look from afar
+    {
+        GroundOut gd = groundDetail(groundAlb, groundNH, gw, q, dqx, dqy, normalize(in.normal), V, footprint, oct);
+        if (gd.amount > 0.0) {
+            alb = mix(alb, alb * gd.albMul * mix(0.8, 1.06, gd.height), gd.amount);   // crevices a little darker
+            N = normalize(N + gd.pert * gd.amount);
+            rough = mix(rough, min(rough + (0.5 - gd.height) * 0.1, 1.0), gd.amount);
+            bump *= 1.0 - 0.6 * gd.amount;               // the textures carry the fine relief now
+        }
     }
     // detail normal: bump the interpolated normal with the detail gradient (tangential part only)
     float3 gD = dA.yzw;

@@ -147,6 +147,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     var padInstancedShadowPipeline: MTLRenderPipelineState?
     var padTextures: [MTLTexture] = []                   // brushed_concrete_2 diff / nor_gl / arm (Poly Haven, CC0)
     var treeTextures: [MTLTexture] = []                  // tree_small_02 trunk / branch bark, leaf clusters (Poly Haven, CC0)
+    var groundAlbedo: MTLTexture?                        // ground detail layers (Renderer+Ground.swift): 2D array, sRGB albedo
+    var groundNormalHeight: MTLTexture?                  // 2D array: normal x,y + height (parallax / height blending)
     var padRestorePipeline: MTLRenderPipelineState?      // the PBR / shadow PSO to go back to after the instanced draws
     var terrain: PlanetTerrain?                       // whole-world terrain (TSR only), replaces the flat .field planes
     var terrainPipelines: [Int: MTLRenderPipelineState?] = [:]
@@ -603,6 +605,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                     enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                     enc.setFragmentBytes(&tpar, length: MemoryLayout<TerrainParams>.stride, index: 3)
+                    bindGroundTextures(enc, at: 2)               // ground detail arrays (GroundMaterials.h): textures 2, 3
                     for it in items {
                         var d = it.draw
                         enc.setVertexBuffer(it.buffer, offset: 0, index: 0)

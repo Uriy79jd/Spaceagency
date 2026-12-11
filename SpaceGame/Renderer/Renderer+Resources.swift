@@ -66,6 +66,7 @@ extension Renderer {
             logOnce("tree.model", "tree_small_02.bin missing: no trees")
         }
         treeTextures = loadTreeTextures()
+        loadGroundTextures()
     }
 
     // MARK: trees

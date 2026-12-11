@@ -1,4 +1,5 @@
 #include "ShaderCommon.h"
+#include "GroundMaterials.h"
 #include "Space.h"
 
 struct PBRVOut {
@@ -224,7 +225,9 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
                             texture2d<float> detailTex [[texture(2)]],
                             texture2d<float> padDiff [[texture(3)]],
                             texture2d<float> padNor [[texture(4)]],
-                            texture2d<float> padArm [[texture(5)]]) {
+                            texture2d<float> padArm [[texture(5)]],
+                            texture2d_array<float> groundAlb [[texture(6)]],
+                            texture2d_array<float> groundNH [[texture(7)]]) {
     constexpr sampler envS(filter::linear, mip_filter::linear);
     constexpr sampler detS(filter::linear, mip_filter::linear, address::repeat);
     // flat site meshes fade out (screen-door dither) as the camera climbs onto the round Earth
@@ -554,6 +557,8 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         else if (an.x > an.z) { tuv = float2(p.z, p.y); T = float3(0, 0, Ng.x > 0.0 ? -1.0 : 1.0); B = float3(0, 1, 0); }
         else { tuv = float2(p.x, p.y); T = float3(Ng.z > 0.0 ? 1.0 : -1.0, 0, 0); B = float3(0, 1, 0); }
         tuv /= 2.5;
+        float3 dpx = dfdx(p), dpy = dfdy(p);                     // (kind is uniform per draw: derivatives are valid here)
+        float fpx = max(length(dpx), length(dpy));               // metres per pixel
         constexpr sampler texS(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
         float3 dif = padDiff.sample(texS, tuv).rgb;
         float3 arm = padArm.sample(texS, tuv).rgb;
@@ -574,10 +579,40 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
             m.albedo *= 1.0 - 0.45 * seam; m.ao *= 1.0 - 0.4 * seam;
             float streak = fbm2(float2((p.x + p.z) * 1.7, p.y * 0.15), 3);
             m.albedo *= 0.88 + 0.2 * streak;                                      // rain / deluge streaks
+            // panel by panel the walls aged differently: some cast clean, others weathered, cracked and stained
+            // (ground layer 6, old concrete), so a building never reads as one repeated texture
+            float2 panel = floor(float2((tuv.x * 2.5) / 4.0, (p.y + 10.0) / 2.5));
+            float oldW = smoothstep(0.45, 0.8, hash21(panel + 41.7) + (mac - 0.5) * 0.3) * (1.0 - smoothstep(0.02, 0.06, fpx));
+            m.albedo *= mix(0.92, 1.1, hash21(panel + 5.3));
+            if (oldW > 0.0) {
+                float3 bw = pow(an, float3(4.0)); bw /= (bw.x + bw.y + bw.z);
+                float3 sg = select(float3(1.0), float3(-1.0), Ng < 0.0);
+                GroundTap c = groundTap(groundAlb, groundNH, p, dpx, dpy, bw, sg, GL_CONCRETE, 1.0);
+                m.albedo = mix(m.albedo, m.albedo * clamp(c.alb / kGroundMean[GL_CONCRETE], 0.25, 2.0) * mix(0.7, 1.05, c.h), oldW);
+                m.ao *= mix(1.0, mix(0.6, 1.0, c.h), oldW);
+                Ng2 = normalize(Ng2 + c.pert * oldW);
+            }
         } else {
             float2 g = abs(fract(p.xz / 5.0 + 0.5) - 0.5) * 5.0;
             float joint = 1.0 - smoothstep(0.006, 0.018, min(g.x, g.y));
             m.albedo *= 1.0 - 0.5 * joint; m.ao *= 1.0 - 0.45 * joint;
+            // slab by slab the pour ages differently: newer brushed slabs beside old ones whose surface has cracked,
+            // spalled and stained (ground layer 6). The cracks have real depth: parallax occlusion close up, so they
+            // stay sunk into the slab as you walk past instead of looking printed on.
+            float2 slab = floor(p.xz / 5.0);
+            m.albedo *= mix(0.9, 1.1, hash21(slab + 3.1));                       // each pour its own shade
+            float old = smoothstep(0.3, 0.7, hash21(slab + 17.3) + (mac - 0.5) * 0.35) * (1.0 - smoothstep(0.02, 0.06, fpx));
+            if (old > 0.0) {
+                float3 q6 = p + float3(floor(hash21(slab + 2.0) * 4.0), 0.0, floor(hash21(slab + 9.0) * 4.0));   // own crop
+                float sgy = Ng.y > 0.0 ? 1.0 : -1.0;
+                float pomK = 1.0 - smoothstep(0.003, 0.012, fpx);
+                if (pomK > 0.0) q6 += groundParallax(groundNH, q6, dpx, dpy, V, sgy, GL_CONCRETE, f.misc.w >= 2.0 ? 20 : 10) * pomK;
+                GroundTap c = groundTap(groundAlb, groundNH, q6, dpx, dpy, float3(0.0, 1.0, 0.0), float3(1.0, sgy, 1.0), GL_CONCRETE, 1.0);
+                m.albedo = mix(m.albedo, m.albedo * clamp(c.alb / kGroundMean[GL_CONCRETE], 0.25, 2.0) * mix(0.62, 1.05, c.h), old);
+                m.ao *= mix(1.0, mix(0.5, 1.0, c.h), old);
+                m.rough = mix(m.rough, clamp(m.rough + (0.6 - c.h) * 0.25, 0.3, 1.0), old);
+                Ng2 = normalize(Ng2 + c.pert * old * 1.2);
+            }
         }
         // soot from the exhaust around the heat centre (the deflector / trench in the TSR) + live heat glow
         float rr = length(p.xz - f.pad.xy);
