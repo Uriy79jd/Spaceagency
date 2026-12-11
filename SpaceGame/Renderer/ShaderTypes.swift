@@ -255,6 +255,9 @@ struct QualityLevel {
     /// `renderScale` is the 3-D render density in PIXELS PER POINT (the drawable itself is at the screen's
     /// native scale, so UI-free upscaling and the final composite are sharp); capped at the native scale.
     /// Build 180 rendered at 0.60–0.75 of a 2× drawable (1.2–1.5 px/pt) with no MSAA on Low.
+    /// High is the "console" setting for a recent iPhone (iPhone 16 class): sharper image (2 px/pt), 4× MSAA,
+    /// 4096 shadow map, denser and taller grass, more bushes and full-detail trees further out. It costs more memory
+    /// and GPU time than Medium by design; Low and Medium stay light.
     static let levels: [QualityLevel] = [
         QualityLevel(name: "Low", renderScale: 1.30, msaa: 2, shadowSize: 1024, shadowTaps: 0, ssao: false, bloomLevels: 4,
                      plumeSteps: 18, groundSteps: 12, particleCap: 1024, particleRate: 0.5, fxaa: false, cloudSteps: 14, cloudLightSteps: 1, grassCells: 170, grassCell: 0.48, grassBlades: 3, bushCells: 16,
@@ -262,9 +265,9 @@ struct QualityLevel {
         QualityLevel(name: "Medium", renderScale: 1.50, msaa: 2, shadowSize: 1536, shadowTaps: 1, ssao: false, bloomLevels: 5,
                      plumeSteps: 24, groundSteps: 14, particleCap: 1536, particleRate: 0.75, fxaa: false, cloudSteps: 20, cloudLightSteps: 2, grassCells: 230, grassCell: 0.38, grassBlades: 4, bushCells: 22,
                      treeNear: 26, treeFar: 100, treeDensity: 0.8, coreSteps: 24, plasmaSteps: 16, trailPoints: 96),
-        QualityLevel(name: "High", renderScale: 1.75, msaa: 2, shadowSize: 2048, shadowTaps: 2, ssao: true, bloomLevels: 5,
+        QualityLevel(name: "High", renderScale: 2.0, msaa: 4, shadowSize: 4096, shadowTaps: 2, ssao: true, bloomLevels: 5,
                      plumeSteps: 30, groundSteps: 18, particleCap: 2048, particleRate: 1.0, fxaa: false, cloudSteps: 28, cloudLightSteps: 3, grassCells: 330, grassCell: 0.28, grassBlades: 5, bushCells: 30,
-                     treeNear: 34, treeFar: 130, treeDensity: 1.0, coreSteps: 32, plasmaSteps: 24, trailPoints: 160),
+                     treeNear: 38, treeFar: 150, treeDensity: 1.0, coreSteps: 32, plasmaSteps: 24, trailPoints: 160),
     ]
     static let maxParticles = 2048
 }
