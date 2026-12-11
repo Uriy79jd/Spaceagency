@@ -466,8 +466,15 @@ extension GameEngine {
                 f.plumes.append(p)
             }
         }
-        // his helmet lamp lights the way in the dark: at night, under water, in the Moon's night
-        let dark = max(f.night, pot.underwater ? 1 : 0, (pot.realm == .moon && f.keyLightIntensity < 0.5) ? 1 : 0)
+        // his helmet lamp lights the way in the dark: at night, under water, and on the Moon. Up there the Sun is always
+        // counted at full strength (no air), so go by where the Sun is: full on the Moon's night side, and kept on
+        // (a little dimmer) through the whole moonwalk, as real EVA lights are, so the ground and rocks show his beams
+        var moonDark: Double = 0
+        if pot.realm == .moon {
+            let sunUp = simd_dot(pot.up, simd_normalize(f.sunDir))
+            moonDark = max(0.7, 1 - smoothstepd(-0.05, 0.1, sunUp))
+        }
+        let dark = max(f.night, pot.underwater ? 1 : 0, moonDark)
         if dark > 0.2 {
             let lampAt = pot.position + pot.up * 1.35 + pot.heading * 0.75
             f.potLamp = Vec4((lampAt - cam).float, Float(2.2 * min(dark * 1.5, 1)))
