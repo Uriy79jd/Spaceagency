@@ -10,6 +10,7 @@ import UIKit
 struct PartGlyph: View {
     let kind: CraftPartKind
     var engine: EngineModel? = nil
+    var rcsStyle: RCSStyle? = nil
     var tint: Color = Theme.accent
     var body: some View {
         GeometryReader { g in
@@ -72,10 +73,35 @@ struct PartGlyph: View {
                     Rectangle().fill(steel).frame(width: w * 0.4, height: 2).offset(y: h * 0.12)
                     RoundedRectangle(cornerRadius: 1).fill(Theme.glyphLight).frame(width: w * 0.1, height: h * 0.08).offset(y: -h * 0.37)
                 case .rcs:
-                    RoundedRectangle(cornerRadius: 3).fill(Theme.glyphLight).frame(width: w * 0.34, height: h * 0.4)
-                    Circle().fill(Theme.glyphDeep).frame(width: w * 0.12).offset(x: w * 0.24)
-                    Circle().fill(Theme.glyphDeep).frame(width: w * 0.12).offset(y: -h * 0.27)
-                    Circle().fill(Theme.glyphDeep).frame(width: w * 0.12).offset(y: h * 0.27)
+                    switch rcsStyle ?? .quad {
+                    case .quad:
+                        RoundedRectangle(cornerRadius: 3).fill(Theme.glyphLight).frame(width: w * 0.34, height: h * 0.4)
+                        Circle().fill(Theme.glyphDeep).frame(width: w * 0.12).offset(x: w * 0.24)
+                        Circle().fill(Theme.glyphDeep).frame(width: w * 0.12).offset(y: -h * 0.27)
+                        Circle().fill(Theme.glyphDeep).frame(width: w * 0.12).offset(y: h * 0.27)
+                    case .flush:
+                        // a strip of hull with a plate set into it and five port holes
+                        Rectangle().fill(steel).frame(width: w * 0.7, height: h * 0.78)
+                        RoundedRectangle(cornerRadius: 2).fill(Theme.glyphMid).frame(width: w * 0.4, height: h * 0.4)
+                        Circle().fill(Theme.glyphDeep).frame(width: w * 0.08)
+                        Circle().fill(Theme.glyphDeep).frame(width: w * 0.08).offset(x: -w * 0.12)
+                        Circle().fill(Theme.glyphDeep).frame(width: w * 0.08).offset(x: w * 0.12)
+                        Circle().fill(Theme.glyphDeep).frame(width: w * 0.08).offset(y: -h * 0.12)
+                        Circle().fill(Theme.glyphDeep).frame(width: w * 0.08).offset(y: h * 0.12)
+                    case .linear:
+                        // hull edge with one nozzle sticking out sideways
+                        Rectangle().fill(steel).frame(width: w * 0.3, height: h * 0.78).offset(x: -w * 0.2)
+                        Rectangle().fill(Theme.glyphMid).frame(width: w * 0.18, height: h * 0.12).offset(x: w * 0.03)
+                        RoundedRectangle(cornerRadius: 2).fill(Theme.glyphDeep).frame(width: w * 0.16, height: h * 0.24).offset(x: w * 0.2)
+                    case .biprop:
+                        // cowled pod with four bell nozzles
+                        Capsule().fill(Theme.glyphLight).frame(width: w * 0.36, height: h * 0.56)
+                        Circle().fill(Theme.glyphDeep).frame(width: w * 0.14).offset(x: w * 0.26)
+                        Circle().fill(Theme.glyphDeep).frame(width: w * 0.14).offset(x: -w * 0.26)
+                        Circle().fill(Theme.glyphDeep).frame(width: w * 0.14).offset(y: -h * 0.34)
+                        Circle().fill(Theme.glyphDeep).frame(width: w * 0.14).offset(y: h * 0.34)
+                        RoundedRectangle(cornerRadius: 1).fill(Theme.warn).frame(width: w * 0.2, height: h * 0.05)
+                    }
                 case .gridFin:
                     // lattice panel on a hinge
                     RoundedRectangle(cornerRadius: 2).stroke(steel, lineWidth: 2).frame(width: w * 0.62, height: h * 0.46)

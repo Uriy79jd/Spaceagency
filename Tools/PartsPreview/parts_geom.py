@@ -755,3 +755,73 @@ def tankCutaway(p):
               ("tankBafflesInner", cut(baffles, 0.02), darkSteelM), ("tankStringers", cut(stringers, 0.05), tankInside),
               ("tankDowncomer", cut(feed, 0.2), polishedSteel)]
     return P(*parts)
+
+# ---------------------------------------------------------------- RCS thruster kinds (Physics/RCSStyle.swift,
+# CraftMesh.rcsPod / CraftPartMeshes.rcsStyled). Part frame: origin on the skin, +X out, +Y up, +Z along the skin.
+def _n(v): v = np.asarray(v, float); return v / np.linalg.norm(v)
+
+RCS_STYLES = ("quad", "flush", "linear", "biprop")
+RCS_INFO = {  # force N, isp s, dry kg (RCSStyle)
+    "quad": (2000, 70, 95), "flush": (1500, 70, 45), "linear": (900, 70, 14), "biprop": (3500, 290, 150)}
+
+def rcs_ports(style):
+    """RCSStyle.localPorts: [(position, exhaust)] in the part frame."""
+    cant = 0.30
+    if style == "quad":
+        return [((0.19, 0, 0.36), _n((0.25, 0, 1))), ((0.19, 0, -0.36), _n((0.25, 0, -1))),
+                ((0.19, 0.45, 0), _n((0.25, 1, 0))), ((0.19, -0.45, 0), _n((0.25, -1, 0)))]
+    if style == "flush":
+        return [((0, 0, 0.20), _n((cant, 0, 1))), ((0, 0, -0.20), _n((cant, 0, -1))), ((0, 0.20, 0), _n((cant, 1, 0))),
+                ((0, -0.20, 0), _n((cant, -1, 0))), ((0, 0, 0), _n((1, 0, 0)))]
+    if style == "linear":
+        return [((0.12, 0, 0), _n((1, 0, 0)))]
+    c10 = 0.18
+    return [((0.26, 0, 0.36), _n((c10, 0, 1))), ((0.26, 0, -0.36), _n((c10, 0, -1))),
+            ((0.26, 0.50, 0), _n((c10, 1, 0))), ((0.26, -0.50, 0), _n((c10, -1, 0)))]
+
+def yTo(d):
+    d = _n(d); up = np.array((0.0, 1.0, 0.0)); ax = np.cross(up, d); s = np.linalg.norm(ax)
+    if s > 1e-5: return Rot(ax / s, math.atan2(s, float(np.dot(up, d))))
+    return np.eye(4) if np.dot(up, d) > 0 else Rot((1, 0, 0), PI)
+
+def smallBell(rt, re, L):
+    return lathe([(0, L - 0.015), (re * 0.86, L - 0.01), (re, L), (rt * 1.1, L * 0.25), (rt, 0), (0, 0)], 16, 40)
+
+def rcsPod():
+    body, noz = empty(), empty()
+    sx, sy, sz = 0.34, 0.8, 0.6
+    body = add(body, box((sx, sy, sz)), T((sx / 2 - 0.02, 0, 0)))
+    toSide = Rot((1, 0, 0), PI / 2); toOut = Rot((0, 0, 1), PI / 2)
+    for s in (-1, 1):
+        noz = add(noz, cylinder(0.07, 0.12, 12), T((sx * 0.55, 0, s * (sz / 2 + 0.05))) @ toSide)
+        noz = add(noz, cylinder(0.06, 0.1, 12), T((sx * 0.55, s * (sy / 2 + 0.04), 0)))
+    noz = add(noz, cylinder(0.07, 0.1, 12), T((sx + 0.03, 0, 0)) @ toOut)
+    return P(("rcsBody", body, whitePaintC), ("rcsNozzles", noz, darkSteelM))
+
+def rcsStyled(style):
+    if style == "quad": return rcsPod()
+    body, noz, trim = empty(), empty(), empty()
+    ports = rcs_ports(style)
+    if style == "flush":
+        body = add(body, box((0.02, 0.62, 0.62)), T((0.004, 0, 0)))
+        for pos, ex in ports:
+            pos = np.asarray(pos, float)
+            noz = add(noz, cylinder(0.045, 0.05, 14), T(pos + (0.012, 0, 0)) @ yTo(ex))
+            trim = add(trim, torus(0.055, 0.008, 16, 6), T(pos + (0.016, 0, 0)) @ yTo((1, 0, 0)))
+        return P(("rcsPlate", body, titanium), ("rcsPorts", noz, darkSteelM), ("rcsPortRims", trim, aluminium))
+    if style == "linear":
+        body = add(body, cylinder(0.11, 0.06, 20), T((0.03, 0, 0)) @ yTo((1, 0, 0)))
+        for pos, ex in ports:
+            L = 0.07
+            noz = add(noz, smallBell(0.025, 0.055, L), T(np.asarray(pos) - ex * L) @ yTo(ex))
+        trim = add(trim, cylinder(0.035, 0.05, 12), T((0.07, 0, 0)) @ yTo((1, 0, 0)))
+        return P(("rcsBoss", body, whitePaintC), ("rcsNozzles", noz, darkSteelM), ("rcsValve", trim, titanium))
+    cowl = lathe([(0, 0.46), (0.12, 0.44), (0.19, 0.36), (0.21, 0.0), (0.19, -0.36), (0.12, -0.44), (0, -0.46)], 24, 50)
+    squash = np.diag((0.62, 1, 1, 1.0))
+    body = add(body, cowl, T((0.16, 0, 0)) @ squash)
+    body = add(body, box((0.04, 0.9, 0.5)), T((0.02, 0, 0)))
+    trim = add(trim, cylinder(0.212, 0.08, 24, False), T((0.16, 0.1, 0)) @ squash)
+    for pos, ex in ports:
+        L = 0.16
+        noz = add(noz, smallBell(0.028, 0.07, L), T(np.asarray(pos) - ex * L) @ yTo(ex))
+    return P(("rcsCowl", body, whitePaintC), ("rcsHeater", trim, mli), ("rcsNozzles", noz, darkSteelM))

@@ -30,6 +30,7 @@ struct TrayItem: Identifiable {
     let kind: CraftPartKind
     var engine: EngineModel = .raptor3
     var propellant: Propellant = .methalox
+    var rcsStyle: RCSStyle? = nil
     let name: String
     let tip: String
 }

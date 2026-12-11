@@ -34,7 +34,7 @@ enum CraftMesh {
     static func key(_ p: CraftPart, half: Int = 0) -> String {
         let d = Int((p.diameter * 100).rounded()), h = Int((p.height * 100).rounded())
         let a = Int((p.aftSkirt * 100).rounded()), f = Int((p.forwardSkirt * 100).rounded())
-        return "\(p.kind.rawValue)|\(d)|\(h)|\(a)|\(f)|\(p.propellant.rawValue)|\(p.engine?.rawValue ?? "-")|\(half)|\(p.finish?.rawValue ?? "auto")"
+        return "\(p.kind.rawValue)|\(d)|\(h)|\(a)|\(f)|\(p.propellant.rawValue)|\(p.engine?.rawValue ?? "-")|\(half)|\(p.finish?.rawValue ?? "auto")|\(p.rcsStyle?.rawValue ?? "")"
     }
 
     /// Parts built for `p`. `half` (fairings only): 1 = +X half, 2 = −X half (flight, after separation).
@@ -47,7 +47,7 @@ enum CraftMesh {
         case .payload: return payload(p)
         case .decoupler: return decoupler(p)
         case .interstage: return interstage(p)
-        case .rcs: return rcsPod()
+        case .rcs: return p.rcsKind == .quad ? rcsPod() : rcsStyled(p.rcsKind)
         case .rcsTank: return copv(radius: Float(p.radius), length: Float(p.height), finish: p.finish)
         case .gridFin: return gridFin(p)
         case .landingLeg: return landingLeg(p)

@@ -14,8 +14,9 @@ extension Builder {
     /// Tap on a tray item: attach it somewhere sensible (KSP-style "next free node"): engines under the selected /
     /// lowest tank, RCS around the selected / top tank with 4-way symmetry, stack parts on the selected part's top
     /// node or the topmost free top node; an empty floor makes it the root.
-    func quickAdd(_ kind: CraftPartKind, engine: EngineModel = .raptor3) {
+    func quickAdd(_ kind: CraftPartKind, engine: EngineModel = .raptor3, rcsStyle: RCSStyle? = nil) {
         var p = Craft.template(kind, engine: engine)
+        if kind == .rcs { p.rcsStyle = rcsStyle }
         pushUndo()
         if craft.parts.isEmpty {
             if kind == .engine { say("Start with a tank, then add engines under it"); undoStack.removeLast(); return }
@@ -138,9 +139,10 @@ extension Builder {
     // MARK: drag & snap
 
     /// Start carrying a new part from the tray.
-    func beginTrayDrag(_ kind: CraftPartKind, engine: EngineModel = .raptor3) {
+    func beginTrayDrag(_ kind: CraftPartKind, engine: EngineModel = .raptor3, rcsStyle: RCSStyle? = nil) {
         var c = Craft()
         var p = Craft.template(kind, engine: engine)
+        if kind == .rcs { p.rcsStyle = rcsStyle }
         if let s = selected.flatMap({ craft.part($0) }) ?? craft.root, kind.resizableDiameter && kind != .payload && kind != .rcsTank {
             p.diameter = s.kind == .engine || s.kind == .rcs ? p.diameter : s.diameter
         }
@@ -437,7 +439,7 @@ extension Builder {
         case .mount: seamY = 0
         default: seamY = (p.bottomY + p.topY) / 2
         }
-        let r: Double = p.kind == .engine ? 0.35 : (p.kind == .rcs ? 0.4 : p.outerRadius)
+        let r: Double = p.kind == .engine ? 0.35 : (p.kind == .rcs ? p.rcsKind.outerRadius + 0.05 : p.outerRadius)
         welds.append(WeldFX(center: w.point(DVec3(0, seamY, 0)), axis: w.vector(DVec3(0, 1, 0)), radius: r))
     }
 }

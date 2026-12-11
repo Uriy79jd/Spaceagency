@@ -65,7 +65,8 @@ enum StackAssembly {
         var id: String; var pivot: DVec3; var exit: DVec3; var ring: Bool; var maxGimbalDeg: Double
         var def: PartDefinition? = nil        // builder crafts: this slot's engine (nil = the segment's default Raptor)
     }
-    struct Thruster { var id: String; var position: DVec3; var exhaust: DVec3; var force: Double }
+    /// isp: specific impulse the stage's RCS tank is drawn at (cold gas by default; biprop pods RCSStyle.isp).
+    struct Thruster { var id: String; var position: DVec3; var exhaust: DVec3; var force: Double; var isp: Double = RCSGas.isp }
 
     /// One separable segment: dry mass properties (diagonal inertia about its CoM, segment frame) and what it carries.
     struct SegmentSpec {

@@ -61,7 +61,10 @@ extension BuilderUI {
             return [TrayItem(id: "decoupler", kind: .decoupler, name: "Decoupler", tip: "Decoupler: splits the rocket into stages"),
                     TrayItem(id: "interstage", kind: .interstage, name: "Interstage", tip: "Interstage: separates stages and houses the upper engine")]
         case .control:
-            return [TrayItem(id: "rcs", kind: .rcs, name: "RCS", tip: "RCS thrusters: turn the craft when the engines are off. Need an RCS tank on the same stage"),
+            // RCS thruster kinds (RCSStyle): the quad block keeps the old "rcs" id
+            return RCSStyle.allCases.map { st in
+                       TrayItem(id: st == .quad ? "rcs" : "rcs." + st.rawValue, kind: .rcs, rcsStyle: st, name: st.shortName, tip: st.tip)
+                   } + [
                     TrayItem(id: "rcsTank", kind: .rcsTank, name: "RCS tank", tip: "RCS tank (N₂ at 300 bar): the gas its stage's RCS thrusters fire. Drag the handles to resize. It can go inside a tank (Properties)"),
                     TrayItem(id: "gridFin", kind: .gridFin, name: "Grid fin",
                              tip: "Grid fin: folds flat on the way up, opens and steers on the way back down. Put 4 near the top of a booster")]
@@ -117,7 +120,7 @@ extension BuilderUI {
     }
 
     private func tile(_ it: TrayItem) -> some View {
-        PartTile(kind: it.kind, engine: it.kind == .engine ? it.engine : nil,
+        PartTile(kind: it.kind, engine: it.kind == .engine ? it.engine : nil, rcsStyle: it.rcsStyle,
                  dot: it.kind == .tank ? Theme.fuel(it.propellant.name) : nil, name: it.name, carrying: carrying == it.id)
             .contentShape(Rectangle())
             .onTapGesture {
@@ -136,7 +139,7 @@ extension BuilderUI {
                         }
                         guard carrying == it.id else { return }
                         let over = engine.builderTrayFrame.contains(v.location)
-                        engine.builderTrayDrag(it.kind, engine: it.engine, at: v.location, overTray: over)
+                        engine.builderTrayDrag(it.kind, engine: it.engine, rcsStyle: it.rcsStyle, at: v.location, overTray: over)
                     }
                     .onEnded { v in
                         guard carrying == it.id else { return }
@@ -151,7 +154,7 @@ extension BuilderUI {
     }
 
     func add(_ it: TrayItem) {
-        engine.builderQuickAdd(it.kind, engine: it.engine)
+        engine.builderQuickAdd(it.kind, engine: it.engine, rcsStyle: it.rcsStyle)
         if it.kind == .tank && it.propellant != .methalox {
             engine.builderEdit { $0.setPropellant(it.propellant) }
         }

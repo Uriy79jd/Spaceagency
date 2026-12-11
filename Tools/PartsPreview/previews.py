@@ -226,8 +226,43 @@ def small_parts():
         sx, sy = screen(eye, tgt, 42, W, H, (ax + 2.6, 6.0 - i * 2.4 - 0.85, 0)); items.append((sx, sy, f"solar array {f}"))
     label(path, items, "Smaller parts and how they move", "Fins fold up against the hull, legs swing down on their struts, arrays unfold panel by panel")
 
+# ------------------------------------------------------------------ 12. RCS thruster kinds
+def rcs_sheet():
+    """The four RCS kinds on a piece of tank wall (r 4.5 m), with each nozzle's exhaust drawn as an arrow."""
+    import stack_geom as G
+    s = R.Scene(); r = 4.5
+    hull = G.lathe_arc([(r, 3.2), (r, -1.4)], math.pi / 2 - 0.66, math.pi / 2 + 0.66, 72)
+    s.add([("hull", hull, PG.stainless)], T((0, 0, 0)))
+    thetas = (0.45, 0.15, -0.15, -0.45)       # around the hull, facing the camera (+X); +Z is screen-left
+    for st, th in zip(PG.RCS_STYLES, thetas):
+        s.add(PG.rcsStyled(st), pose(th, 1.0, r))
+    s.finish()
+    W, H = 2400, 1200
+    eye, tgt = (r + 6.0, 2.3, 0.0), (r, 0.9, 0.0)
+    fov = 29
+    path = f"{OUT}/12_rcs_thruster_kinds.png"
+    R.render(s, eye, tgt, fov, W, H, SUN, path, ground=False, exposure=0.7)
+    im = Image.open(path).convert("RGB"); d = ImageDraw.Draw(im)
+    names = {"quad": "Quad block", "flush": "Flush ports", "linear": "Single nozzle", "biprop": "Biprop pod"}
+    items = []
+    for st, th in zip(PG.RCS_STYLES, thetas):
+        M = pose(th, 1.0, r)
+        for pos, ex in PG.rcs_ports(st):
+            a = (M @ np.r_[np.asarray(pos, float), 1.0])[:3]
+            b = a + (M[:3, :3] @ ex) * 0.55
+            ax, ay = screen(eye, tgt, fov, W, H, a); bx, by = screen(eye, tgt, fov, W, H, b)
+            d.line((ax, ay, bx, by), fill=(90, 200, 255), width=5)
+            dx, dy = bx - ax, by - ay; L = max(math.hypot(dx, dy), 1e-3); ux, uy = dx / L, dy / L
+            d.polygon([(bx + ux * 14, by + uy * 14), (bx - uy * 9, by + ux * 9), (bx + uy * 9, by - ux * 9)], fill=(90, 200, 255))
+        f, isp, kg = PG.RCS_INFO[st]
+        n = len(PG.rcs_ports(st))
+        sx, sy = screen(eye, tgt, fov, W, H, (M @ np.r_[0.0, -1.15, 0.0, 1.0])[:3])
+        items.append((sx, sy, names[st])); items.append((sx, sy + 42, f"{n} x {f/1000:.1f} kN, Isp {isp} s, {kg} kg"))
+    im.save(path)
+    label(path, items, "RCS thruster kinds", "Blue arrows: where each nozzle's gas goes (the push is the opposite way). Shown on a 9 m tank")
+
 if __name__ == "__main__":
     which = sys.argv[2:] or ["1", "2", "3", "4", "5", "6", "7"]
-    fns = {"1": engines_lineup, "2": engine_closeups, "3": booster_sheet, "4": lander_sheet, "5": cabin_interior, "6": satellite_sheet, "7": small_parts}
+    fns = {"1": engines_lineup, "2": engine_closeups, "3": booster_sheet, "4": lander_sheet, "5": cabin_interior, "6": satellite_sheet, "7": small_parts, "12": rcs_sheet}
     for w in which:
         fns[w](); print("done", w, flush=True)

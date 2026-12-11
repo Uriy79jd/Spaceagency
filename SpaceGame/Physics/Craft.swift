@@ -330,7 +330,7 @@ enum CraftAttach: Codable, Equatable {
 
 struct CraftPart: Codable, Identifiable, Equatable {
     /// The name the player sees for this part everywhere (builder inspector, action rows, the flight part card).
-    var displayName: String { kind == .engine ? (engine?.name ?? "Engine") : kind.name }
+    var displayName: String { kind == .engine ? (engine?.name ?? "Engine") : (kind == .rcs ? rcsKind.name : kind.name) }
 
     var id: Int
     var kind: CraftPartKind
@@ -357,6 +357,10 @@ struct CraftPart: Codable, Identifiable, Equatable {
     var headerTank: Bool? = nil
     /// RCS tanks: mounted inside the parent tank (hidden from outside, like Starship's COPVs). nil = on the skin.
     var inside: Bool? = nil
+    /// RCS thrusters: which kind (RCSStyle: quad block, flush ports, single nozzle, biprop pod). nil = quad block.
+    var rcsStyle: RCSStyle? = nil
+    /// Heat shield tiles: this part carries the craft's tiled side (Craft.heatShield). nil = bare.
+    var tiled: Bool? = nil
 
     var radius: Double { diameter / 2 }
 
@@ -370,7 +374,7 @@ struct CraftPart: Codable, Identifiable, Equatable {
     var bottomY: Double {
         switch kind {
         case .engine: return -(engine?.def.heightM ?? 3.1)
-        case .rcs: return -0.45
+        case .rcs: return rcsKind.bottomY
         case .tank, .noseCone, .fairing, .payload, .decoupler, .interstage, .rcsTank: return 0
         default: return libraryBottomY
         }
@@ -379,7 +383,7 @@ struct CraftPart: Codable, Identifiable, Equatable {
         switch kind {
         case .engine: return 0.35                        // gimbal block / thrust puck above the mount plane
         case .tank: return aftSkirt + height + forwardSkirt
-        case .rcs: return 0.45
+        case .rcs: return rcsKind.topY
         case .noseCone, .fairing, .payload, .decoupler, .interstage, .rcsTank: return height
         default: return libraryTopY
         }
@@ -417,7 +421,7 @@ struct CraftPart: Codable, Identifiable, Equatable {
     var outerRadius: Double {
         switch kind {
         case .engine: return (engine?.def.exitDiameterM ?? 1.3) / 2
-        case .rcs: return 0.35
+        case .rcs: return rcsKind.outerRadius
         case .gridFin, .landingLeg, .catchPin, .solarArray, .window, .antenna: return libraryOuterRadius
         default: return radius
         }
@@ -476,7 +480,7 @@ struct CraftPart: Codable, Identifiable, Equatable {
         case .interstage:
             return 2 * Double.pi * r * height * 0.005 * rho * 1.2
         case .rcs:
-            return 95                                                           // pod, valves, 4 cold-gas thrusters
+            return rcsKind.dryMass                                              // body, valves, nozzles (RCSStyle)
         case .rcsTank:
             return RCSGas.copvDryMass(volume: gasVolume)
         default:

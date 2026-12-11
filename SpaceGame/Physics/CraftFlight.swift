@@ -150,16 +150,18 @@ struct CraftFlightPlan {
         upper.spec.length = max(upperTopRel, payloadBase)
         plan.design = FlightDesign(booster: booster.spec, upper: upper.spec, fairingPlus: fp, fairingMinus: fm, payload: pay,
                                boosterTop: boosterTop, fairingBaseY: fairingBase, payloadBaseY: payloadBase)
-        // flight ids for action groups: engines in FlightSim order, RCS pods → their 4 ports, separators of the booster
+        // flight ids for action groups: engines in FlightSim order, RCS parts → their ports, separators of the booster
         for (k, pid) in plan.engineParts.enumerated() {
             let id: String = k < booster.engineParts.count ? "booster.engine.\(k)" : "upper.engine.\(k - booster.engineParts.count)"
             plan.flightIDs[pid] = [id]
         }
         for (seg, ids) in [("booster", lower), ("upper", upperIDs)] {
-            var pod = 0
-            for id in ids.sorted() where c.part(id)?.kind == .rcs {
-                plan.flightIDs[id] = (0..<4).map { "\(seg).rcs.\(pod * 4 + $0)" }
-                pod += 1
+            var port = 0                       // RCS parts carry 4 (quad / biprop), 5 (flush) or 1 (single nozzle) ports
+            for id in ids.sorted() {
+                guard let p = c.part(id), p.kind == .rcs else { continue }
+                let n: Int = p.rcsKind.portCount
+                plan.flightIDs[id] = (0..<n).map { "\(seg).rcs.\(port + $0)" }
+                port += n
             }
         }
         for id in lower where c.part(id)?.kind.separates == true { plan.flightIDs[id] = ["interstage"] }
@@ -275,12 +277,26 @@ struct CraftFlightPlan {
                                                      maxGimbalDeg: min(def.maxGimbalDeg, max(p.gimbalLimit ?? def.maxGimbalDeg, 0)), def: def))
                 engineParts.append(id)
             case .rcs:
-                let ang: Double = atan2(pose.position.z, pose.position.x)
-                let rr: Double = simd_length(SIMD2<Double>(pose.position.x, pose.position.z))
                 let y: Double = pose.position.y - origin
-                for j in 0..<4 {
-                    let port = StackAssembly.rcsPort(angle: ang, port: j, y: y, radius: max(rr, 0.3))
-                    rcs.append(StackAssembly.Thruster(id: "\(prefix).rcs.\(rcs.count)", position: port.position, exhaust: port.exhaust, force: 2_000))
+                let style: RCSStyle = p.rcsKind
+                if style == .quad {
+                    // the original quad block: hull-scarfed ports exactly as before (StackAssembly.rcsPort)
+                    let ang: Double = atan2(pose.position.z, pose.position.x)
+                    let rr: Double = simd_length(SIMD2<Double>(pose.position.x, pose.position.z))
+                    for j in 0..<4 {
+                        let port = StackAssembly.rcsPort(angle: ang, port: j, y: y, radius: max(rr, 0.3))
+                        rcs.append(StackAssembly.Thruster(id: "\(prefix).rcs.\(rcs.count)", position: port.position, exhaust: port.exhaust,
+                                                          force: style.force, isp: style.isp))
+                    }
+                } else {
+                    // flush ports / single nozzle / biprop pod: the style's ports in the part frame (RCSStyle.localPorts)
+                    for port in style.localPorts {
+                        var at: DVec3 = pose.point(port.position)
+                        at.y -= origin
+                        let ex: DVec3 = simd_normalize(pose.vector(port.exhaust))
+                        rcs.append(StackAssembly.Thruster(id: "\(prefix).rcs.\(rcs.count)", position: at, exhaust: ex,
+                                                          force: style.force, isp: style.isp))
+                    }
                 }
                 rcsY += y; nPods += 1
             case .rcsTank:

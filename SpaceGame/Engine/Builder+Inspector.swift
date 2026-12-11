@@ -84,6 +84,14 @@ extension Builder {
         commit(on ? "RCS tank inside the tank" : "RCS tank on the skin")
     }
 
+    /// RCS thrusters: the kind (quad block, flush ports, single nozzle, biprop pod). Symmetry siblings follow.
+    func setRCSStyle(_ st: RCSStyle) {
+        guard let s = selected, craft.part(s)?.kind == .rcs else { return }
+        pushUndo()
+        for id in siblings(s) { craft.edit(id) { $0.rcsStyle = st == .quad ? nil : st } }
+        commit(st.name)
+    }
+
     /// PART STYLE: skin finish (nil = automatic). Symmetry siblings follow.
     func setFinish(_ f: PartFinish?) {
         guard let s = selected else { return }

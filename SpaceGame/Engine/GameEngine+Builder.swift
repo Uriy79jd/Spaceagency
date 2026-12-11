@@ -236,8 +236,8 @@ extension GameEngine {
     }
 
     /// Carry a new part in from the tray (`p` in the Metal view's points).
-    func builderTrayDrag(_ kind: CraftPartKind, engine: EngineModel, at p: CGPoint, overTray: Bool) {
-        if !builder.isDragging { builder.beginTrayDrag(kind, engine: engine) }
+    func builderTrayDrag(_ kind: CraftPartKind, engine: EngineModel, rcsStyle: RCSStyle? = nil, at p: CGPoint, overTray: Bool) {
+        if !builder.isDragging { builder.beginTrayDrag(kind, engine: engine, rcsStyle: rcsStyle) }
         builderPanMoved(to: p, overTray: overTray)
     }
 
@@ -246,8 +246,8 @@ extension GameEngine {
         builderPanEnded(overTray: overTray)
     }
 
-    func builderQuickAdd(_ kind: CraftPartKind, engine: EngineModel) {
-        builder.quickAdd(kind, engine: engine)
+    func builderQuickAdd(_ kind: CraftPartKind, engine: EngineModel, rcsStyle: RCSStyle? = nil) {
+        builder.quickAdd(kind, engine: engine, rcsStyle: rcsStyle)
         if let s = builder.selected { builderFocusOn(s) }
         pushBuilderUI(force: true)
     }

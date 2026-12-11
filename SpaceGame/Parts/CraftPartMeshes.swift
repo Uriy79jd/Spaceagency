@@ -333,3 +333,86 @@ extension CraftMesh {
         ]
     }
 }
+
+// MARK: RCS thruster kinds (RCSStyle). Part frame: origin on the parent's skin, +X out, +Y up, +Z along the skin.
+// Every nozzle sits on RCSStyle.localPorts and points along its exhaust, so the gas leaves exactly where it is drawn.
+extension CraftMesh {
+    /// Rotation taking +Y onto `dir` (unit).
+    static func yTo(_ dir: Vec3) -> float4x4 {
+        let up = Vec3(0, 1, 0)
+        let axis = simd_cross(up, dir)
+        let s = simd_length(axis)
+        if s > 1e-5 { return float4x4(rotationAxis: axis / s, angle: atan2f(s, simd_dot(up, dir))) }
+        return simd_dot(up, dir) < 0 ? float4x4(rotationAxis: Vec3(1, 0, 0), angle: .pi) : matrix_identity_float4x4
+    }
+    /// A small bell along +Y from its throat (y = 0) to its exit (y = length), with a dark mouth just inside the lip.
+    static func smallBell(throat rt: Float, exit re: Float, length L: Float) -> MeshData {
+        MeshBuilder.lathe([SIMD2(0, L - 0.015), SIMD2(re * 0.86, L - 0.01), SIMD2(re, L), SIMD2(rt * 1.1, L * 0.25),
+                           SIMD2(rt, 0), SIMD2(0, 0)], segments: 16, creaseDegrees: 40)
+    }
+
+    static func rcsStyled(_ st: RCSStyle) -> [MeshPart] {
+        var body = MeshData(), nozzles = MeshData(), trim = MeshData()
+        let ports = st.localPorts
+        switch st {
+        case .quad:
+            return rcsPod()
+        case .flush:
+            // Starship style: a thin plate set into the skin (a hair proud so it never z-fights the tank), with five
+            // dark scarfed port holes. Nothing sticks out into the airflow.
+            body.append(MeshBuilder.box(size: Vec3(0.02, 0.62, 0.62)), transform: float4x4(translation: Vec3(0.004, 0, 0)))
+            for q in ports {
+                let pos = Vec3(Float(q.position.x), Float(q.position.y), Float(q.position.z))
+                let ex = simd_normalize(Vec3(Float(q.exhaust.x), Float(q.exhaust.y), Float(q.exhaust.z)))
+                // the port: a short dark throat tube through the plate, its rim flush with the plate face
+                nozzles.append(MeshBuilder.cylinder(radius: 0.045, height: 0.05, segments: 14),
+                               transform: float4x4(translation: pos + Vec3(0.012, 0, 0)) * yTo(ex))
+                trim.append(MeshBuilder.torus(major: 0.055, minor: 0.008, majorSegments: 16, minorSegments: 6),
+                            transform: float4x4(translation: pos + Vec3(0.016, 0, 0)) * yTo(Vec3(1, 0, 0)))
+            }
+            return [
+                MeshPart(name: "rcsPlate", data: body, material: titanium),
+                MeshPart(name: "rcsPorts", data: nozzles, material: darkSteel),
+                MeshPart(name: "rcsPortRims", data: trim, material: aluminium),
+            ]
+        case .linear:
+            // one nozzle on a round boss: the bell's exit is the port
+            body.append(MeshBuilder.cylinder(radius: 0.11, height: 0.06, segments: 20),
+                        transform: float4x4(translation: Vec3(0.03, 0, 0)) * yTo(Vec3(1, 0, 0)))
+            for q in ports {
+                let pos = Vec3(Float(q.position.x), Float(q.position.y), Float(q.position.z))
+                let ex = simd_normalize(Vec3(Float(q.exhaust.x), Float(q.exhaust.y), Float(q.exhaust.z)))
+                let L: Float = 0.07
+                nozzles.append(smallBell(throat: 0.025, exit: 0.055, length: L), transform: float4x4(translation: pos - ex * L) * yTo(ex))
+            }
+            trim.append(MeshBuilder.cylinder(radius: 0.035, height: 0.05, segments: 12),
+                        transform: float4x4(translation: Vec3(0.07, 0, 0)) * yTo(Vec3(1, 0, 0)))
+            return [
+                MeshPart(name: "rcsBoss", data: body, material: whitePaint),
+                MeshPart(name: "rcsNozzles", data: nozzles, material: darkSteel),
+                MeshPart(name: "rcsValve", data: trim, material: titanium),
+            ]
+        case .biprop:
+            // Apollo / Dragon-like quad: a rounded cowling on a base plate, four bells at its ends, a gold heater band
+            let cowl = MeshBuilder.lathe([SIMD2(0, 0.46), SIMD2(0.12, 0.44), SIMD2(0.19, 0.36), SIMD2(0.21, 0.0),
+                                          SIMD2(0.19, -0.36), SIMD2(0.12, -0.44), SIMD2(0, -0.46)], segments: 24, creaseDegrees: 50)
+            // the cowl is a lathe about Y, flattened against the skin: squash it in X and push it out
+            let squash = float4x4(diagonal: Vec4(0.62, 1, 1, 1))
+            body.append(cowl, transform: float4x4(translation: Vec3(0.16, 0, 0)) * squash)
+            body.append(MeshBuilder.box(size: Vec3(0.04, 0.9, 0.5)), transform: float4x4(translation: Vec3(0.02, 0, 0)))
+            trim.append(MeshBuilder.cylinder(radius: 0.212, height: 0.08, segments: 24, capped: false),
+                        transform: float4x4(translation: Vec3(0.16, 0.1, 0)) * squash)
+            for q in ports {
+                let pos = Vec3(Float(q.position.x), Float(q.position.y), Float(q.position.z))
+                let ex = simd_normalize(Vec3(Float(q.exhaust.x), Float(q.exhaust.y), Float(q.exhaust.z)))
+                let L: Float = 0.16
+                nozzles.append(smallBell(throat: 0.028, exit: 0.07, length: L), transform: float4x4(translation: pos - ex * L) * yTo(ex))
+            }
+            return [
+                MeshPart(name: "rcsCowl", data: body, material: whitePaint),
+                MeshPart(name: "rcsHeater", data: trim, material: mli),
+                MeshPart(name: "rcsNozzles", data: nozzles, material: darkSteel),
+            ]
+        }
+    }
+}

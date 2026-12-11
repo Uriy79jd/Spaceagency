@@ -28,7 +28,7 @@ extension BuilderUI {
     @ViewBuilder func properties(_ p: CraftPart) -> some View {
         // header: name, mass, stage, activation group
         HStack(spacing: 6 * s) {
-            PartGlyph(kind: p.kind, engine: p.engine).frame(width: 22 * s, height: 22 * s)
+            PartGlyph(kind: p.kind, engine: p.engine, rcsStyle: p.rcsStyle).frame(width: 22 * s, height: 22 * s)
             Text(b.selectedName).font(Theme.title(10 * s)).foregroundColor(Theme.ink).lineLimit(1).minimumScaleFactor(0.7)
             Spacer(minLength: 0)
             if b.selectionCount > 1 {
@@ -74,6 +74,20 @@ extension BuilderUI {
                            tip: "Mount it inside the tank it sits on, hidden from outside") { on in
                     engine.builderEdit { $0.setInside(on) }
                 }
+            }
+        }
+        if p.kind == .rcs {
+            let st: RCSStyle = p.rcsKind
+            PropSection("RCS thrusters") {
+                PropStepper(title: "Kind", value: st.shortName, tip: st.tip) { d in
+                    let all = RCSStyle.allCases
+                    let i: Int = all.firstIndex(of: st) ?? 0
+                    let n = all.count
+                    engine.builderEdit { $0.setRCSStyle(all[((i + d) % n + n) % n]) }
+                }
+                PropRow(k: "Nozzles", v: "\(st.portCount) × \(String(format: "%.1f", st.force / 1000)) kN")
+                PropRow(k: "Propellant", v: st == .biprop ? "Hypergolic · Isp \(Int(st.isp)) s" : "N₂ cold gas · Isp \(Int(st.isp)) s",
+                        tip: "Draws its stage's RCS tank. Higher Isp makes the same tank last longer")
             }
         }
         if p.kind == .crewCabin {
