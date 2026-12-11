@@ -11,7 +11,8 @@ using namespace metal;
 struct PrintInst {
     float4 centre;     // xyz ankle point on the ground, camera-relative; w side (−1 / +1: the soles are handed)
     float4 fwd;        // xyz unit, along the boot (toe); w strength 0…1 (fading)
-    float4 up;         // xyz unit ground normal; w kind: 0 dry sand, 1 lunar regolith, 2 wet sand
+    float4 up;         // xyz unit ground normal; w kind: 0 dry sand, 1 lunar regolith, 2 wet sand,
+                       //   3 lunar regolith over polar ice (frost in the floor), 4 jetpack scour (a shallow dish, Moon)
     float4 misc;       // x depth (m), y seed, z, w unused
 };
 
@@ -30,9 +31,10 @@ vertex PrintOut printVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     uint c = kBoxIdx[vid];
     float3 up = p.up.xyz, fw = p.fwd.xyz;
     float3 ac = normalize(cross(up, fw));                 // right-handed (across, up, along): winding stays outward
-    float x = (c & 1u) ? 0.12 : -0.12;
-    float y = (c & 2u) ? 0.08 : -0.08;
-    float z = (c & 4u) ? 0.24 : -0.13;
+    bool scour = p.up.w > 3.5;
+    float x = (c & 1u) ? (scour ? 0.85 : 0.12) : (scour ? -0.85 : -0.12);
+    float y = (c & 2u) ? (scour ? 0.18 : 0.08) : (scour ? -0.18 : -0.08);
+    float z = (c & 4u) ? (scour ? 0.85 : 0.24) : (scour ? -0.85 : -0.13);
     float3 w = p.centre.xyz + ac * x + up * y + fw * z;
     PrintOut o;
     o.position = f.viewProj * float4(w, 1.0);
@@ -63,11 +65,14 @@ inline float soleD(float2 q, float side) {
     return d;
 }
 
+/// Lunar ground (regolith, and regolith over ice): cohesive, steep-walled prints, almost no sky light.
+inline bool lunarKind(float kind) { return (kind > 0.5 && kind < 1.5) || kind > 2.5; }
+
 /// The print's height field (m, relative to the undisturbed ground) at q.
 inline float printH(float2 q, float side, float D, float kind) {
     float d = soleD(q, side);
     // walls: sand slumps to its angle of repose (~33°); regolith (cohesive, interlocking grains) holds steep walls
-    float wall = kind > 0.5 && kind < 1.5 ? 0.45 * D : 1.4 * D;
+    float wall = lunarKind(kind) ? 0.45 * D : 1.4 * D;
     float inside = smoothstep(0.5 * wall, -0.5 * wall, d);
     // heel strike and toe-off press the ends a little deeper
     float ends = 1.0 + 0.25 * smoothstep(0.02, -0.05, q.y) + 0.2 * smoothstep(0.09, 0.14, q.y);
@@ -78,6 +83,24 @@ inline float printH(float2 q, float side, float D, float kind) {
     float rim = exp(-pow((d - 0.6 * wall - 0.006) / (0.35 * wall + 0.005), 2.0));
     h += D * 0.28 * rim;
     return h;
+}
+
+/// The jetpack's scour: a shallow round dish blown out of the regolith under the nozzles, its floor combed by radial
+/// streaks where the exhaust ran outward, with a low lip of thrown-out grains round it (r = distance from centre, m).
+inline float scourH(float2 q, float D, float seed) {
+    float r = length(q);
+    float a = atan2(q.y, q.x);
+    float R = 0.55 + 0.08 * sin(a * 3.0 + seed * 6.0);                    // not a perfect circle
+    float bowl = 1.0 - smoothstep(0.15 * R, R, r);
+    bowl = bowl * bowl * (3.0 - 2.0 * bowl);
+    float streak = 0.5 + 0.5 * sin(a * 23.0 + seed * 11.0 + 3.0 * sin(a * 5.0 + seed));
+    float h = -D * bowl * (1.0 - 0.25 * streak * smoothstep(0.1, 0.4, r));
+    h += D * 0.22 * exp(-pow((r - 1.08 * R) / 0.09, 2.0));
+    return h;
+}
+
+inline float printHeight(float2 q, float side, float D, float kind, float seed) {
+    return kind > 3.5 ? scourH(q, D, seed) : printH(q, side, D, kind);
 }
 
 fragment float4 printFragment(PrintOut in [[stage_in]],
@@ -98,16 +121,18 @@ fragment float4 printFragment(PrintOut in [[stage_in]],
     float2 q = float2(dot(rel, ac), dot(rel, fw));
     float hz = dot(rel, up);
     // only the ground itself: not his boot standing in the print, not anything above or below
-    float onGround = 1.0 - smoothstep(0.03, 0.06, abs(hz));
-    float edge = (1.0 - smoothstep(0.09, 0.115, abs(q.x))) * (1.0 - smoothstep(0.2, 0.235, q.y)) * smoothstep(-0.125, -0.1, q.y);
+    float side = p.centre.w, D = p.misc.x, kind = p.up.w, seed = p.misc.y;
+    bool scour = kind > 3.5;
+    float onGround = 1.0 - (scour ? smoothstep(0.10, 0.16, abs(hz)) : smoothstep(0.03, 0.06, abs(hz)));
+    float edge = scour ? 1.0 - smoothstep(0.7, 0.82, length(q))
+                       : (1.0 - smoothstep(0.09, 0.115, abs(q.x))) * (1.0 - smoothstep(0.2, 0.235, q.y)) * smoothstep(-0.125, -0.1, q.y);
     float k = p.fwd.w * onGround * edge;
     if (k < 0.004) return float4(1.0);
-    float side = p.centre.w, D = p.misc.x, kind = p.up.w;
     // slope of the print's height field → the shaded normal
-    const float e = 0.0025;
-    float h0 = printH(q, side, D, kind);
-    float hx = (printH(q + float2(e, 0.0), side, D, kind) - printH(q - float2(e, 0.0), side, D, kind)) / (2.0 * e);
-    float hy = (printH(q + float2(0.0, e), side, D, kind) - printH(q - float2(0.0, e), side, D, kind)) / (2.0 * e);
+    const float e = scour ? 0.01 : 0.0025;
+    float h0 = printHeight(q, side, D, kind, seed);
+    float hx = (printHeight(q + float2(e, 0.0), side, D, kind, seed) - printHeight(q - float2(e, 0.0), side, D, kind, seed)) / (2.0 * e);
+    float hy = (printHeight(q + float2(0.0, e), side, D, kind, seed) - printHeight(q - float2(0.0, e), side, D, kind, seed)) / (2.0 * e);
     float3 n = normalize(up - ac * hx - fw * hy);
     float3 L = normalize(f.lightDir.xyz);
     float nl0 = dot(up, L);
@@ -127,13 +152,13 @@ fragment float4 printFragment(PrintOut in [[stage_in]],
         float2 dir = Lt / lt;
         float rise = max(nl0, 0.0) / lt;                  // height gained per metre toward the light
         for (int i = 1; i <= 5; i++) {
-            float s = 0.008 * float(i * i) * 0.6 + 0.004;
-            float hs = printH(q + dir * s, side, D, kind);
+            float s = (0.008 * float(i * i) * 0.6 + 0.004) * (scour ? 4.0 : 1.0);
+            float hs = printHeight(q + dir * s, side, D, kind, seed);
             vis *= 1.0 - smoothstep(0.0, 0.0025, hs - (h0 + s * rise));
         }
     }
     // ambient share of the light on open ground: the sky on the Earth, only the sunlit dust round about on the Moon
-    float moon = kind > 0.5 && kind < 1.5 ? 1.0 : 0.0;
+    float moon = lunarKind(kind) ? 1.0 : 0.0;
     float A = mix(0.32, 0.06, moon);
     float ao = 1.0 - 0.35 * clamp(-h0 / max(D, 1e-3), 0.0, 1.0);
     float before = A + S * max(nl0, 0.0);
@@ -141,7 +166,17 @@ fragment float4 printFragment(PrintOut in [[stage_in]],
     float ratio = after / max(before, 1e-3);
     // packed floor: compacted sand is a shade darker; wet sand darker still (the water squeezed up into the print)
     float floorK = smoothstep(0.0, -0.4 * D, h0);
-    ratio *= 1.0 - floorK * (kind > 1.5 ? 0.16 : 0.05);
-    ratio = clamp(ratio, 0.15, 2.6);
+    // (on the Moon the pressed floor is darker too: crushed, smoothed grains lose the fluffy surface's bright backscatter)
+    ratio *= 1.0 - floorK * (kind > 1.5 && kind < 2.5 ? 0.16 : (moon > 0.5 ? 0.12 : 0.05));
+    float hi = 2.6;
+    if (kind > 2.5 && kind < 3.5) {
+        // polar ice under the crust: the boot breaks through to white frost, patchy, brightest at heel and ball
+        float2 g = q * 90.0 + seed * 17.0;
+        float n = fract(sin(dot(floor(g), float2(12.9898, 78.233))) * 43758.5453);
+        float frost = floorK * smoothstep(0.25, 0.75, n * 0.6 + 0.4 * floorK);
+        ratio *= 1.0 + 3.6 * frost;
+        hi = 6.0;
+    }
+    ratio = clamp(ratio, 0.15, hi);
     return float4(mix(float3(1.0), float3(ratio), k), 1.0);
 }

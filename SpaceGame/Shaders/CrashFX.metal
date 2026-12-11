@@ -37,20 +37,20 @@ vertex CrashSpriteOut crashSpriteVertex(uint vid [[vertex_id]], uint iid [[insta
     float3 right = float3(f.view[0][0], f.view[1][0], f.view[2][0]);
     float3 up = float3(f.view[0][1], f.view[1][1], f.view[2][1]);
     float3 wp = rel + (right * rc.x + up * rc.y) * size;
-    if (kind == 2) {
-        // sparks: streak along the screen-space motion (cheap motion blur)
+    if (kind == 2 || kind == 8) {
+        // sparks (and the Moon's blasted grains): streak along the screen-space motion (cheap motion blur)
         float3 v = s.c.xyz;
         float2 vs = float2(dot(v, right), dot(v, up));
         float sl = length(vs);
         if (sl > 0.5) {
             float2 dir = vs / sl;
-            float stretch = min(sl * 0.035, 3.0) * max(size, 0.1);
+            float stretch = (kind == 8 ? min(sl * 0.05, 2.0) : min(sl * 0.035, 3.0)) * max(size, 0.1);
             float along = c.x * dir.x + c.y * dir.y;
             wp = rel + (right * c.x + up * c.y) * size + (right * dir.x + up * dir.y) * along * stretch;
         }
     }
     o.position = f.viewProj * float4(wp, 1.0);
-    o.corner = (kind == 2) ? c : rc;
+    o.corner = (kind == 2 || kind == 8) ? c : rc;
     o.info = s.b;
     o.extra = float4(s.c.w, size, 0.0, 0.0);
     o.worldPos = wp;
@@ -180,6 +180,9 @@ fragment CrashTransOut crashSpriteFragment(CrashSpriteOut in [[stage_in]],
         } else if (kind == 6) {     // steam: bright white, dissolving
             alb = float3(0.95, 0.96, 0.98);
             a = 0.42 * pow(1.0 - t, 1.4);
+        } else if (kind == 8) {     // lunar regolith: dark grey grains, thin (no air: it never billows into a cloud)
+            alb = float3(0.30, 0.29, 0.28);
+            a = 0.34 * (1.0 - t) * (1.0 - t);
         } else {                    // dust / ejecta
             alb = float3(0.50, 0.44, 0.37);
             a = 0.34 * (1.0 - t);

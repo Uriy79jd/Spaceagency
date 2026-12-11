@@ -11,7 +11,7 @@ import Foundation
 import simd
 
 enum CrashSpriteKind: Int {
-    case fireball = 0, smoke = 1, spark = 2, flame = 3, flash = 4, spray = 5, steam = 6, dust = 7
+    case fireball = 0, smoke = 1, spark = 2, flame = 3, flash = 4, spray = 5, steam = 6, dust = 7, regolith = 8
 }
 
 /// A debris piece as the effects see it (world space).

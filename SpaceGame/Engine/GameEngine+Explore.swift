@@ -43,7 +43,7 @@ struct PotPrint {
     var side: Double
     var born: Double          // Pot time
     var life: Double          // s
-    var kind: Float           // 0 dry sand, 1 regolith, 2 wet sand
+    var kind: Float           // 0 dry sand, 1 regolith, 2 wet sand, 3 regolith over polar ice, 4 jet scour (Moon)
     var depth: Float          // m
     var seed: Double
     var moon: Bool
@@ -255,6 +255,7 @@ extension GameEngine {
         PotWalker.waveClock = (tsrMode ? tsr?.waveClock : nil) ?? simTime        // float on the waves that are drawn
         pot.step(dt: dt, move: move, jetOn: potUp, down: potDown, jump: potJumpRequest, faceDir: face, moon: moonNow, sun: sunWorld)
         potJumpRequest = false
+        if pot.realm == .moon, let m = moonNow { stepMoonDust(dt, moon: m) } else if !moonDust.grains.isEmpty { moonDust.clear() }
         // the jetpack's exhaust is steam: clear while hot, it condenses into a white cloud a metre or so below the
         // nozzles and drifts away (Earth only: in vacuum it just flashes off)
         if pot.jet > 0.05 && pot.realm == .earth && !pot.inWater {
@@ -306,6 +307,40 @@ extension GameEngine {
         recordFootfalls(moon: moonNow)
     }
 
+    /// The Moon under Pot: the jetpack's exhaust blasts regolith out sideways in fast, flat sheets (no air, so the
+    /// grains fly straight out and drop) and scours a shallow dish under him, deeper the longer and lower he hovers.
+    /// Reads only pot.jet and his position (nothing in his rig changes).
+    func stepMoonDust(_ dt: Double, moon m: DVec3) {
+        moonDust.update(dt: dt)
+        guard pot.jet > 0.05 else { moonBlastAcc = 0; return }
+        let fr = MoonTerrain.frame(moon: m, earth: GameEngine.earthCentreWorld)
+        let local = fr.toBody(pot.position - m)
+        let r = simd_length(local)
+        guard r > 1 else { return }
+        let dirL = local / r
+        let ground = MoonTerrain.supportRadius(local)
+        let h = r - ground
+        let reach = 7.0                                            // the plume stops moving dust ~7 m up
+        guard h < reach else { moonBlastAcc = 0; return }
+        let k = pot.jet * (1 - max(h, 0) / reach) * (1 - max(h, 0) / reach)
+        let gp = dirL * ground
+        moonBlastAcc += (40 + 260 * k) * dt
+        let n = Int(moonBlastAcc)
+        moonBlastAcc -= Double(n)
+        if n > 0 { moonDust.kick(at: gp, up: dirL, forward: .zero, strength: 1.5 + 4.5 * k, count: n, flat: true) }
+        if k > 0.25 && pot.time - moonBlastTime > 0.25 {
+            moonBlastTime = pot.time
+            let ref: DVec3 = abs(dirL.y) < 0.9 ? DVec3(0, 1, 0) : DVec3(1, 0, 0)
+            let t = simd_normalize(simd_cross(dirL, ref))
+            if let i = potPrints.lastIndex(where: { $0.moon && $0.kind == 4 && simd_length($0.pos - gp) < 0.5 }) {
+                potPrints[i].depth = min(potPrints[i].depth + Float(0.004 * k), 0.05)
+            } else {
+                potPrints.append(PotPrint(pos: gp, fwd: t, up: dirL, side: 1, born: pot.time, life: 1e9, kind: 4,
+                                          depth: Float(0.008 * k), seed: Double(potPrints.count % 97) * 0.618, moon: true))
+            }
+        }
+    }
+
     /// His boots in the ground: prints that stay in dry sand (and for good on the Moon), wash out in the swash and
     /// under water; every step on the Earth also bends the grass down for a while (Grass.metal trample).
     private func recordFootfalls(moon: DVec3?) {
@@ -336,6 +371,12 @@ extension GameEngine {
                 pr.fwd = simd_normalize(hdL - nl * simd_dot(hdL, nl))
                 pr.moon = true
                 pr.depth = Float(0.02 * hard)
+                // near the poles, in crater floors the Sun never reaches, water ice lies a few cm down: the print
+                // breaks the grey crust and shows white frost (kind 3); everywhere else it is darker compacted grey
+                let latS = abs(dirL.y)
+                if latS > 0.9962 || (latS > 0.9848 && simd_length(p0) - mR < -120) { pr.kind = 3 }
+                // every step kicks a thin fan of dust that flies a clean arc and drops (no air to hold it up)
+                moonDust.kick(at: p0, up: nl, forward: pr.fwd * 0.7, strength: 0.45 + 0.35 * hard, count: Int(6 + 5 * hard))
             } else if pot.realm == .earth {
                 potSteps.append((p, pot.time))
                 let n = simd_normalize(p - ec)
@@ -390,6 +431,9 @@ extension GameEngine {
         let pp = pot.pose(firstPerson: potFirstPerson)
         f.potParts = pp.parts.map { ($0.0, base * $0.1) }
         f.potBones = pp.bones
+        if pot.realm == .moon, let m = lastMoonWorld, !moonDust.grains.isEmpty {
+            f.crashSprites += moonDust.instances(cam: cam, moon: m, frame: MoonTerrain.frame(moon: m, earth: GameEngine.earthCentreWorld))
+        }
         f.potRipples = potRipples.map { r in
             let rel = r.0 - cam
             return Vec4(Float(rel.x), Float(rel.z), Float(pot.time - r.1), Float(r.2))
