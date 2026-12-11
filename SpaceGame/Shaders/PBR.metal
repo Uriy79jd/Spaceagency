@@ -672,6 +672,98 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
             }
             // a little dust low on the legs
             tint *= mix(float3(1.0), float3(0.82, 0.79, 0.74), (1.0 - smoothstep(0.08, 0.3, lp.y)) * 0.6);
+
+            // ---- a real EVA suit's outer layer (made like the NASA suit, kept soft and round): ripstop fabric with its
+            //      woven grid, stitched seams down the sides of the arms and legs, ribbed bellows joints at the knees
+            //      and elbows, bearing rings at the shoulders, red stripes round the thighs, mission patches on the
+            //      upper arms, and the scuffs and dust of real use. Limb axes from the sculpt's bind pose
+            //      (tools/pot/gen_pot.py limb_pts: arms 0.45 rad out, legs 0.12) ----
+            float sx = lp.x >= 0.0 ? 1.0 : -1.0;
+            float3 dl = float3(sx * 0.1197, -0.9928, 0.0);                  // leg axis (sin, cos 0.12)
+            float3 da = float3(sx * 0.4350, -0.9004, 0.0);                  // arm axis (sin, cos 0.45)
+            float3 lv = lp - float3(sx * 0.115, 0.58, 0.0);
+            float lt = dot(lv, dl);
+            float3 lr = lv - dl * lt;
+            float3 av = lp - float3(sx * 0.265, 0.90, 0.0);
+            float at = dot(av, da);
+            float3 ar = av - da * at;
+            float onLeg = step(lp.y, 0.565) * (1.0 - smoothstep(0.11, 0.13, length(lr))) * step(0.0, lt);
+            float onArm = step(0.235, abs(lp.x)) * (1.0 - smoothstep(0.1, 0.12, length(ar))) * smoothstep(-0.01, 0.01, at);
+            // ripstop weave: a fine square grid of heavier threads (faded out where it would shimmer)
+            float3 gq = lp / 0.0065;
+            float3 gf = abs(fract(gq) - 0.5);
+            float3 gd = 0.5 - gf;                                            // distance to the grid's thread planes
+            float gLine = 1.0 - smoothstep(0.03, 0.09, min(min(gd.x, gd.y), gd.z));
+            float gFade = 1.0 - smoothstep(0.25, 0.7, length(fwidth(gq)));
+            float rip = gLine * gFade;
+            tint *= 1.0 - 0.035 * rip;
+            h += rip * 0.00009;
+            // bellows (convolute) joints: soft ribs round the knee and the elbow
+            float kz = lt - 0.24;
+            float kneeW = (1.0 - smoothstep(0.03, 0.05, abs(kz))) * onLeg;
+            float ribK = cos(kz * 6.2831853 / 0.017);
+            float ez = at - 0.22;
+            float elbW = (1.0 - smoothstep(0.025, 0.042, abs(ez))) * onArm;
+            float ribE = cos(ez * 6.2831853 / 0.014);
+            h += 0.0028 * ribK * kneeW + 0.0022 * ribE * elbW;
+            tint *= 1.0 - 0.07 * (0.5 - 0.5 * ribK) * kneeW - 0.06 * (0.5 - 0.5 * ribE) * elbW;
+            // shoulder bearing: a raised ring where the arm meets the torso
+            float brg = (1.0 - smoothstep(0.002, 0.005, abs(at - 0.035))) * onArm;
+            h += brg * 0.0018;
+            tint = mix(tint, tint * float3(0.86, 0.87, 0.9), brg);
+            // seams down the outer and inner sides of the limbs, stitched (dashes along the limb)
+            float sideL = (1.0 - smoothstep(0.0015, 0.0035, abs(lr.z))) * onLeg * (1.0 - kneeW);
+            float sideA = (1.0 - smoothstep(0.0015, 0.0035, abs(ar.z))) * onArm * (1.0 - elbW) * step(0.05, at);
+            float dashL = step(0.45, fract(lt / 0.007)), dashA = step(0.45, fract(at / 0.007));
+            seam = max(seam, max(sideL * (0.55 + 0.45 * dashL), sideA * (0.55 + 0.45 * dashA)));
+            // red stripes round the thighs (as on the lead spacewalker's suit)
+            float stripe = smoothstep(0.065, 0.07, lt) * (1.0 - smoothstep(0.115, 0.12, lt)) * onLeg;
+            tint = mix(tint, float3(0.70, 0.09, 0.07) / 0.86, stripe);
+            h += stripe * 0.0004;
+            // mission patches on the upper arms, on the outside: a round agency patch (left), a flag-like patch (right)
+            float3 outD = float3(sx * 0.9004, 0.4350, 0.0);                  // the arm's outward side in the bind pose
+            float3 rn = normalize(ar + 1e-5);
+            float ang = atan2(rn.z, dot(rn, outD));
+            float2 pq = float2(ang * 0.078, at - 0.088);
+            float patchW = onArm * step(0.0, dot(rn, outD));
+            if (patchW > 0.5) {
+                if (sx < 0.0) {
+                    float pd = length(pq);
+                    float disc = 1.0 - smoothstep(0.029, 0.031, pd);
+                    float3 pc = float3(0.06, 0.10, 0.30);
+                    float ring = smoothstep(0.024, 0.0255, pd) * (1.0 - smoothstep(0.0285, 0.03, pd));
+                    pc = mix(pc, float3(0.92, 0.92, 0.9), ring);
+                    // an orange swoosh: an arc across the patch, and three white stars
+                    float sw = abs(length(pq - float2(-0.012, -0.03)) - 0.034);
+                    pc = mix(pc, float3(0.95, 0.45, 0.1), (1.0 - smoothstep(0.0025, 0.004, sw)) * (1.0 - ring) * step(pd, 0.024));
+                    for (int k = 0; k < 3; k++) {
+                        float2 sp = float2(-0.01 + 0.009 * float(k), 0.008 + 0.004 * float(k % 2));
+                        pc = mix(pc, float3(1.0), 1.0 - smoothstep(0.0012, 0.0022, length(pq - sp)));
+                    }
+                    tint = mix(tint, pc / 0.86, disc);
+                    h += disc * 0.0007 - ring * 0.0002;
+                } else {
+                    float2 ab = abs(pq) - float2(0.026, 0.017);
+                    float rect = 1.0 - smoothstep(0.0, 0.0015, max(ab.x, ab.y));
+                    float3 pc = float3(0.08, 0.16, 0.42);
+                    float bands = step(0.5, fract((pq.y + 0.017) / 0.0068));
+                    pc = mix(pc, mix(float3(0.92, 0.92, 0.9), float3(0.72, 0.12, 0.1), bands), step(-0.006, pq.x) * step(pq.y, 0.017));
+                    pc = mix(pc, float3(0.95, 0.95, 0.92), (1.0 - smoothstep(0.0015, 0.0028, length(pq - float2(-0.016, 0.006)))));
+                    float rim = rect * smoothstep(-0.0028, -0.0012, max(ab.x, ab.y));
+                    pc = mix(pc, float3(0.85, 0.85, 0.83), rim);
+                    tint = mix(tint, pc / 0.86, rect);
+                    h += rect * 0.0006;
+                }
+            }
+            // wear: scuffed knees and seat, grey at the elbows, faint grime over the fabric, a warmer tone at the seams
+            float grime = fbm3(lp * 7.0 + 11.0, 3);
+            tint *= 0.965 + 0.06 * grime;
+            float knees = kneeW * smoothstep(0.0, 0.06, lr.z) * (0.55 + 0.45 * fbm3(lp * 40.0, 2));
+            tint = mix(tint, tint * float3(0.8, 0.76, 0.7), knees * 0.7);
+            float seat = smoothstep(-0.05, -0.14, lp.z) * (1.0 - smoothstep(0.42, 0.56, lp.y)) * smoothstep(0.3, 0.42, lp.y);
+            tint = mix(tint, tint * float3(0.88, 0.86, 0.82), seat * 0.5 * grime);
+            tint = mix(tint, tint * float3(0.86, 0.86, 0.87), elbW * 0.5);
+            m.rough = mix(m.rough, 0.86, 0.6);
         }
         m.albedo *= tint * (0.95 + 0.07 * folds - 0.14 * seam);
         m.rough = clamp(m.rough + 0.08 * weave, 0.5, 0.95);
