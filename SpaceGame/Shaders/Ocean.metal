@@ -105,8 +105,17 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
                               constant FrameUniforms& f [[buffer(1)]],
                               constant OceanParams& op [[buffer(3)]],
                               constant float4* wv [[buffer(4)]]) {
-    if (in.h > kOceanEps) discard_fragment();           // land, beach, pad plane (−0.05 m): no water
+    // where the water stops: clearly dry land is cut here; along the shore the terrain mesh itself hides the water
+    // (depth test against the real ground), so the waterline follows the ground smoothly instead of the ocean grid's
+    // triangles (a jagged edge that jumped about as the camera-centred grid moved). The pad plane (5 cm under the
+    // datum, kilometres inland) is never sea.
     float3 wp = in.worldPos;
+    if (in.h > 0.6) discard_fragment();
+    if (in.h > kOceanEps) {
+        float3 nU = normalize(wp - f.earth.xyz);
+        float xdU = dot(nU, float3(0.45, 0.0, 0.893)) * f.earth.w;
+        if ((psPadDist2(nU) < 4.8288e-06 && xdU < 330.0) || length(wp) > 1500.0) discard_fragment();   // far: grid rule
+    }
     float L = op.grid.x;
     if (L > 0.0) {
         // near grid / far grid / patches: each keeps its own band of horizontal distance from the camera foot
@@ -150,7 +159,7 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     // glassy — the streaky, never-repeating texture of a real sea; what a pixel cannot resolve becomes roughness
     float gustA = vnoise2(wxz * (1.0 / 240.0) + t * float2(-0.05, 0.012));
     float gustB = vnoise2(wxz * (1.0 / 63.0) + float2(3.1, 7.7) + t * float2(-0.11, 0.02));
-    float patchW = 0.25 + 1.25 * smoothstep(0.25, 0.75, gustA * 0.7 + gustB * 0.3);
+    float patchW = 0.55 + 0.6 * smoothstep(0.25, 0.75, gustA * 0.7 + gustB * 0.3);
     float3 det = psDetailSlope(in.xz, wv, int(op.wave.y), footprint);
     float dA = patchW * min(sea, 1.8) * shore;
     // rings spreading from Pot wading, swimming and splashing in (capillary-gravity ripples, ~0.7 m, leaving a
@@ -188,9 +197,12 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     float3 Ein = sunE * max(muS, 0.0) + skyUp * 0.6;
 
     // water body: turquoise over sand in the shallows, dark blue in deep water
+    // in the surf zone the water carries sand: murky green-tan, you only see the bottom through the last few tens of cm
+    float3 surfC = float3(0.16, 0.24, 0.17);
     float3 turq = float3(0.035, 0.30, 0.27);
     float3 deepC = float3(0.003, 0.018, 0.045);
-    float3 scatter = mix(turq, deepC, smoothstep(3.0, 45.0, depth));
+    float3 scatter = mix(surfC, turq, smoothstep(0.4, 6.0, depth));
+    scatter = mix(scatter, deepC, smoothstep(3.0, 45.0, depth));
     float3 inscatter = scatter * Ein * (1.0 / M_PI_F);
 
     if (below) {
@@ -225,7 +237,8 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     // transmittance to the seafloor (down along the refracted view ray and back up), scalar (green-ish)
     float cosT = sqrt(max(1.0 - (1.0 - NoV * NoV) / 1.7689, 0.04));
     float path = (depth + max(waveY, -depth)) * (1.0 / cosT + 1.0);
-    float T = exp(-path * 0.12);
+    float kT = mix(0.95, 0.14, smoothstep(0.3, 8.0, depth));                // sediment in the shallows
+    float T = exp(-path * kT);
 
     float3 rgb = skyR * F + glint + inscatter * (1.0 - F) * (1.0 - T);
     float alpha = 1.0 - (1.0 - F) * T;

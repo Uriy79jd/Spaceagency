@@ -974,15 +974,25 @@ fragment CloudShellOut cloudShellFragment(SkyVOut in [[stage_in]], constant Fram
     float3 rel = d * t;
     float3 n = normalize(f.earthUp.xyz * Rh + rel);
     float foot = max(f.space.x, 1e-6) * t / Rc / max(abs(dot(d, n)), 0.15);
-    // the same clouds as from the ground: where a pixel is small enough to resolve single cumulus (≲ 2 km), the
-    // volumetric layer's own field (its coverage set by the same global weather); coarser pixels see the area average
+    // the planet's weather (the same field that sets the clouds over you on the ground), broken into cumulus-sized
+    // puffs and streets where the pixels are small enough to see them — noise on the sphere itself, so nothing tiles
     float gc = earthCloudCover(n, foot);
     float footM = foot * Rc;
-    float covC = cumulusCoverage(gc, cloudP.x);
-    float2 xz = (f.cameraWorld.xyz + rel).xz;
-    float dCu = max(cumulusBaseDensity(xz, 0.3, covC, cloudP.yz, bt), cumulusBaseDensity(xz, 0.6, covC, cloudP.yz, bt) * 0.8);
-    float cuA = 1.0 - exp(-dCu * 9.0);
-    float cov = mix(cuA, gc, smoothstep(1500.0, 6000.0, footM));
+    float cov = gc;
+    float dv = 1.0 - smoothstep(2500.0, 9000.0, footM);
+    if (dv > 0.01 && gc > 0.02) {
+        float3 q = n * (Rc / 9000.0);
+        float a = 0.5, s = 0.0, nrm = 0.0;
+        for (int i = 0; i < 4; i++) {
+            float wl = 9000.0 / exp2(float(i));                         // m
+            float k = 1.0 - smoothstep(1.5, 4.0, footM / wl);
+            s += a * (vnoise3(q) * k + 0.5 * (1.0 - k));
+            nrm += a; q = q * 2.07 + float3(3.1, 1.7, 8.3); a *= 0.5;
+        }
+        s /= nrm;
+        float puffs = smoothstep(0.62 - 0.5 * gc, 0.78 - 0.45 * gc, s);    // more, bigger puffs where it is cloudier
+        cov = mix(gc, min(gc * 1.6, 1.0) * puffs, dv);
+    }
     if (cov < 0.004) discard_fragment();
     // lighting: white tops in sunlight (reddened toward the terminator), thicker cores brighter, thin edges greyer and
     // translucent; skylight from above; dark on the night side

@@ -241,14 +241,14 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         sand = mix(sand, mix(sand, float3(0.50, 0.50, 0.30), 0.55), duneGrass * smoothstep(0.45, 0.7, macro + dA.x));
         // wet sand: the swash zone just above the waterline, breathing with the surf (as Ocean.metal's runup); the
         // shoreline is never straight — beach cusps every ~25 m scallop it
-        float cusps = 0.12 * sin(along * (6.2832 / 25.0) + 1.3 * vnoise2(float2(along * 0.01, 3.0))) + 0.08 * (vnoise2(float2(along * 0.07, 1.0)) - 0.5);
+        float cusps = 0.035 * (vnoise2(float2(along * 0.04, 3.0)) - 0.5) + 0.025 * (vnoise2(float2(along * 0.13, 1.0)) - 0.5);
         float wetTop = 0.30 + 0.25 * (0.5 + 0.5 * sin(tme * 0.45 + dA.x * 3.0)) + cusps;
         float wet = 1.0 - smoothstep(wetTop, wetTop + 0.35, h);
         // a darker band of damp sand above the swash (the last tide), and the wrack line at the high-water mark:
         // a ragged strip of dried seaweed and drift bits
         float damp = (1.0 - smoothstep(wetTop + 0.3, wetTop + 0.9, h)) * (1.0 - wet);
         sand = mix(sand, mix(sand, sandWet, 0.45), damp * 0.7);
-        float wrackH = 1.15 + 0.2 * sin(along * 0.17 + 2.0) + 0.15 * (vnoise2(float2(along * 0.05, 7.0)) - 0.5);
+        float wrackH = 1.15 + 0.06 * (vnoise2(float2(along * 0.03, 7.0)) - 0.5) + 0.03 * (vnoise2(float2(along * 0.11, 2.0)) - 0.5);
         float wrack = (1.0 - smoothstep(0.03, 0.12, abs(h - wrackH))) * smoothstep(0.42, 0.68, vnoise2(q.xz * 1.6) * 0.6 + vnoise2(q.xz * 6.0) * 0.4);
         sand = mix(sand, float3(0.20, 0.17, 0.11), wrack * 0.85 * (padW > 0.5 ? 1.0 : 0.6));
         sand = mix(sand, sandWet, wet);
@@ -263,7 +263,8 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
             float ph = (rp.x * 0.893 - rp.y * 0.45) * 70.0 + 1.8 * vnoise2(rp * 1.4) + 0.6 * vnoise2(rp * 4.0);
             float prof = cos(ph) + 0.4 * cos(2.0 * ph + 0.6);
             extraGrad += float3(0.893, 0.0, -0.45) * prof * 0.12 * wf;
-            sparkle = step(0.985, hash21(floor(rp * 180.0))) * wf;
+            // quartz glints only where a grain is several pixels (never as white noise over the beach)
+            sparkle = step(0.996, hash21(floor(rp * 180.0))) * wf * (1.0 - smoothstep(0.002, 0.004, footprint)) * 0.25;
         }
         // rock: steep faces + high ground, with strata bands and darker veins
         float steep = 1.0 - smoothstep(0.66, 0.84, flatness + dA.x * 0.12);
@@ -315,7 +316,7 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         const float3 kd = float3(0.42, 0.07, 0.05);
         float shallow = exp(-dep / 12.0);
         float cs = causticPattern(q.xz * 0.45, f.sky.z);
-        underSun = exp(-kd * dep) * max(1.0 + (cs * 2.6 - 0.75) * shallow, 0.0);
+        underSun = exp(-kd * dep) * max(1.0 + (cs * 1.3 - 0.38) * shallow * smoothstep(0.5, 2.5, dep), 0.0);   // none in the murky surf
         underAmb = exp(-kd * dep * 0.7);
     }
     float3 f0 = float3(0.04);

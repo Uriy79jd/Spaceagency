@@ -59,14 +59,14 @@ final class PotWalker {
     static func beachPoint() -> (feet: DVec3, seaward: DVec3) {
         let ec = GameEngine.earthCentreWorld
         let dir = simd_normalize(DVec3(0.45, 0, 0.893))          // PlanetSurface's beach direction (pad frame x, z)
-        var lastLand = 0.0
-        var d = 200.0
+        // from past the dunes (the pad plane, ~5 cm under the datum, is not sea) out to the first real water
+        var lastLand = 240.0
+        var d = 240.0
         while d < 40_000 {
             let p = LaunchPadSite.center + dir * d
-            let h = PlanetSurface.height(simd_normalize(p - ec))
-            if h < 0 { break }
+            if PlanetSurface.isOcean(simd_normalize(p - ec)) { break }
             lastLand = d
-            d += 2
+            d += 1
         }
         let feet = LaunchPadSite.center + dir * max(lastLand - 4, 0)
         return (feet, dir)
@@ -308,7 +308,9 @@ final class PotWalker {
         // water: over the sea the suit is buoyant — Pot floats with his chest out and bobs with the waves; holding Down
         // swims him under, Jump / Jet swims him up; where his boots reach the bottom he wades
         let seaR = PlanetSurface.radius
-        let overSea = realm == .earth && PlanetSurface.surfaceRadius(up) < seaR + 0.02
+        // the sea only where the sea is (PlanetSurface.isOcean: below −0.1 m) — the pad plane sits 5 cm under the datum
+        // and the flame trench is a hole in a deck, neither is water
+        let overSea = realm == .earth && PlanetSurface.isOcean(up)
         var surfR = seaR
         if overSea { surfR += PlanetSurface.waveHeight(world: position, time: PotWalker.waveClock) }
         let immersion: Double = overSea ? surfR - simd_length(position - ec) : -1     // feet below the water surface (m)
