@@ -161,10 +161,27 @@ final class OrbitCamera {
     }
 
     func projection(aspect: Float) -> float4x4 {
-        // near plane scales with the orbit distance so a 10 km flight keeps depth precision; mounted cameras sit close
+        // near plane scales with the orbit distance so a 10 km flight keeps depth precision; mounted cameras sit close.
+        // It is also kept under half the eye's height above the ground: zoomed out to hundreds of metres the near plane
+        // was metres away while the eye, pushed down by a low orbit, rode 0.3 m above the ground, so the plane sliced
+        // the ground and the pad's concrete in front of the camera and the analytic sea drawn behind everything showed
+        // through (the "ocean under the ground" while turning or flying). Reversed-Z float depth keeps its precision
+        // with a small near plane, so lowering it costs nothing.
         // reversed-Z, infinite far plane (see float4x4.perspectiveReversedInfinite): `far` is no longer a limit
-        let n: Float = override != nil ? 0.05 : max(near, Float(distance) * 0.004)
+        let n: Float = override != nil ? 0.05 : max(near, min(Float(distance) * 0.004, Float(clearance(eye)) * 0.5))
         return float4x4.perspectiveReversedInfinite(fovyRadians: overrideFov ?? fovY, aspect: aspect, near: n)
+    }
+
+    /// Height of the eye above the nearest ground it can sit on: the round planet's land / sea and, near the pads,
+    /// the flat site ground at y = 0 (same rules as `eye`). Flat-ground scenes: height above `floorY`'s ground.
+    private func clearance(_ e: DVec3) -> Double {
+        guard let pl = planet else { return max(e.y, 0) }
+        let rel = e - pl.centre
+        let r = simd_length(rel)
+        var c = r > 1 ? r - PlanetSurface.solidOrWaterRadius(rel / r) : Double.greatestFiniteMagnitude
+        let hx = e.x - pl.centre.x, hz = e.z - pl.centre.z
+        if hx * hx + hz * hz < 30_000.0 * 30_000.0 && e.y > -2_000 { c = min(c, e.y) }
+        return max(c, 0)
     }
 
     /// World-space ray through a point in view coordinates (points, origin top-left).
