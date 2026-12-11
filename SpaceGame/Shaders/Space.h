@@ -2,13 +2,14 @@
 #include "ShaderCommon.h"
 
 // Space.h — the bodies the sky pass draws as real spheres (included by PBR.metal only):
-//  - the Sun: limb darkening per channel (stronger in blue), supergranulation (~35,000 km) and granulation (~1,000 km,
-//    bright cells in dark lanes), sunspots in the activity belts (umbra ~3,700 K vs 5,700 K → ~10 % and red-brown,
-//    lighter filamentary penumbra), faculae near the limb, flares (sudden twin ribbons over the spots) and, off the
-//    limb, the chromosphere with spicules, prominences, flare loops / eruptions and the corona with helmet streamers.
-//    Close up the view is through a hydrogen-alpha solar filter, as solar telescopes and NASA's SDO show it (otherwise
-//    nothing could be seen): the chromospheric network, mottles, filaments, plage, spots and flares on the disk, the
-//    spicule fringe and prominences on the limb, mapped through the filter's black–red–orange–yellow–white response.
+//  - the Sun: white, as in white-light images from space (SDO HMI continuum, Hinode, the Inouye telescope): limb
+//    darkening per channel (stronger in blue), supergranulation (~35,000 km) and LIVING granulation (~1,000 km cells
+//    that rise, swell, fade and burst on their own clocks, swayed by the supergranular flow), sunspots in the activity
+//    belts (umbra ~3,700 K vs 5,700 K → ~10 % and red-brown, lighter filamentary penumbra), faculae near the limb,
+//    white-light flares. Round it, as in eclipse and coronagraph photographs: the pink chromosphere with flickering
+//    spicules, prominences that rise and sink, flare loops and eruptions, and the pearly corona with equatorial
+//    streamers and polar plumes, marched as a glowing volume along each ray (solid from any side, even from inside).
+//    From the ground the air still reddens it near the horizon (the transmittance the caller passes in).
 //  - the Moon: the real near-side maria (positions / sizes from the lunar atlas) and bright craters (Tycho and
 //    Copernicus with ray systems, Aristarchus, Kepler; dark-floored Plato and Grimaldi), procedural craters at three
 //    scales, Lommel–Seeliger reflectance (no limb darkening, flat full Moon) with the opposition surge, earthshine.
@@ -65,24 +66,62 @@ inline float sunFlareEnvelope(float3 p, float time, thread float& seed) {
     return smoothstep(0.0, 2.0, tt) * exp(-tt / 20.0) * step(0.15, seed);
 }
 
-/// Photosphere radiance relative to the disk centre (1 = centre of the quiet Sun). mu = cos(emergence), foot = pixel
-/// footprint on the Sun in solar radii, close = 0 far away … 1 close up.
+/// Living granulation (p in granule cells, ~1,000 km each): every convection cell rises as a bright dome, swells and
+/// pushes its dark lanes outward, then fades or bursts (a dark core opens in the old ones) and is replaced, each on its
+/// own clock of a few tens of seconds (game speed; real granules live ~8 minutes). The cell centres wander as they
+/// live. A weighted Voronoi diagram, so a growing cell takes ground from its neighbours: the pattern evolves, it never
+/// slides or flickers. ~0.72 in the lanes … ~1.12 at the heart of a young granule.
+inline float sunGranules(float3 p, float time) {
+    float3 i = floor(p);
+    float3 fr = fract(p);
+    float f1 = 8.0, f2 = 8.0, life1 = 0.5, ph1 = 0.5;
+    for (int z = -1; z <= 1; z++) {
+        for (int y = -1; y <= 1; y++) {
+            for (int x = -1; x <= 1; x++) {
+                float3 g = float3(float(x), float(y), float(z));
+                float h0 = hash31(i + g);
+                float h1 = fract(h0 * 7.137), h2 = fract(h0 * 13.71), h3 = fract(h0 * 29.53);
+                float rate = 0.03 + 0.03 * h3;                                  // lifecycles per second
+                float ph = fract(time * rate + h0 * 5.3);                       // 0 born … 1 gone
+                float grow = smoothstep(0.0, 0.35, ph) * (1.0 - smoothstep(0.72, 1.0, ph));
+                float w = time * rate * 6.2831853;
+                float3 o = float3(h0, h1, h2) * 0.7 + 0.15
+                         + 0.12 * float3(sin(w + h1 * 6.3), cos(w * 0.8 + h2 * 6.3), sin(w * 0.7 + h3 * 6.3));
+                float3 r = g + o - fr;
+                float dd = dot(r, r) / (0.3 + 0.7 * grow);
+                if (dd < f1) { f2 = f1; f1 = dd; life1 = grow; ph1 = ph; } else if (dd < f2) { f2 = dd; }
+            }
+        }
+    }
+    float d1 = sqrt(f1), d2 = sqrt(f2);
+    float lane = smoothstep(0.0, 0.28, d2 - d1);
+    float dome = 1.0 - smoothstep(0.0, 0.85, d1);
+    float burst = smoothstep(0.55, 0.8, ph1) * (1.0 - smoothstep(0.0, 0.3, d1));   // old granules split open
+    return 0.72 + 0.24 * lane * (0.5 + 0.5 * life1) + 0.16 * dome * life1 - 0.12 * burst;
+}
+
+/// Photosphere radiance relative to the disk centre (1 = centre of the quiet Sun), in white light as the SDO HMI
+/// continuum, Hinode and the Inouye telescope show it: a near-white disk, darker and slightly warmer toward the limb,
+/// granulation that lives and moves, the supergranular flow carrying it, sunspots, faculae near the limb, flares.
+/// mu = cos(emergence), foot = pixel footprint on the Sun in solar radii, close = 0 far away … 1 close up.
 inline float3 sunPhotosphere(float3 n, float mu, float foot, float time, float close) {
-    float3 u = float3(0.50, 0.62, 0.78);                       // limb darkening, red → blue (stronger in blue)
-    float3 base = (float3(1.0) - u * (1.0 - mu)) * float3(1.0, 0.97, 0.92);
+    float3 u = float3(0.50, 0.60, 0.72);                       // limb darkening, red → blue (stronger in blue)
+    float3 base = (float3(1.0) - u * (1.0 - mu)) * float3(1.0, 0.985, 0.965);
     if (close < 0.001) return base;
     float3 p = sunSpin(n, time);
     float bright = 0.97 + 0.06 * vnoise3(p * 22.0);            // supergranulation network (~35,000 km)
-    // granulation (~1,000 km = 0.0014 R☉): bright convection cells, dark intergranular lanes (~15 % contrast),
-    // boiling over ~minutes; mesogranular mottling takes over when the granules are below a pixel
     float gv = 1.0 - smoothstep(0.0008, 0.003, foot);
     if (gv > 0.01) {
-        float2 w = worley3(p * 700.0 + float3(time * 0.05, time * 0.11, -time * 0.04));
-        float lane = smoothstep(0.0, 0.22, w.y - w.x);
-        bright *= mix(1.0, 0.80 + 0.26 * lane - 0.06 * w.x, gv);
+        // the supergranular outflow sways the granules to and fro across the cells (a current, not a scroll)
+        float3 fl = float3(vnoise3(p * 20.0 + 1.7), vnoise3(p * 20.0 + 8.3), vnoise3(p * 20.0 + 4.1)) - 0.5;
+        fl -= n * dot(fl, n);
+        float3 q = p * 700.0 + fl * (3.0 + 2.0 * sin(time * 0.05 + dot(p, float3(11.0, 7.0, 5.0))));
+        bright *= mix(1.0, sunGranules(q, time), gv);
     }
+    // smaller than a pixel: the mesogranular mottling of many granules, slowly breathing
     float mv = (1.0 - smoothstep(0.004, 0.03, foot)) * (1.0 - gv);
-    bright *= mix(1.0, 0.94 + 0.12 * vnoise3(p * 160.0), mv);
+    float breathe = 0.5 + 0.5 * sin(time * 0.07 + vnoise3(p * 40.0) * 9.0);
+    bright *= mix(1.0, 0.95 + 0.10 * mix(vnoise3(p * 160.0), vnoise3(p * 160.0 + 5.5), breathe), mv);
     float3 col = base * bright;
     // sunspots: penumbra (~75 %, radial filaments) round a dark red-brown umbra (Planck ratio 3,700 / 5,700 K at
     // 650 / 550 / 450 nm ≈ 0.12 / 0.08 / 0.05)
@@ -91,133 +130,89 @@ inline float3 sunPhotosphere(float3 n, float mu, float foot, float time, float c
         float sn = vnoise3(p * 38.0 + 5.3) * 0.62 + vnoise3(p * 95.0 + 1.1) * 0.38;
         float pen = act * smoothstep(0.57, 0.64, sn);
         float umb = act * smoothstep(0.68, 0.73, sn);
-        float fil = vnoise3(p * 900.0) * 0.5 + vnoise3(p * 2100.0) * 0.5;
+        float fil = vnoise3(p * 900.0 + float3(0.0, 0.0, time * 0.02)) * 0.5 + vnoise3(p * 2100.0) * 0.5;
         col *= mix(1.0, 0.70 + 0.12 * fil * (1.0 - smoothstep(0.004, 0.02, foot)), pen);
         col = mix(col, base * float3(0.12, 0.08, 0.05), umb);
-        // faculae: bright plage round the spots, strongest toward the limb
+        // faculae: bright network round the spots, strongest toward the limb
         float fac = act * (1.0 - pen) * smoothstep(0.55, 0.75, vnoise3(p * 60.0)) * pow(1.0 - mu, 1.5);
         col *= 1.0 + 0.45 * fac;
-        // flares: two bright ribbons either side of the polarity line, flashing then fading
+        // white-light flares: two bright ribbons either side of the polarity line, flashing then fading
         float seed;
         float env = sunFlareEnvelope(p, time, seed);
         if (env > 0.001) {
             float line = vnoise3(p * 30.0 + seed * 17.0) - 0.5;
             float rib = 1.0 - smoothstep(0.0, 0.025, abs(abs(line) - 0.04 - 0.01 * (1.0 - env)));
-            col += float3(1.0, 0.96, 0.9) * env * rib * act * 1.6;
+            col += float3(1.0, 0.98, 0.96) * env * rib * act * 1.2;
         }
     }
     return mix(base, col, close);
 }
 
-/// The solar filter's colour response: a warm golden Sun (as in white-light / visible-continuum filter photographs and
-/// the gold SDO 171 Å images), intensity → dim amber, gold, yellow, white-hot (flares saturate to white). No deep
-/// reds: the faint corona and prominences read as golden fire, not blood.
-inline float3 solarRamp(float I) {
-    I = max(I, 0.0);
-    float lum = smoothstep(0.0, 1.05, I) * (0.25 + 0.75 * smoothstep(0.0, 0.5, I));
-    float3 tint = mix(float3(1.0, 0.62, 0.2), float3(1.0, 0.86, 0.46), smoothstep(0.25, 1.0, I));
-    tint = mix(tint, float3(1.0, 0.98, 0.92), smoothstep(1.05, 1.8, I));
-    return tint * lum * (1.0 + 0.35 * smoothstep(1.0, 2.0, I));
-}
-
-/// The disk through the filter (close up), ≈ 1 at the quiet disk centre. What a hydrogen-alpha telescope shows:
-/// the chromospheric NETWORK outlining the supergranules (~30,000 km cells, bright broken rims), dark mottles /
-/// fibrils (spicules seen from above) all over, long dark FILAMENTS (prominences seen against the disk), bright PLAGE
-/// round the active regions with the sunspots dark inside them, FLARES as sudden twin ribbons, and when the pixels are
-/// small enough the photosphere's granulation showing through. Mild darkening toward the limb.
-inline float sunChromosphere(float3 n, float mu, float foot, float time) {
-    float3 p = sunSpin(n, time);
-    float I = 0.70 + 0.30 * sqrt(mu);
-    // network over the supergranules
-    // the plasma never sits still: everything is carried along by slow swirling flows
-    float3 flow = float3(vnoise3(p * 9.0 + time * 0.05), vnoise3(p * 9.0 + 3.3 - time * 0.04), vnoise3(p * 9.0 + 7.1 + time * 0.03)) - 0.5;
-    p += flow * 0.025;
-    float2 w = worley3(p * 23.0 + float3(time * 0.006, 0.0, time * 0.004));
-    float rim = 1.0 - smoothstep(0.0, 0.20, w.y - w.x);
-    float net = rim * smoothstep(0.30, 0.70, vnoise3(p * 95.0));
-    // mottles / fibrils (domain-warped so they curl round the network), finest grain only where it can be resolved
-    float3 warp = float3(vnoise3(p * 40.0), vnoise3(p * 40.0 + 5.1), vnoise3(p * 40.0 + 9.7));
-    float mott = vnoise3(p * 300.0 + warp * 3.0 + time * 0.02);
-    float fine = vnoise3(p * 950.0 + warp * 6.0 + time * 0.08);
-    float mv = 1.0 - smoothstep(0.0025, 0.012, foot);
-    float fv = 1.0 - smoothstep(0.0008, 0.004, foot);
-    I *= 0.84 + 0.36 * net + 0.30 * (mott - 0.5) * mv + 0.12 * (fine - 0.5) * fv;
-    // granulation underneath, very close only
-    float gv = 1.0 - smoothstep(0.0006, 0.0025, foot);
-    if (gv > 0.01) {
-        float2 g = worley3(p * 700.0 + float3(time * 0.05, time * 0.11, -time * 0.04));
-        I *= mix(1.0, 0.86 + 0.22 * smoothstep(0.0, 0.22, g.y - g.x), gv * 0.7);
-    }
-    // filaments: long, thin, sinuous dark ribbons (ridges of a low-frequency field), polar-crown ones at high latitude
-    float ridge = 1.0 - abs(2.0 * fbm3(p * 5.0 + 21.0, 3) - 1.0);
-    float fil = smoothstep(0.972, 0.995, ridge) * smoothstep(0.45, 0.7, vnoise3(p * 12.0 + 4.0));
-    I *= 1.0 - 0.3 * fil;
-    // active regions: plage, spots, flares
-    float act = sunActivity(p);
-    if (act > 0.01) {
-        float pl = smoothstep(0.35, 0.75, vnoise3(p * 28.0 + 2.2) * 0.6 + vnoise3(p * 110.0) * 0.4);
-        I += 0.55 * act * pl;
-        float sn = vnoise3(p * 38.0 + 5.3) * 0.62 + vnoise3(p * 95.0 + 1.1) * 0.38;
-        float pen = act * smoothstep(0.57, 0.64, sn);
-        float umb = act * smoothstep(0.68, 0.73, sn);
-        I *= 1.0 - 0.45 * pen;
-        I = mix(I, 0.10, umb);
-        float seed;
-        float env = sunFlareEnvelope(p, time, seed);
-        if (env > 0.001) {
-            float line = vnoise3(p * 30.0 + seed * 17.0) - 0.5;
-            float rib = 1.0 - smoothstep(0.0, 0.03, abs(abs(line) - 0.04 - 0.012 * (1.0 - env)));
-            I += 2.6 * env * rib * act;
-            I += 0.6 * env * act * exp(-abs(line) * 9.0);            // the glow round the ribbons
-        }
-    }
-    return I;
-}
-
-/// Above the limb through the filter, relative to the disk centre: e = direction from the Sun's centre to the ray's
-/// closest approach, hR = its height above the photosphere (solar radii). The spicule fringe of the chromosphere,
-/// prominences (arches and hedgerows of threads, tens of thousands of km), flare loop arcades and eruptions over the
-/// active regions, and the faint inner corona.
-inline float sunLimbIntensity(float3 e, float hR, float time) {
+/// Brightness of a line of sight that grazes the Sun at height hR (solar radii) above the photosphere over direction
+/// e (from the Sun's centre), as in total-eclipse and coronagraph photographs: x = the chromosphere and prominences
+/// (pink: hydrogen-alpha), y = the corona (pearly white: sunlight scattered by electrons). The spicule fringe flickers
+/// column by column, prominences are arches and hedgerows of draining threads that rise and sink, flare loops and
+/// eruptions burst over the active regions, and the corona's streamers fan out over the equator with thin plumes at the
+/// poles. sunSphere turns it into emission along the ray (sunOuterEmission), so the same 3D glow surrounds the camera
+/// when it flies into the corona instead of a picture painted round the disk.
+inline float2 sunLimbIntensity(float3 e, float hR, float time) {
     float3 p = sunSpin(e, time);
     float hpos = max(hR, 0.0);
-    float I = 0.0;
-    // the chromosphere's ragged rim: a "burning prairie" of spicules, 5–10,000 km
-    float sp = vnoise3(p * 900.0 + float3(time * 0.1, time * 0.3, 0.0));
-    float spH = 0.004 + 0.008 * sp * sp;
-    I += 0.9 * exp(-hpos / spH) * step(-0.004, hR);
-    // prominences
-    float site = smoothstep(0.46, 0.64, fbm3(p * 3.0 + 7.7, 3));
-    if (site > 0.01 && hR > -0.002) {
-        float tall = 0.04 + 0.12 * vnoise3(p * 6.0 + 2.0);
-        // threads of plasma draining down and lifting along the field lines, the whole arch swaying
-        float threads = fbm3(p * float3(70.0, 70.0, 70.0) + float3(sin(time * 0.15) * 0.3, hpos * 45.0 - time * 0.15, 0.0), 3);
-        float arch = 1.0 - smoothstep(tall * 0.5, tall, hpos * (1.0 + 0.6 * sin(dot(p, float3(40.0, 13.0, 27.0)) + time * 0.1)));
-        I += 0.85 * smoothstep(0.44, 0.70, threads) * arch * site;
-    }
-    // flare loops / eruptions
-    float act = sunActivity(p);
-    if (act > 0.01) {
-        float seed;
-        float env = sunFlareEnvelope(p, time, seed);
-        if (env > 0.001) {
-            float loopH = 0.03 + 0.07 * seed;
-            float arc = abs(sin((p.x + p.z) * 160.0 + seed * 30.0));
-            float loops = smoothstep(0.72, 1.0, arc) * (1.0 - smoothstep(loopH * 0.7, loopH, hpos)) * step(0.0, hR);
-            I += 2.2 * loops * env * act;
-            float tt = (1.0 - env) * 0.25 + hpos;
-            // eruption: a bright knot of plasma thrown off and climbing away as the flare decays (a CME's core)
-            float blobH = (0.05 + 0.6 * (1.0 - env)) * step(0.55, seed);
-            float blob = exp(-pow((hpos - blobH) / 0.04, 2.0)) * smoothstep(0.42, 0.7, vnoise3(p * 25.0 + tt * 4.0));
-            I += 1.1 * blob * act;
+    float chromo = 0.0;
+    if (hR < 0.3) {
+        // spicules, 5–10,000 km: each column shoots up and falls back on its own few-second clock
+        float sp = vnoise3(p * 900.0);
+        float sp2 = vnoise3(p * 2300.0 + 3.1);
+        float spH = 0.003 + 0.010 * sp * sp * (0.55 + 0.45 * sin(time * (0.5 + 1.5 * sp2) + sp * 60.0));
+        chromo += 0.9 * exp(-hpos / spH) * step(-0.004, hR);
+        // prominences
+        float site = smoothstep(0.46, 0.64, fbm3(p * 3.0 + 7.7, 3));
+        if (site > 0.01) {
+            float tall = (0.04 + 0.12 * vnoise3(p * 6.0 + 2.0)) * (0.8 + 0.2 * sin(time * 0.04 + site * 9.0 + p.x * 20.0));
+            float threads = fbm3(p * 70.0 + float3(sin(time * 0.15) * 0.3, hpos * 45.0 - time * 0.15, 0.0), 3);
+            float arch = 1.0 - smoothstep(tall * 0.5, tall, hpos * (1.0 + 0.6 * sin(dot(p, float3(40.0, 13.0, 27.0)) + time * 0.1)));
+            chromo += 0.85 * smoothstep(0.44, 0.70, threads) * arch * site;
+        }
+        // flare loops / eruptions
+        if (hR < 0.15) {
+            float act = sunActivity(p);
+            if (act > 0.01) {
+                float seed;
+                float env = sunFlareEnvelope(p, time, seed);
+                if (env > 0.001) {
+                    float loopH = 0.03 + 0.07 * seed;
+                    float arc = abs(sin((p.x + p.z) * 160.0 + seed * 30.0));
+                    float loops = smoothstep(0.72, 1.0, arc) * (1.0 - smoothstep(loopH * 0.7, loopH, hpos)) * step(0.0, hR);
+                    chromo += 2.2 * loops * env * act;
+                    float tt = (1.0 - env) * 0.25 + hpos;
+                    float blobH = (0.05 + 0.6 * (1.0 - env)) * step(0.55, seed);
+                    float zb = (hpos - blobH) / 0.04;
+                    float blob = exp(-zb * zb) * smoothstep(0.42, 0.7, vnoise3(p * 25.0 + tt * 4.0));
+                    chromo += 1.1 * blob * act;
+                }
+            }
         }
     }
-    // inner corona: faint, radial (pattern depends on the position angle only), streamers near the equator
+    // corona: radial (the pattern follows the position angle), streamers near the equator, plumes at the poles, all
+    // slowly shifting
     float r = 1.0 + hpos;
     float eq = 1.0 - smoothstep(0.25, 0.75, abs(p.y));
-    float str = 0.55 + 0.9 * eq * smoothstep(0.35, 0.85, vnoise3(p * 5.0 + 1.3));
-    I += 0.3 * (0.6 * pow(r, -7.0) + 0.4 * pow(r, -2.6)) * str * (0.8 + 0.4 * vnoise3(p * 60.0 + time * 0.03)) * step(-0.002, hR);
-    return I;
+    float str = 0.55 + 0.9 * eq * smoothstep(0.35, 0.85, vnoise3(p * 5.0 + 1.3 + float3(0.0, time * 0.002, 0.0)));
+    float3 pr = p / max(length(p.xz), 1e-3);
+    float plume = smoothstep(0.7, 0.92, abs(p.y)) * smoothstep(0.45, 0.8, vnoise3(float3(pr.x * 40.0, p.y * 3.0, pr.z * 40.0)));
+    float corona = 0.3 * (0.6 * pow(r, -7.0) + 0.4 * pow(r, -2.6)) * (str + 0.6 * plume)
+                 * (0.85 + 0.3 * vnoise3(p * 60.0 + float3(time * 0.03, 0.0, 0.0))) * step(-0.002, hR);
+    return float2(chromo, corona);
+}
+
+/// Emission per solar radius of path at x (solar radii from the Sun's centre): the line-of-sight brightness above,
+/// spread over the length a grazing ray spends near that height, so a march along any ray (from outside or from inside
+/// the corona) adds up to eclipse-photo brightness.
+inline float2 sunOuterEmission(float3 x, float time) {
+    float r = length(x);
+    float h = r - 1.0;
+    if (h < -0.004 || h > 7.0) return float2(0.0);
+    return sunLimbIntensity(x / r, h, time) / (2.0 * sqrt(2.0 * max(h, 0.004)));
 }
 
 /// The Sun along ray d: x = radiance (already × transmittance through the air), w = coverage of the disk (0..1, for
@@ -226,36 +221,55 @@ inline float4 sunSphere(float3 d, constant FrameUniforms& f, float3 trans, float
     float R = f.sunCentre.w;
     float3 oc = f.sunCentre.xyz;
     float dist = length(oc);
-    if (R <= 0.0 || dist <= R * 1.001) return float4(sunDiskRadiance(d, f.sunDir.xyz, f.sunDir.w, trans, air), 0.0);
+    float close = f.space.y;
+    // far away: the white disk at its real radiance; close up a white ball at a fixed exposure whose surface can be read
+    // (centre just under white, the limb darker). Scale handed over in log space.
+    float kScale = exp(mix(7.3132, -0.55, close));
+    if (R <= 0.0) return float4(0.0);
+    if (dist <= R * 1.001) return float4(float3(1.0, 0.99, 0.97) * kScale * trans, 1.0);    // inside: all glare
     float3 cd = oc / dist;
     float cosA = dot(d, cd);
     float sinA = length(cross(d, cd));
     float angR = asin(min(R / dist, 1.0));
     float ang = atan2(sinA, cosA);
-    float close = f.space.y;
-    // far away: the white disk at its real radiance; close up: still a white-hot, blooming ball (exposure fixed at 2),
-    // its surface only readable where it is less than blinding — toward the orange limb, in the spots and filaments.
-    // Scale handed over in log space.
-    float kScale = exp(mix(7.3132, -0.2, close));
     float pAng = max(f.space.x, 1e-6);
     float pR = dist * sinA / R;                                  // ray's closest approach, in solar radii
     float3 col = float3(0.0);
     float cov = 0.0;
-    if (cosA > 0.0) {
+    float tHitR = 1e9;                                           // where the ray meets the disk (solar radii)
+    if (cosA > 0.0 && pR < 1.0) {
         float aa = max(pAng / max(angR, 1e-7), 1e-4) * 1.2;      // one pixel, in units of the disk radius
-        if (pR < 1.0) {
-            float mu = sqrt(max(1.0 - pR * pR, 0.0));
-            float t = dist * cosA - R * mu;
-            float3 n = normalize(d * t - oc);
-            float foot = pAng * t / R;
-            cov = 1.0 - smoothstep(1.0 - aa, 1.0, pR);
-            float3 white = sunPhotosphere(n, mu, foot, f.sky.z, 0.0);
-            float3 filtered = close > 0.001 ? solarRamp(1.35 * sunChromosphere(n, mu, foot, f.sky.z)) : float3(0.0);
-            col += mix(white, filtered, close) * kScale * cov;
-        }
-        if (close > 0.001 && pR > 0.9 && pR < 6.0) {
-            float3 e = normalize(d * (dist * cosA) - oc);
-            col += solarRamp(1.2 * sunLimbIntensity(e, pR - 1.0, f.sky.z)) * (1.0 - cov) * kScale * close;
+        float mu = sqrt(max(1.0 - pR * pR, 0.0));
+        float t = dist * cosA - R * mu;
+        tHitR = t / R;
+        float3 n = normalize(d * t - oc);
+        float foot = pAng * t / R;
+        cov = 1.0 - smoothstep(1.0 - aa, 1.0, pR);
+        col += sunPhotosphere(n, mu, foot, f.sky.z, close) * kScale * cov;
+    }
+    // close up: the chromosphere, prominences and corona as a glowing volume, marched along the ray (samples bunched
+    // round the closest approach, where a grazing ray spends its path), so it stays solid from any side and from inside
+    float distR = dist / R;
+    if (close > 0.001 && pR < 7.0 && (cosA > 0.0 || distR < 7.5)) {
+        float s0 = distR * cosA;                                  // closest approach along the ray (solar radii)
+        float sA = max(0.0, s0 - 7.5), sB = min(tHitR, s0 + 7.5);
+        if (sB > sA) {
+            const float K = 7.5 / 10.0179;                        // s = s0 + K sinh(3 v), v in [-1, 1]
+            float vA = asinh((sA - s0) / K) / 3.0, vB = asinh((sB - s0) / K) / 3.0;
+            float3 o = -oc / R;                                   // the camera, from the Sun's centre (solar radii)
+            float3 dS = d;
+            float2 acc = float2(0.0);
+            const int N = 20;
+            float jit = fract(dot(float2(f.scene.y, 0.0) + d.xy * 917.0, float2(1.0, 0.618)));
+            for (int k = 0; k < N; k++) {
+                float v = mix(vA, vB, (float(k) + jit) / float(N));
+                float s = s0 + K * sinh(3.0 * v);
+                float ds = K * 3.0 * cosh(3.0 * v) * (vB - vA) / float(N);
+                acc += sunOuterEmission(o + dS * s, f.sky.z) * ds;
+            }
+            float3 pink = float3(1.0, 0.42, 0.50) * acc.x;        // hydrogen-alpha pink, as prominences look in eclipse
+            float3 pearl = float3(1.0, 0.98, 0.96) * acc.y;       // the corona's pearly white
+            col += (pink + pearl) * 1.2 * kScale * close;
         }
     }
     // aureole: forward scattering in the air round the disk (ground / low altitude only)

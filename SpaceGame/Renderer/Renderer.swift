@@ -442,7 +442,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let sRel = sunW - fs.cameraWorld
             fu.sunCentre = Vec4(sRel.float, Float(Renderer.sunRadius))
             let sunDist = simd_length(sRel)
-            fu.space.y = Float(1 - smoothstepd(25 * Renderer.sunRadius, 60 * Renderer.sunRadius, sunDist))   // solar-filter view
+            fu.space.y = Float(1 - smoothstepd(25 * Renderer.sunRadius, 60 * Renderer.sunRadius, sunDist))   // close-up Sun (white light)
             if let mc = fs.moonCentre {
                 // seen from the ground the Moon is drawn larger than its true 0.52° (the eye judges it by the horizon
                 // and the landscape and finds it big; a true-size disk on a phone screen reads as a dot), easing to its
@@ -1129,7 +1129,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         // ---------- auto exposure (metered from the HDR image; read back next frame) ----------
         let measured = max(lumBuffer.contents().load(as: Float.self), 1e-4)
-        // the eye adapts further at night (moonlit ground, stars); the solar-filter close-up of the Sun stays fixed
+        // the eye adapts further at night (moonlit ground, stars); the close-up of the Sun stays fixed
         let maxExp: Float = fs.outdoor ? 2.2 + 4.8 * Float(fs.night) : 2.2
         var targetExp = clampf((fs.outdoor ? 0.19 : 0.16) / measured, 0.04, maxExp)
         if fu.space.y > 0.5 { targetExp = 2.0 }
