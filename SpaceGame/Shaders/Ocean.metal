@@ -110,8 +110,14 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     // triangles (a jagged edge that jumped about as the camera-centred grid moved). The pad plane (5 cm under the
     // datum, kilometres inland) is never sea.
     float3 wp = in.worldPos;
-    if (in.h > 0.6) discard_fragment();
-    if (in.h > kOceanEps) {
+    // the ground height is computed again for this very pixel near the coast: the value interpolated across the ocean
+    // grid's triangles (tens of metres to kilometres wide out there) cuts corners, so a hill or a mountain foot
+    // between two wet vertices was painted as sea (water showing over the land round the pad and along the mountains,
+    // jumping about as the camera-centred grid moved with the camera)
+    float hF = in.h;
+    if (in.h > -150.0) hF = psHeight(normalize(wp - f.earth.xyz));
+    if (hF > 0.6) discard_fragment();
+    if (hF > kOceanEps) {
         float3 nU = normalize(wp - f.earth.xyz);
         float xdU = dot(nU, float3(0.45, 0.0, 0.893)) * f.earth.w;
         if ((psPadDist2(nU) < 4.8288e-06 && xdU < 330.0) || length(wp) > 1500.0) discard_fragment();   // far: grid rule
@@ -132,7 +138,7 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     float3 V = normalize(-wp);
     float dist = length(wp);
     float t = op.wave.z;
-    float depth = max(-in.h, 0.0);
+    float depth = max(-hF, 0.0);
     float shore = smoothstep(0.1, 4.0, depth);
 
     // wave normal: every swell component filtered by its on-screen size (< ~2 px per wavelength fades out), the
@@ -144,7 +150,7 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     float4 wnh = nFade > 0.0 ? psWaveNormalHeight(in.xz, wv, int(op.wave.y), footprint, wx) : float4(0.0, 1.0, 0.0, 0.0);
     // sea state (PlanetSurface.seaState): the swell scales with it; far out, the swell also comes in groups (wave
     // groups beating against each other) rather than as one even pattern
-    float sea = psSeaState(up, in.h);
+    float sea = psSeaState(up, hF);
     float stormy = clamp((sea - 1.0) / 1.2, 0.0, 1.0);
     float2 wxz = f.cameraWorld.xz + in.xz;                                  // world xz (low-frequency noise only)
     float groups = mix(1.0, 0.55 + 0.9 * vnoise2(wxz * (1.0 / 900.0) + t * float2(-0.004, 0.001)), smoothstep(600.0, 2500.0, dist));
@@ -198,7 +204,8 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
 
     // water body: turquoise over sand in the shallows, dark blue in deep water
     // in the surf zone the water carries sand: murky green-tan, you only see the bottom through the last few tens of cm
-    float3 surfC = float3(0.16, 0.24, 0.17);
+    // (green-blue, not tan: a sandy colour here made the edge of the sea read as more wet sand, see the beach)
+    float3 surfC = float3(0.07, 0.25, 0.23);
     float3 turq = float3(0.035, 0.30, 0.27);
     float3 deepC = float3(0.003, 0.018, 0.045);
     float3 scatter = mix(surfC, turq, smoothstep(0.4, 6.0, depth));
@@ -237,7 +244,9 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     // transmittance to the seafloor (down along the refracted view ray and back up), scalar (green-ish)
     float cosT = sqrt(max(1.0 - (1.0 - NoV * NoV) / 1.7689, 0.04));
     float path = (depth + max(waveY, -depth)) * (1.0 / cosT + 1.0);
-    float kT = mix(0.95, 0.14, smoothstep(0.3, 8.0, depth));                // sediment in the shallows
+    // sediment in the shallows: the stirred-up surf zone is milky, so even ankle-deep sea reads as water, clearly
+    // apart from the damp sand above the swash line (which only darkens and shines)
+    float kT = mix(1.9, 0.14, smoothstep(0.3, 8.0, depth));
     float T = exp(-path * kT);
 
     float3 rgb = skyR * F + glint + inscatter * (1.0 - F) * (1.0 - T);
@@ -254,7 +263,12 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     // foam: crisp swash line at the waterline + surf bands running up the beach (depth contours of the 1:75 beach,
     // ~45 m apart, moving shoreward), whitecaps where the Gerstner crests fold; broken up by the swell's own phases
     float runup = 0.16 + 0.14 * (0.5 + 0.5 * sin(t * 0.45 + breakup * 2.5));     // swash edge breathes with the surf
-    float swash = (1.0 - smoothstep(runup, runup + 0.12, depth)) * (0.75 + 0.25 * breakup);
+    // the very edge of the water is a crisp bright line; behind it the swash is lacy, broken foam with clear water
+    // between the strands (a solid white band read as more beach)
+    float lace = smoothstep(0.42, 0.72, vnoise2(wxz * (1.0 / 2.1) + t * float2(0.22, 0.04)) * 0.65
+                                       + vnoise2(wxz * (1.0 / 0.7) + float2(5.3, 1.9)) * 0.35);
+    float edgeLine = 1.0 - smoothstep(0.0, 0.035, depth);
+    float swash = max(edgeLine, (1.0 - smoothstep(runup, runup + 0.12, depth)) * (0.25 + 0.75 * lace)) * (0.75 + 0.25 * breakup);
     float band = fract(depth * 1.6 + t * 0.11);
     float surf = smoothstep(0.80, 0.93, band) * (1.0 - smoothstep(0.93, 0.99, band)) * (1.0 - smoothstep(0.25, 1.4, depth));
     float foamShore = max(swash, surf * (0.55 + 0.45 * breakup));
