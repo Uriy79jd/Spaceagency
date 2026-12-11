@@ -303,8 +303,114 @@ def tiles_sheet():
     sx, sy = screen(eye, tgt, fov, W, H, (xs[0] + 9.5, 9.5, 0)); items.append((sx + 40, sy, "Body flaps at the tile edges"))
     label(path, items, "Heat shield tiles on one side", "One drop covers half the ship (180°, can be 120° or 240°); flaps get tiles on the same side")
 
+def frost_sheet():
+    """Two fuelled tanks on launch mounts with the cold-wall fog of GameEngine+Frost.swift / Particles.metal (same
+    spawn rule and motion, stepped here on the CPU): left nearly full, right a third full, light wind to the right."""
+    Hd = 9.0; r = 4.5; skirt = 2.0; L = 30.0
+    tankP = PG.Part("tank", 9.0, L, skirt, 0.0); noseP = PG.Part("noseCone", 9.0, 12.0)
+    conc = SG.MAT((0.52, 0.51, 0.49), 0.0, 0.85, "concrete"); steel = SG.MAT((0.22, 0.22, 0.23), 0.6, 0.5)
+    frostM = SG.MAT((0.86, 0.88, 0.91), 0.0, 0.8)
+    ships = ((-14.0, 0.85), (14.0, 0.32))
+    s = R.Scene()
+    for x0, fill in ships:
+        s.add([("deck", SG.box((20.0, 1.2, 20.0)), conc)], T((x0, Hd - 0.6, 0)))
+        for lx in (-8.0, 8.0):
+            for lz in (-8.0, 8.0):
+                s.add([("leg", SG.box((2.0, Hd - 1.2, 2.0)), steel)], T((x0 + lx, (Hd - 1.2) / 2, lz)))
+        base = T((x0, Hd, 0))
+        s.add(PG.tank(tankP), base); s.add(PG.nose(noseP), base @ T((0, tankP.top, 0)))
+        # frost from the bottom of the wall up to a little above the liquid (ragged line)
+        top = skirt + fill * L + 0.6
+        prof = [(r + 0.012, top), (r + 0.012, skirt)]
+        s.add([("frost", SG.lathe(prof, 96), frostM)], base)
+    s.finish()
+    # ---- the fog, same rules as the game
+    rng = np.random.default_rng(7); dt = 0.05; wind = np.array([2.0, 0.0, 0.0])
+    P, Vv, A, Lf, WT, S0, S1, SD = [], [], [], [], [], [], [], []
+    acc = 0.0
+    def sdf(q):
+        d = q[:, 1] + 0.02
+        for x0, _ in ships:
+            c = np.abs(q - np.array([x0, Hd - 0.6, 0])) - np.array([10.0, 0.6, 10.0])
+            bd = np.linalg.norm(np.maximum(c, 0), axis=1) + np.minimum(c.max(1), 0)
+            d = np.minimum(d, bd)
+        return d
+    pos = np.zeros((0, 3)); vel = np.zeros((0, 3)); age = np.zeros(0); life = np.zeros(0); wt = np.zeros(0)
+    s0 = np.zeros(0); s1 = np.zeros(0); sd_ = np.zeros(0)
+    lo = Hd + skirt; rr = r + 0.08
+    for step in range(int(70 / dt)):
+        new = []
+        for x0, fill in ships:
+            hi = lo + fill * L; cl = hi - lo
+            rate = min(cl * 2 * PI * rr / 12, 40)
+            n = rng.poisson(rate * dt)
+            if n == 0: continue
+            ang = rng.random(n) * 2 * PI; y = lo + cl * rng.random(n)
+            out = np.stack([np.sin(ang), np.zeros(n), np.cos(ang)], 1)
+            p = np.stack([x0 + rr * np.sin(ang), y, rr * np.cos(ang)], 1)
+            onw = (y - lo) / 2.5
+            v = out * (0.05 + 0.15 * rng.random((n, 1))) + np.array([0, -1.0, 0]) * (2.5 * (0.6 + 0.4 * rng.random((n, 1))))
+            new.append((p, v, onw + 7 + 3 * rng.random(n), np.minimum(onw, 40), np.full(n, 0.45), 2.2 + 1.8 * rng.random(n), rng.random(n)))
+        for p, v, lf, w, a0, a1, sd in new:
+            pos = np.vstack([pos, p]); vel = np.vstack([vel, v]); age = np.r_[age, np.zeros(len(lf))]; life = np.r_[life, lf]
+            wt = np.r_[wt, w]; s0 = np.r_[s0, a0]; s1 = np.r_[s1, a1]; sd_ = np.r_[sd_, sd]
+        age = age + dt; keep = age < life
+        pos, vel, age, life, wt, s0, s1, sd_ = pos[keep], vel[keep], age[keep], life[keep], wt[keep], s0[keep], s1[keep], sd_[keep]
+        onw = age < wt
+        vel[onw] += (np.array([0, -2.5, 0]) - vel[onw]) * min(1.0, 1.5 * dt)
+        off = ~onw
+        cold = np.exp(-(age[off] - wt[off]) / 8.0)
+        vel[off] += (wind - vel[off]) * min(1.0, 0.5 * dt); vel[off, 1] -= 2.0 * cold * dt
+        ph = sd_ * 2 * PI
+        vel[:, 0] += np.sin(age * 1.3 + ph) * 0.4 * dt; vel[:, 2] += np.cos(age * 1.1 + ph * 1.7) * 0.4 * dt
+        npos = pos + vel * dt
+        d = sdf(npos); hit = d < 0.15
+        if hit.any():
+            q = npos[hit]; e = 0.02
+            n = np.stack([sdf(q + [e, 0, 0]) - sdf(q - [e, 0, 0]), sdf(q + [0, e, 0]) - sdf(q - [0, e, 0]), sdf(q + [0, 0, e]) - sdf(q - [0, 0, e])], 1)
+            n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
+            q = q + n * (0.15 - d[hit])[:, None]
+            v = vel[hit]; vn = (v * n).sum(1); down = vn < 0
+            vt = v - n * vn[:, None]; tl = np.linalg.norm(vt, axis=1)
+            sx = np.array([[x0, 0, 0] for x0, _ in ships])[(q[:, 0] > 0).astype(int)]
+            fb = np.c_[q[:, 0] - sx[:, 0], np.zeros(len(q)), q[:, 2]] + [1e-3, 0, 0]
+            sdv = np.where((tl > 0.05)[:, None], vt / np.maximum(tl, 1e-9)[:, None], fb)
+            sdv -= n * (sdv * n).sum(1, keepdims=True); sdv /= np.maximum(np.linalg.norm(sdv, axis=1, keepdims=True), 1e-6)
+            v = np.where(down[:, None], vt + sdv * (-vn)[:, None] * 0.8, v)
+            npos[hit] = q; vel[hit] = v
+        pos = npos
+    print("fog particles alive:", len(pos), flush=True)
+    t = age / life; size = s0 + (s1 - s0) * np.sqrt(t)
+    alpha = 0.24 * np.minimum(1, age / 0.15) * (1 - t * t)
+    def post(img, zmap, view, proj, Wi, Hi, sun):
+        h = np.c_[pos, np.ones(len(pos))] @ (proj @ view).T
+        w = h[:, 3]; sx = (h[:, 0] / w * 0.5 + 0.5) * Wi; sy = (1 - (h[:, 1] / w * 0.5 + 0.5)) * Hi
+        rad = size * proj[1, 1] * Hi / 2 / w
+        col = np.array([0.92, 0.94, 0.97]) * (3.0 * 0.45 + 0.45)
+        for i in np.argsort(-w):
+            if w[i] <= 0.1: continue
+            R_ = rad[i]; x0, x1 = int(max(0, sx[i] - R_)), int(min(Wi, sx[i] + R_ + 1)); y0, y1 = int(max(0, sy[i] - R_)), int(min(Hi, sy[i] + R_ + 1))
+            if x0 >= x1 or y0 >= y1: continue
+            yy, xx = np.mgrid[y0:y1, x0:x1]
+            q = ((xx + 0.5 - sx[i]) ** 2 + (yy + 0.5 - sy[i]) ** 2) / (R_ * R_)
+            sh = np.clip(1 - q, 0, 1) ** 2
+            dz = np.linalg.norm(pos[i] - np.asarray(EYE14, float))
+            soft = np.clip((zmap[y0:y1, x0:x1] - dz) / 1.5, 0, 1)
+            a = (alpha[i] * sh * soft)[..., None]
+            img[y0:y1, x0:x1] = img[y0:y1, x0:x1] * (1 - a) + col * a
+        return img
+    W, H = 1700, 1500
+    eye, tgt, fov = EYE14, (0.0, 18.0, 0.0), 40
+    path = f"{OUT}/14_frost_vapor.png"
+    R.render(s, eye, tgt, fov, W, H, SUN, path, shadow_box=((0, 18, 0), 40), post=post)
+    items = []
+    sx, sy = screen(eye, tgt, fov, W, H, (-14.0, -2.0, 0)); items.append((sx, sy, "Nearly full: fog off the whole frosted wall"))
+    sx, sy = screen(eye, tgt, fov, W, H, (14.0, -2.0, 0)); items.append((sx, sy, "A third full: only the cold lower wall makes fog"))
+    label(path, items, "Frost vapor runs down the cold tanks", "It starts on the frosted wall, flows down the sides, falls off the bottom and spreads over the mount and ground, drifting downwind")
+EYE14 = (0.0, 22.0, 82.0)
+
 if __name__ == "__main__":
     which = sys.argv[2:] or ["1", "2", "3", "4", "5", "6", "7"]
-    fns = {"1": engines_lineup, "2": engine_closeups, "3": booster_sheet, "4": lander_sheet, "5": cabin_interior, "6": satellite_sheet, "7": small_parts, "12": rcs_sheet, "13": tiles_sheet}
+    fns = {"1": engines_lineup, "2": engine_closeups, "3": booster_sheet, "4": lander_sheet, "5": cabin_interior, "6": satellite_sheet, "7": small_parts, "12": rcs_sheet, "13": tiles_sheet, "14": frost_sheet}
     for w in which:
         fns[w](); print("done", w, flush=True)

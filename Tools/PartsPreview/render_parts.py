@@ -20,7 +20,7 @@ def studio(d, sun):
     sd = np.clip((d * sun).sum(-1, keepdims=True), 0, 1)
     return c + np.array([1.0, 0.9, 0.75]) * sd ** 64 * 0.5
 
-def render(scene, eye, target, fov_deg, W, H, sun_dir, out, ss=2, ground=True, shadow_box=None, near=0.05, far=6000.0, exposure=0.62, fill=0.0, env=None, ortho_h=None):
+def render(scene, eye, target, fov_deg, W, H, sun_dir, out, ss=2, ground=True, shadow_box=None, near=0.05, far=6000.0, exposure=0.62, fill=0.0, env=None, ortho_h=None, post=None):
     sky = env or studio
     sun = G.norm(np.asarray(sun_dir, float))
     Wi, Hi = W * ss, H * ss
@@ -143,6 +143,10 @@ def render(scene, eye, target, fov_deg, W, H, sun_dir, out, ss=2, ground=True, s
     fog = 1 - np.exp(-dist / 2500.0) if env is not None else np.zeros_like(dist)
     col = col * (1 - fog[:, None]) + sky(-rd, sun) * fog[:, None]
     img[ys, xs] = col
+    if post is not None:
+        # translucent layer (e.g. vapour sprites) composited in linear light against the scene's distance per pixel
+        zmap = np.full((Hi, Wi), np.inf); zmap[ys, xs] = dist
+        img = post(img, zmap, view, proj, Wi, Hi, sun)
     img = img * exposure
     img = (img * (2.51 * img + 0.03)) / (img * (2.43 * img + 0.59) + 0.14)
     img = np.clip(img, 0, 1) ** (1 / 2.2)
