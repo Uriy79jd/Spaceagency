@@ -250,12 +250,14 @@ extension GameEngine {
         if simd_length(fwd) < 1e-4 { fwd = pot.heading }
         fwd = simd_normalize(fwd)
         let right = simd_normalize(simd_cross(fwd, up))
-        let move = fwd * potStick.y + right * potStick.x
+        var move = fwd * potStick.y + right * potStick.x
+        if let walkTo = moonRockApproach() { move = walkTo }        // walking over to a rock he was asked to pick up
         let face: DVec3? = potFirstPerson ? fwd : nil
         PotWalker.waveClock = (tsrMode ? tsr?.waveClock : nil) ?? simTime        // float on the waves that are drawn
         pot.step(dt: dt, move: move, jetOn: potUp, down: potDown, jump: potJumpRequest, faceDir: face, moon: moonNow, sun: sunWorld)
         potJumpRequest = false
         if pot.realm == .moon, let m = moonNow { stepMoonDust(dt, moon: m) } else if !moonDust.grains.isEmpty { moonDust.clear() }
+        stepMoonRocks(dt, moon: moonNow)                              // Moon rocks he kicks, rolls, picks up (GameEngine+MoonRocks)
         // the jetpack's exhaust is steam: clear while hot, it condenses into a white cloud a metre or so below the
         // nozzles and drifts away (Earth only: in vacuum it just flashes off)
         if pot.jet > 0.05 && pot.realm == .earth && !pot.inWater {
@@ -401,14 +403,22 @@ extension GameEngine {
                     pr.life = h < 0.55 ? 14 : 900                                            // the swash wipes them
                 } else {
                     pr.kind = 0; pr.depth = Float(0.022 * hard); pr.life = 1800
-                    if pot.stride > 1.1 || hard > 1.2 {
-                        // running (or landing) in dry sand flicks a little spray of it up behind the boot
+                    if pot.stride > 0.8 || hard > 1.1 {
+                        // running (or landing) in dry sand kicks a spray of it up behind the boot, more the faster he
+                        // goes, and leaves a low puff that hangs and drifts for a moment
                         let c = (p + nrm * 0.03).float, back = (-hd).float, upF = nrm.float
-                        particles.emit(.dust, rate: 600 * Float(hard), dt: 0.01) { r in
+                        let k = Float(min(max(pot.stride - 0.6, 0.3), 1.6) * hard)
+                        particles.emit(.dust, rate: 1500 * k, dt: 0.01) { r in
                             let jit = Vec3(r.signed(), r.signed(), r.signed())
-                            let vel = back * (0.6 + 1.2 * r.unit()) + upF * (0.8 + 1.0 * r.unit()) + jit * 0.35
-                            return Particle(pos: c + jit * 0.05, vel: vel, age: 0, life: 0.5 + 0.5 * r.unit(),
-                                            size0: 0.04, size1: 0.22 + 0.15 * r.unit(), kind: .dust, rot: r.unit() * 6.28, seed: r.unit())
+                            let vel = back * (0.9 + 1.8 * r.unit()) + upF * (1.0 + 1.4 * r.unit()) + jit * 0.5
+                            return Particle(pos: c + jit * 0.06, vel: vel, age: 0, life: 0.7 + 0.6 * r.unit(),
+                                            size0: 0.05, size1: 0.3 + 0.25 * r.unit(), kind: .dust, rot: r.unit() * 6.28, seed: r.unit())
+                        }
+                        particles.emit(.dust, rate: 500 * k, dt: 0.01) { r in
+                            let jit = Vec3(r.signed(), r.signed() * 0.3, r.signed())
+                            let vel = back * (0.2 + 0.4 * r.unit()) + upF * (0.15 + 0.25 * r.unit()) + jit * 0.35
+                            return Particle(pos: c + jit * 0.12, vel: vel, age: 0, life: 1.4 + 1.0 * r.unit(),
+                                            size0: 0.15, size1: 0.7 + 0.4 * r.unit(), kind: .dust, rot: r.unit() * 6.28, seed: r.unit())
                         }
                     }
                 }
@@ -439,6 +449,7 @@ extension GameEngine {
             return Vec4(Float(rel.x), Float(rel.z), Float(pot.time - r.1), Float(r.2))
         }
         f.potHelmet = Vec4(((pot.position + pot.up * 1.17 + pot.heading * 0.03) - cam).float, pot.underwater ? 1 : 0)
+        moonRockFrame(into: &f, cam: cam)
         // boot prints near the camera (nearest 60), Moon prints carried round with its body frame
         let ecW = GameEngine.earthCentreWorld
         let mfr: MoonTerrain.Frame? = lastMoonWorld.map { MoonTerrain.frame(moon: $0, earth: ecW) }
@@ -510,12 +521,29 @@ extension GameEngine {
                 f.plumes.append(p)
             }
         }
-        // his helmet lamp lights the way in the dark: at night, under water, in the Moon's night
-        let dark = max(f.night, pot.underwater ? 1 : 0, (pot.realm == .moon && f.keyLightIntensity < 0.5) ? 1 : 0)
+        // his helmet lamp lights the way in the dark: at night, under water, and on the Moon. Up there the Sun is always
+        // counted at full strength (no air), so go by where the Sun is: full on the Moon's night side, and kept on
+        // (a little dimmer) through the whole moonwalk, as real EVA lights are, so the ground and rocks show his beams
+        var moonDark: Double = 0
+        if pot.realm == .moon {
+            let sunUp = simd_dot(pot.up, simd_normalize(f.sunDir))
+            moonDark = max(0.7, 1 - smoothstepd(-0.05, 0.1, sunUp))
+        }
+        let dark = max(f.night, pot.underwater ? 1 : 0, moonDark)
         if dark > 0.2 {
             let lampAt = pot.position + pot.up * 1.35 + pot.heading * 0.75
             f.potLamp = Vec4((lampAt - cam).float, Float(2.2 * min(dark * 1.5, 1)))
+            // the shoulder floodlights: a real spot light from his straps, aimed where his chest points (down a little),
+            // so they swing with him as he leans, banks and turns
+            let fc = pp.body * Vec4(PotGear.floodCentre, 1)
+            let fa = pp.body * Vec4(PotGear.floodAim, 0)
+            let bw = pot.basis * Vec4(fc.x, fc.y, fc.z, 0)
+            let aw = pot.basis * Vec4(fa.x, fa.y, fa.z, 0)
+            let at = pot.position + DVec3(Double(bw.x), Double(bw.y), Double(bw.z))
+            f.potFlood = (Vec4((at - cam).float, Float(18 * min(dark * 1.5, 1))),
+                          Vec4(simd_normalize(Vec3(aw.x, aw.y, aw.z)), cosf(35 * .pi / 180)))
         }
+        pot.lightsOn = dark > 0.2
         f.orbitLine = []
         f.orbitLineRanges = []
         f.steeringRings = []

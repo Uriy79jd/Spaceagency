@@ -34,6 +34,8 @@ struct FrameUniforms {
     float4 space;            // x pixel angle (rad / px), y Sun close-up (solar filter) 0..1, z Milky Way strength, w star gain
     float4 ambient;          // rgb sky light for things lit without the environment map (smoke, vapour, spray, water): 1 = day,
                              // ~0.001 on a moonless night (SkyClock.skyAmbient)
+    float4 potFlood;         // Pot's suit floodlights (PotLight.h): xyz camera-relative position, w intensity (0 = off)
+    float4 potFloodDir;      // xyz aim (unit), w cosine of the cone's outer half-angle. Appended after ambient
 };
 // Depth buffer convention: REVERSED-Z with an infinite far plane (1 = near, 0 = infinitely far / nothing drawn).
 

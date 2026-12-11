@@ -127,6 +127,7 @@ extension Renderer {
     /// Bind the pad concrete textures on the main pass (PBR fragment textures 3…5).
     func bindPadTextures(_ enc: MTLRenderCommandEncoder) {
         for (i, t) in padTextures.enumerated() { enc.setFragmentTexture(t, index: 3 + i) }
+        bindGroundTextures(enc, at: 6)                   // ground detail arrays: old cracked concrete (layer 6) at 6, 7
     }
 
     // MARK: draw

@@ -107,6 +107,7 @@ extension Renderer {
         if !fs.debrisDraws.isEmpty { drawDebris(enc, fs: fs, shadowPass: shadowPass) }
         if !fs.potParts.isEmpty { drawPot(enc, fs: fs, shadowPass: shadowPass) }        // Renderer+Pot
         if fs.moonSurface != nil { drawMoonGround(enc, fs: fs, shadowPass: shadowPass) }  // Renderer+Moon
+        if !fs.looseMoonRocks.isEmpty { drawLooseMoonRocks(enc, fs: fs) }                 // Renderer+MoonRocks
         let nStackE = engine.tsrModel.engines.count
         let iStackRvac = 1 + nStackE + 2
         for (idx, model) in fs.stackDraws where idx < stackComponentMeshes.count {

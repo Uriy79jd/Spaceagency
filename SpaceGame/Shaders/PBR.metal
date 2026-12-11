@@ -1,4 +1,6 @@
 #include "ShaderCommon.h"
+#include "GroundMaterials.h"
+#include "PotLight.h"
 #include "Space.h"
 
 struct PBRVOut {
@@ -224,7 +226,9 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
                             texture2d<float> detailTex [[texture(2)]],
                             texture2d<float> padDiff [[texture(3)]],
                             texture2d<float> padNor [[texture(4)]],
-                            texture2d<float> padArm [[texture(5)]]) {
+                            texture2d<float> padArm [[texture(5)]],
+                            texture2d_array<float> groundAlb [[texture(6)]],
+                            texture2d_array<float> groundNH [[texture(7)]]) {
     constexpr sampler envS(filter::linear, mip_filter::linear);
     constexpr sampler detS(filter::linear, mip_filter::linear, address::repeat);
     // flat site meshes fade out (screen-door dither) as the camera climbs onto the round Earth
@@ -554,6 +558,8 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         else if (an.x > an.z) { tuv = float2(p.z, p.y); T = float3(0, 0, Ng.x > 0.0 ? -1.0 : 1.0); B = float3(0, 1, 0); }
         else { tuv = float2(p.x, p.y); T = float3(Ng.z > 0.0 ? 1.0 : -1.0, 0, 0); B = float3(0, 1, 0); }
         tuv /= 2.5;
+        float3 dpx = dfdx(p), dpy = dfdy(p);                     // (kind is uniform per draw: derivatives are valid here)
+        float fpx = max(length(dpx), length(dpy));               // metres per pixel
         constexpr sampler texS(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
         float3 dif = padDiff.sample(texS, tuv).rgb;
         float3 arm = padArm.sample(texS, tuv).rgb;
@@ -574,10 +580,40 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
             m.albedo *= 1.0 - 0.45 * seam; m.ao *= 1.0 - 0.4 * seam;
             float streak = fbm2(float2((p.x + p.z) * 1.7, p.y * 0.15), 3);
             m.albedo *= 0.88 + 0.2 * streak;                                      // rain / deluge streaks
+            // panel by panel the walls aged differently: some cast clean, others weathered, cracked and stained
+            // (ground layer 6, old concrete), so a building never reads as one repeated texture
+            float2 panel = floor(float2((tuv.x * 2.5) / 4.0, (p.y + 10.0) / 2.5));
+            float oldW = smoothstep(0.45, 0.8, hash21(panel + 41.7) + (mac - 0.5) * 0.3) * (1.0 - smoothstep(0.02, 0.06, fpx));
+            m.albedo *= mix(0.92, 1.1, hash21(panel + 5.3));
+            if (oldW > 0.0) {
+                float3 bw = pow(an, float3(4.0)); bw /= (bw.x + bw.y + bw.z);
+                float3 sg = select(float3(1.0), float3(-1.0), Ng < 0.0);
+                GroundTap c = groundTap(groundAlb, groundNH, p, dpx, dpy, bw, sg, GL_CONCRETE, 1.0);
+                m.albedo = mix(m.albedo, m.albedo * clamp(c.alb / kGroundMean[GL_CONCRETE], 0.25, 2.0) * mix(0.7, 1.05, c.h), oldW);
+                m.ao *= mix(1.0, mix(0.6, 1.0, c.h), oldW);
+                Ng2 = normalize(Ng2 + c.pert * oldW);
+            }
         } else {
             float2 g = abs(fract(p.xz / 5.0 + 0.5) - 0.5) * 5.0;
             float joint = 1.0 - smoothstep(0.006, 0.018, min(g.x, g.y));
             m.albedo *= 1.0 - 0.5 * joint; m.ao *= 1.0 - 0.45 * joint;
+            // slab by slab the pour ages differently: newer brushed slabs beside old ones whose surface has cracked,
+            // spalled and stained (ground layer 6). The cracks have real depth: parallax occlusion close up, so they
+            // stay sunk into the slab as you walk past instead of looking printed on.
+            float2 slab = floor(p.xz / 5.0);
+            m.albedo *= mix(0.9, 1.1, hash21(slab + 3.1));                       // each pour its own shade
+            float old = smoothstep(0.3, 0.7, hash21(slab + 17.3) + (mac - 0.5) * 0.35) * (1.0 - smoothstep(0.02, 0.06, fpx));
+            if (old > 0.0) {
+                float3 q6 = p + float3(floor(hash21(slab + 2.0) * 4.0), 0.0, floor(hash21(slab + 9.0) * 4.0));   // own crop
+                float sgy = Ng.y > 0.0 ? 1.0 : -1.0;
+                float pomK = 1.0 - smoothstep(0.003, 0.012, fpx);
+                if (pomK > 0.0) q6 += groundParallax(groundNH, q6, dpx, dpy, V, sgy, GL_CONCRETE, f.misc.w >= 2.0 ? 20 : 10) * pomK;
+                GroundTap c = groundTap(groundAlb, groundNH, q6, dpx, dpy, float3(0.0, 1.0, 0.0), float3(1.0, sgy, 1.0), GL_CONCRETE, 1.0);
+                m.albedo = mix(m.albedo, m.albedo * clamp(c.alb / kGroundMean[GL_CONCRETE], 0.25, 2.0) * mix(0.62, 1.05, c.h), old);
+                m.ao *= mix(1.0, mix(0.5, 1.0, c.h), old);
+                m.rough = mix(m.rough, clamp(m.rough + (0.6 - c.h) * 0.25, 0.3, 1.0), old);
+                Ng2 = normalize(Ng2 + c.pert * old * 1.2);
+            }
         }
         // soot from the exhaust around the heat centre (the deflector / trench in the TSR) + live heat glow
         float rr = length(p.xz - f.pad.xy);
@@ -636,6 +672,98 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
             }
             // a little dust low on the legs
             tint *= mix(float3(1.0), float3(0.82, 0.79, 0.74), (1.0 - smoothstep(0.08, 0.3, lp.y)) * 0.6);
+
+            // ---- a real EVA suit's outer layer (made like the NASA suit, kept soft and round): ripstop fabric with its
+            //      woven grid, stitched seams down the sides of the arms and legs, ribbed bellows joints at the knees
+            //      and elbows, bearing rings at the shoulders, red stripes round the thighs, mission patches on the
+            //      upper arms, and the scuffs and dust of real use. Limb axes from the sculpt's bind pose
+            //      (tools/pot/gen_pot.py limb_pts: arms 0.45 rad out, legs 0.12) ----
+            float sx = lp.x >= 0.0 ? 1.0 : -1.0;
+            float3 dl = float3(sx * 0.1197, -0.9928, 0.0);                  // leg axis (sin, cos 0.12)
+            float3 da = float3(sx * 0.4350, -0.9004, 0.0);                  // arm axis (sin, cos 0.45)
+            float3 lv = lp - float3(sx * 0.115, 0.58, 0.0);
+            float lt = dot(lv, dl);
+            float3 lr = lv - dl * lt;
+            float3 av = lp - float3(sx * 0.265, 0.90, 0.0);
+            float at = dot(av, da);
+            float3 ar = av - da * at;
+            float onLeg = step(lp.y, 0.565) * (1.0 - smoothstep(0.11, 0.13, length(lr))) * step(0.0, lt);
+            float onArm = step(0.235, abs(lp.x)) * (1.0 - smoothstep(0.1, 0.12, length(ar))) * smoothstep(-0.01, 0.01, at);
+            // ripstop weave: a fine square grid of heavier threads (faded out where it would shimmer)
+            float3 gq = lp / 0.0065;
+            float3 gf = abs(fract(gq) - 0.5);
+            float3 gd = 0.5 - gf;                                            // distance to the grid's thread planes
+            float gLine = 1.0 - smoothstep(0.03, 0.09, min(min(gd.x, gd.y), gd.z));
+            float gFade = 1.0 - smoothstep(0.25, 0.7, length(fwidth(gq)));
+            float rip = gLine * gFade;
+            tint *= 1.0 - 0.035 * rip;
+            h += rip * 0.00009;
+            // bellows (convolute) joints: soft ribs round the knee and the elbow
+            float kz = lt - 0.24;
+            float kneeW = (1.0 - smoothstep(0.03, 0.05, abs(kz))) * onLeg;
+            float ribK = cos(kz * 6.2831853 / 0.017);
+            float ez = at - 0.22;
+            float elbW = (1.0 - smoothstep(0.025, 0.042, abs(ez))) * onArm;
+            float ribE = cos(ez * 6.2831853 / 0.014);
+            h += 0.0028 * ribK * kneeW + 0.0022 * ribE * elbW;
+            tint *= 1.0 - 0.07 * (0.5 - 0.5 * ribK) * kneeW - 0.06 * (0.5 - 0.5 * ribE) * elbW;
+            // shoulder bearing: a raised ring where the arm meets the torso
+            float brg = (1.0 - smoothstep(0.002, 0.005, abs(at - 0.035))) * onArm;
+            h += brg * 0.0018;
+            tint = mix(tint, tint * float3(0.86, 0.87, 0.9), brg);
+            // seams down the outer and inner sides of the limbs, stitched (dashes along the limb)
+            float sideL = (1.0 - smoothstep(0.0015, 0.0035, abs(lr.z))) * onLeg * (1.0 - kneeW);
+            float sideA = (1.0 - smoothstep(0.0015, 0.0035, abs(ar.z))) * onArm * (1.0 - elbW) * step(0.05, at);
+            float dashL = step(0.45, fract(lt / 0.007)), dashA = step(0.45, fract(at / 0.007));
+            seam = max(seam, max(sideL * (0.55 + 0.45 * dashL), sideA * (0.55 + 0.45 * dashA)));
+            // red stripes round the thighs (as on the lead spacewalker's suit)
+            float stripe = smoothstep(0.065, 0.07, lt) * (1.0 - smoothstep(0.115, 0.12, lt)) * onLeg;
+            tint = mix(tint, float3(0.70, 0.09, 0.07) / 0.86, stripe);
+            h += stripe * 0.0004;
+            // mission patches on the upper arms, on the outside: a round agency patch (left), a flag-like patch (right)
+            float3 outD = float3(sx * 0.9004, 0.4350, 0.0);                  // the arm's outward side in the bind pose
+            float3 rn = normalize(ar + 1e-5);
+            float ang = atan2(rn.z, dot(rn, outD));
+            float2 pq = float2(ang * 0.078, at - 0.088);
+            float patchW = onArm * step(0.0, dot(rn, outD));
+            if (patchW > 0.5) {
+                if (sx < 0.0) {
+                    float pd = length(pq);
+                    float disc = 1.0 - smoothstep(0.029, 0.031, pd);
+                    float3 pc = float3(0.06, 0.10, 0.30);
+                    float ring = smoothstep(0.024, 0.0255, pd) * (1.0 - smoothstep(0.0285, 0.03, pd));
+                    pc = mix(pc, float3(0.92, 0.92, 0.9), ring);
+                    // an orange swoosh: an arc across the patch, and three white stars
+                    float sw = abs(length(pq - float2(-0.012, -0.03)) - 0.034);
+                    pc = mix(pc, float3(0.95, 0.45, 0.1), (1.0 - smoothstep(0.0025, 0.004, sw)) * (1.0 - ring) * step(pd, 0.024));
+                    for (int k = 0; k < 3; k++) {
+                        float2 sp = float2(-0.01 + 0.009 * float(k), 0.008 + 0.004 * float(k % 2));
+                        pc = mix(pc, float3(1.0), 1.0 - smoothstep(0.0012, 0.0022, length(pq - sp)));
+                    }
+                    tint = mix(tint, pc / 0.86, disc);
+                    h += disc * 0.0007 - ring * 0.0002;
+                } else {
+                    float2 ab = abs(pq) - float2(0.026, 0.017);
+                    float rect = 1.0 - smoothstep(0.0, 0.0015, max(ab.x, ab.y));
+                    float3 pc = float3(0.08, 0.16, 0.42);
+                    float bands = step(0.5, fract((pq.y + 0.017) / 0.0068));
+                    pc = mix(pc, mix(float3(0.92, 0.92, 0.9), float3(0.72, 0.12, 0.1), bands), step(-0.006, pq.x) * step(pq.y, 0.017));
+                    pc = mix(pc, float3(0.95, 0.95, 0.92), (1.0 - smoothstep(0.0015, 0.0028, length(pq - float2(-0.016, 0.006)))));
+                    float rim = rect * smoothstep(-0.0028, -0.0012, max(ab.x, ab.y));
+                    pc = mix(pc, float3(0.85, 0.85, 0.83), rim);
+                    tint = mix(tint, pc / 0.86, rect);
+                    h += rect * 0.0006;
+                }
+            }
+            // wear: scuffed knees and seat, grey at the elbows, faint grime over the fabric, a warmer tone at the seams
+            float grime = fbm3(lp * 7.0 + 11.0, 3);
+            tint *= 0.965 + 0.06 * grime;
+            float knees = kneeW * smoothstep(0.0, 0.06, lr.z) * (0.55 + 0.45 * fbm3(lp * 40.0, 2));
+            tint = mix(tint, tint * float3(0.8, 0.76, 0.7), knees * 0.7);
+            float seat = smoothstep(-0.05, -0.14, lp.z) * (1.0 - smoothstep(0.42, 0.56, lp.y)) * smoothstep(0.3, 0.42, lp.y);
+            tint = mix(tint, tint * float3(0.88, 0.86, 0.82), seat * 0.5 * grime);
+            tint = mix(tint, tint * float3(0.86, 0.86, 0.87), elbW * 0.5);
+            m.rough = mix(m.rough, 0.86, 0.6);
         }
         m.albedo *= tint * (0.95 + 0.07 * folds - 0.14 * seam);
         m.rough = clamp(m.rough + 0.08 * weave, 0.5, 0.95);
@@ -827,6 +955,8 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         float3 diff = diffColor * (1.0 / M_PI_F) * (1.0 - F);
         color += (diff + spec) * pc * (pl.w / dist2) * NoL;
     }
+    // Pot's suit floodlights at night
+    color += potFloodLight(f, in.worldPos, N, V, diffColor, f0, m.rough);
     // image-based ambient: prefiltered specular cube + diffuse from the lowest mip
     {
         float mips = max(f.misc.y - 1.0, 1.0);

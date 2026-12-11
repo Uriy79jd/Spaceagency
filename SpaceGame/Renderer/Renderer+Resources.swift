@@ -66,6 +66,7 @@ extension Renderer {
             logOnce("tree.model", "tree_small_02.bin missing: no trees")
         }
         treeTextures = loadTreeTextures()
+        loadGroundTextures()
     }
 
     // MARK: trees
@@ -96,13 +97,15 @@ extension Renderer {
         }
     }
 
-    /// Bark (trunk, branches) and leaf-cluster textures, sRGB with mip maps; empty if any is missing.
+    /// Bark (trunk, branches), leaf-cluster and impostor textures with mip maps; empty if any is missing.
     func loadTreeTextures() -> [MTLTexture] {
         let loader = MTKTextureLoader(device: device)
         var out: [MTLTexture] = []
-        for (name, ext) in [("tree_small_02_trunk", "jpg"), ("tree_small_02_branches", "jpg"), ("tree_small_02_leaves", "png")] {
+        // + the far impostor atlas baked from the same tree (tools/tree/bake_impostor.py): colour (sRGB) and normals (linear)
+        for (name, ext) in [("tree_small_02_trunk", "jpg"), ("tree_small_02_branches", "jpg"), ("tree_small_02_leaves", "png"),
+                            ("tree_imp_alb", "png"), ("tree_imp_nrm", "png")] {
             guard let url = Bundle.main.url(forResource: name, withExtension: ext),
-                  let t = try? loader.newTexture(URL: url, options: [.SRGB: true, .generateMipmaps: true,
+                  let t = try? loader.newTexture(URL: url, options: [.SRGB: name != "tree_imp_nrm", .generateMipmaps: true,
                                                                      .textureUsage: MTLTextureUsage.shaderRead.rawValue,
                                                                      .textureStorageMode: MTLStorageMode.private.rawValue]) else {
                 logOnce("treetex." + name, "tree texture \(name).\(ext) missing: no trees")

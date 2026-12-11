@@ -63,6 +63,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     var grassPipelines: [Int: MTLRenderPipelineState?] = [:]
     var treePipelines: [Int: MTLRenderPipelineState?] = [:]
     var treeImpostorPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var bushPipelines: [Int: MTLRenderPipelineState?] = [:]
     var treeShadowPipelines: [Int: MTLRenderPipelineState?] = [:]
     var cloudShellPipelines: [Int: MTLRenderPipelineState?] = [:]
     var moonOverPipelines: [Int: MTLRenderPipelineState?] = [:]
@@ -148,6 +149,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     var padInstancedShadowPipeline: MTLRenderPipelineState?
     var padTextures: [MTLTexture] = []                   // brushed_concrete_2 diff / nor_gl / arm (Poly Haven, CC0)
     var treeTextures: [MTLTexture] = []                  // tree_small_02 trunk / branch bark, leaf clusters (Poly Haven, CC0)
+    var groundAlbedo: MTLTexture?                        // ground detail layers (Renderer+Ground.swift): 2D array, sRGB albedo
+    var groundNormalHeight: MTLTexture?                  // 2D array: normal x,y + height (parallax / height blending)
     var padRestorePipeline: MTLRenderPipelineState?      // the PBR / shadow PSO to go back to after the instanced draws
     var terrain: PlanetTerrain?                       // whole-world terrain (TSR only), replaces the flat .field planes
     var terrainPipelines: [Int: MTLRenderPipelineState?] = [:]
@@ -415,6 +418,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.plumeLight1 = Vec4(fs.impingement + Vec3(0, 0.8, 0), 260 * bright * Float(pl.groundFactor))
         fu.plumeLight1Color = Vec4(1.0, 0.60, 0.62, 1)
         applyCrashLight(&fu, fs)                // a crash fire outshining the ground light takes its slot (Renderer+Crash)
+        if let fl = fs.potFlood { fu.potFlood = fl.pos; fu.potFloodDir = fl.dir }   // Pot's suit floodlights (PotLight.h)
         if let lamp = fs.potLamp, lamp.w > fu.plumeLight1.w {   // Pot's helmet lamp (night, under water)
             fu.plumeLight1 = lamp
             fu.plumeLight1Color = Vec4(1.0, 0.95, 0.86, 1)
@@ -610,6 +614,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                     enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                     enc.setFragmentBytes(&tpar, length: MemoryLayout<TerrainParams>.stride, index: 3)
+                    bindGroundTextures(enc, at: 2)               // ground detail arrays (GroundMaterials.h): textures 2, 3
                     for it in items {
                         var d = it.draw
                         enc.setVertexBuffer(it.buffer, offset: 0, index: 0)
@@ -702,13 +707,14 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setFragmentTexture(shadowMap, index: 0)
                 enc.setFragmentTexture(envSpec, index: 1)          // image-based irradiance, as on the ground
-                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 25, instanceCount: n * n)   // 3-blade tufts
+                let tuftVerts = 9 * max(q.grassBlades, 1) - 2                    // B-blade tufts (Grass.metal)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: tuftVerts, instanceCount: n * n)
                 enc.setVertexBytes(&gfar, length: MemoryLayout<GrassParams>.stride, index: 2)
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 25, instanceCount: farN * farN)
                 enc.setCullMode(.back)
             }
             // South-Texas scrub trees: near instanced meshes + far impostors around the camera (skipped high up)
-            if outdoor && camHeight < 2500 && fs.siteFade > 0.99, treeTextures.count == 3, let tm = treeMesh, let tp = treePipeline(samples: msaa),
+            if outdoor && camHeight < 2500 && fs.siteFade > 0.99, treeTextures.count == 5, let tm = treeMesh, let tp = treePipeline(samples: msaa),
                let ip = treeImpostorPipeline(samples: msaa) {
                 let cell: Float = 16
                 let camXZ = SIMD2<Float>(Float(fs.cameraWorld.x), Float(fs.cameraWorld.z))
@@ -744,7 +750,20 @@ final class Renderer: NSObject, MTKViewDelegate {
                 for (i, t) in treeTextures.prefix(3).enumerated() { enc.setFragmentTexture(t, index: 2 + i) }
                 enc.drawIndexedPrimitives(type: .triangle, indexCount: tm.indexCount, indexType: .uint32, indexBuffer: tm.indexBuffer,
                                           indexBufferOffset: 0, instanceCount: q.treeNear * q.treeNear)
+                // leafy shrubs round the tree clumps and across the grass (36 leaf cards each, same lighting as the trees)
+                if q.bushCells > 0, let bp = bushPipeline(samples: msaa) {
+                    let bcell: Float = 6
+                    let bc = (camXZ / bcell).rounded(.toNearestOrAwayFromZero) * bcell
+                    let bHalf = Float(q.bushCells) * bcell * 0.5
+                    var bush = TreeParams(grid: Vec4(bc.x, bc.y, bcell, Float(q.bushCells)), misc: tmisc,
+                                          lod: Vec4(bHalf * 0.6, bHalf * 0.95, 0, 0))
+                    enc.setRenderPipelineState(bp)
+                    enc.setVertexBytes(&bush, length: MemoryLayout<TreeParams>.stride, index: 2)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36 * 6, instanceCount: q.bushCells * q.bushCells)
+                }
                 enc.setRenderPipelineState(ip)
+                enc.setFragmentTexture(treeTextures[3], index: 5)    // impostor atlas: pictures of the same tree
+                enc.setFragmentTexture(treeTextures[4], index: 6)
                 enc.setVertexBytes(&far, length: MemoryLayout<TreeParams>.stride, index: 2)
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: q.treeFar * q.treeFar)
                 enc.setCullMode(.back)
