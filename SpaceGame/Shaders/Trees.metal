@@ -347,6 +347,91 @@ fragment float4 treeImpostorFragment(TreeOut in [[stage_in]],
     return float4(treeFog(col, in.worldPos, f), cov);
 }
 
+// ---- bushes: leafy shrubs between and around the trees ----
+// Same leaf-cluster texture as the trees (its 4 × 4 atlas of scanned clusters, the 12 full ones), 36 cards per bush
+// set round a squashed dome, each facing outward with a random roll, so the shrub has depth from every side. Drawn
+// with treeFragment (alpha-cut, wrapped + translucent leaf lighting, shadows, Pot's floodlights). No instance buffer:
+// a camera-centred grid of 6 m world cells (TreeParams: grid, misc as the trees; lod.xy = dither-out band).
+constant uint kBushCards = 36u;
+
+vertex TreeOut bushVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                          constant FrameUniforms& f [[buffer(1)]],
+                          constant TreeParams& g [[buffer(2)]],
+                          const device float4* gl [[buffer(3)]],
+                          constant NatureGround& ng [[buffer(4)]]) {
+    TreeOut o;
+    int n = int(g.grid.w);
+    float cell = g.grid.z;
+    int ix = int(iid) % n, iz = int(iid) / n;
+    float2 cellPos = g.grid.xy + (float2(float(ix), float(iz)) - float(n) * 0.5) * cell;
+    float2 cellId = floor(cellPos / cell + 0.5);
+    float r1 = hash21(cellId * 1.7 + 101.3), r2 = hash21(cellId * 0.9 + 37.1), r3 = hash21(cellId + 211.9), r4 = hash21(cellId + 5.77);
+    float2 root = cellId * cell + (float2(r1, r2) - 0.5) * cell * 0.85;
+    // thickest round the tree mottes (same clump field as the trees), scattered across the open grass elsewhere
+    float clump = vnoise2(root * 0.011) * 0.7 + vnoise2(root * 0.043 + 7.0) * 0.3;
+    float p = g.misc.w * (0.18 + 0.62 * smoothstep(0.3, 0.6, clump));
+    NatureSample gs = natureSample(root, gl, ng);
+    bool ok = gs.inside && gs.h > -0.06 && gs.slope < 0.6 && gs.h < 2600.0 && (gs.padW > 0.5 ? gs.xd < 226.0 : gs.h > 2.0);
+    float dist = length(root - f.cameraWorld.xz);
+    float xf = smoothstep(g.lod.x, g.lod.y, dist);                    // dithered out toward the grid edge
+    uint card = vid / 6u, corner = vid % 6u;
+    if (!(r3 < p) || !ok || treeExcluded(root) || xf > 0.99 || card >= kBushCards) {
+        o.position = float4(0.0, 0.0, -2.0, 1.0);
+        o.worldPos = float3(0.0); o.normal = float3(0.0, 1.0, 0.0); o.color = float3(0.0); o.ao = 1.0;
+        o.quad = float2(0.0); o.leaf = 0.0; o.shell = 0.0; o.shadowPos = float4(0.0); o.imp = float4(0.0);
+        return o;
+    }
+    float R = mix(0.55, 1.35, r4) * (0.85 + 0.3 * smoothstep(0.4, 0.7, clump));   // dome radius (m)
+    float H = R * mix(0.75, 1.1, r1);                                               // and height
+    float fc = float(card);
+    float h1 = hash21(cellId + fc * 1.37), h2 = hash21(cellId * 1.3 + fc * 2.11), h3 = hash21(cellId + fc * 3.93 + 11.0);
+    // card centres on a Fibonacci dome (top to just below the equator), some sunk into the crown
+    float cz = 1.0 - (fc + 0.5) / float(kBushCards) * 1.2;
+    float sz = sqrt(max(1.0 - cz * cz, 0.0));
+    float ph = fc * 2.39996 + r2 * 6.2831853;
+    float3 dir = float3(sz * cos(ph), cz, sz * sin(ph));
+    float rr = 0.5 + 0.45 * h1;
+    float3 ctr = float3(dir.x * R * rr, H * 0.42 + dir.y * H * 0.58 * rr, dir.z * R * rr);
+    ctr.y = max(ctr.y, 0.12);
+    float size = R * (0.8 + 0.45 * h2);
+    // card plane: faces outward (+ a tilt toward the sky), random roll
+    float3 nrm = normalize(dir + float3(h2 - 0.5, 0.35, h3 - 0.5) * 0.6);
+    float3 tA = normalize(cross(float3(0.0, 1.0, 0.0), nrm) + float3(1e-4, 0.0, 0.0));
+    float3 tB = cross(nrm, tA);
+    float roll = (h3 - 0.5) * 2.4;
+    float3 tx = tA * cos(roll) + tB * sin(roll), ty = -tA * sin(roll) + tB * cos(roll);
+    float2 cq = corner == 0u ? float2(0, 0) : corner == 1u ? float2(1, 0) : corner == 2u ? float2(1, 1)
+              : corner == 3u ? float2(0, 0) : corner == 4u ? float2(1, 1) : float2(0, 1);
+    float3 pl = ctr + (tx * (cq.x - 0.5) + ty * (cq.y - 0.5)) * size;
+    // wind: the outer cards flutter, the whole shrub leans a little in the gusts
+    float time = g.misc.x;
+    float2 wind = g.misc.yz;
+    float gust = 0.55 + 0.45 * sin(dot(root, float2(0.05, 0.031)) - time * 0.9);
+    float hk = clamp(pl.y / max(H, 0.1), 0.0, 1.0);
+    pl.xz += wind * 0.012 * gust * hk * H;
+    pl += float3(sin(time * 5.3 + fc * 1.7 + r1 * 30.0), 0.5 * sin(time * 7.1 + fc), cos(time * 4.7 + fc * 2.3)) * 0.02 * hk;
+    float yaw = r2 * 6.2831853, cy = cos(yaw), sy = sin(yaw);
+    float3 pw = float3(pl.x * cy - pl.z * sy, pl.y, pl.x * sy + pl.z * cy);
+    float3 wp = float3(root.x + pw.x, gs.y - 0.1 + pw.y, root.y + pw.z);
+    float3 rel = wp - f.cameraWorld.xyz;
+    o.position = f.viewProj * float4(rel, 1.0);
+    o.worldPos = rel;
+    // shading normal: the dome's outward normal (reads as a rounded shrub), with a little of the card's own
+    float3 dn = normalize(float3(pl.x, (pl.y - H * 0.42) * 1.3, pl.z) / max(R, 0.1) + float3(0.0, 0.25, 0.0));
+    float3 sn = normalize(dn * 0.75 + nrm * 0.25);
+    o.normal = float3(sn.x * cy - sn.z * sy, sn.y, sn.x * sy + sn.z * cy);
+    uint lc = uint(h1 * 11.999);                                       // one of the 12 full clusters
+    float2 cellUV = float2(float(lc % 4u), float(lc / 4u));
+    o.quad = (cellUV + float2(0.02 + cq.x * 0.96, 0.02 + (1.0 - cq.y) * 0.96)) * 0.25;
+    o.color = mix(float3(1.02, 1.02, 0.8), float3(0.8, 0.95, 0.72), r1) * (0.85 + 0.25 * r3 / max(p, 1e-3) * 0.5);
+    o.ao = 0.55 + 0.45 * clamp(pl.y / max(H, 0.1), 0.0, 1.0);          // darker low down, where the shrub shades itself
+    o.leaf = 1.0;
+    o.shell = rr;
+    o.shadowPos = f.lightViewProj * float4(rel, 1.0);
+    o.imp = float4(xf, 0.0, 0.0, 0.0);
+    return o;
+}
+
 // ---- soft ground shadow under each tree ----
 // The tree meshes cast nothing into the shadow map, so every tree gets a dappled, sun-stretched shadow decal on the
 // ground (drawn before the trees, alpha-blended darkening, depth-tested but not written).

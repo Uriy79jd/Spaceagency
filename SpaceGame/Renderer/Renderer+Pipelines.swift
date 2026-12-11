@@ -183,6 +183,16 @@ extension Renderer {
         return p
     }
 
+    /// Bushes: procedural leaf-card shrubs drawn with the tree leaf shading (Trees.metal bushVertex + treeFragment).
+    func bushPipeline(samples: Int) -> MTLRenderPipelineState? {
+        if let p = bushPipelines[samples] { return p }
+        let p = makeRender("bushVertex", "treeFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+            d.isAlphaToCoverageEnabled = samples > 1
+        }
+        bushPipelines[samples] = p
+        return p
+    }
+
     /// Soft ground shadow under each tree: black with alpha, blended over the lit ground.
     func treeShadowPipeline(samples: Int) -> MTLRenderPipelineState? {
         if let p = treeShadowPipelines[samples] { return p }

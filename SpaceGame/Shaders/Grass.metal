@@ -51,12 +51,14 @@ vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     float2 cellPos = g.grid.xy + (float2(float(ix), float(iz)) - float(n) * 0.5) * cell;
     float2 cellId = floor(cellPos / cell + 0.5);
     float r1 = hash21(cellId), r2 = hash21(cellId + 17.3), r3 = hash21(cellId + 41.7), r4 = hash21(cellId + 73.1);
-    // a tuft of three blades per cell, drawn as one triangle strip (degenerate joins: 7 + 2 + 7 + 2 + 7 = 25 vertices)
-    uint blade = vid < 8u ? 0u : (vid < 17u ? 1u : 2u);
-    uint lv = blade == 0u ? min(vid, 6u) : (blade == 1u ? (vid <= 8u ? 0u : min(vid - 9u, 6u)) : (vid <= 17u ? 0u : min(vid - 18u, 6u)));
+    // a tuft of B blades per cell (B = QualityLevel.grassBlades: 3 / 4 / 5), drawn as one triangle strip with
+    // degenerate joins: 7 vertices per blade + 2 per join = 9 B − 2 vertices
+    uint blade = vid < 8u ? 0u : (vid - 8u) / 9u + 1u;
+    uint jv = vid < 8u ? vid : vid - (8u + 9u * (blade - 1u));
+    uint lv = blade == 0u ? min(vid, 6u) : (jv == 0u ? 0u : min(jv - 1u, 6u));
     float fb = float(blade);
     float2 root = cellPos + (float2(r1, r2) - 0.5) * cell
-                + (blade == 0u ? float2(0.0) : float2(hash21(cellId + fb * 3.1) - 0.5, hash21(cellId + fb * 5.7) - 0.5) * 0.14);
+                + (blade == 0u ? float2(0.0) : float2(hash21(cellId + fb * 3.1) - 0.5, hash21(cellId + fb * 5.7) - 0.5) * 0.18);
     r4 = fract(r4 + fb * 0.37);
     r3 = fract(r3 + fb * 0.61);
     // LOD by THINNING, not shrinking: two layers (dense near, sparse wide far) hand over across a band, each tuft
@@ -77,7 +79,7 @@ vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     // patchiness (bare spots, taller clumps) and the ground cover the terrain paints (sand flats round the pad)
     float clump = vnoise2(root * 0.25);
     float cover = padGroundCover(root - ng.earth.xy);
-    float height = (0.20 + 0.42 * r3) * (0.55 + 0.75 * clump) * lod * mix(0.55, 1.0, cover);
+    float height = (0.26 + 0.52 * r3) * (0.55 + 0.75 * clump) * lod * mix(0.55, 1.0, cover);   // up to ~1 m in lush clumps
     if (hash21(cellId + 91.7) > cover * 1.05) height = 0.0;
     // ground from the one height function (nature lattice): dry land only, sparse taller dune grass on the sand ridge,
     // none on the open beach / in the water, thinning on steep ground and up toward the snow line
