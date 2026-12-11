@@ -30,6 +30,7 @@ struct OceanVOut {
     float2 xz;           // undisplaced camera-relative world (x, z): the swell phase coordinate
     float h;             // seafloor height (m, < 0 below sea level)
     float nearGrid;      // 1 = near wave grid, 0 = far patch
+    float wave;          // the water surface's own height above the datum here (m): swell and ripples
 };
 
 constant float kOceanEps = -0.1;          // PlanetSurface.oceanEps
@@ -58,6 +59,7 @@ vertex OceanVOut oceanPatchVertex(uint vid [[vertex_id]],
     o.xz = wp.xz;
     o.h = pos.w;
     o.nearGrid = 0.0;
+    o.wave = 0.0;
     return o;
 }
 
@@ -110,6 +112,7 @@ vertex OceanVOut oceanGridVertex(uint vid [[vertex_id]],
     o.xz = xz;
     o.h = h;
     o.nearGrid = 1.0;
+    o.wave = dsp.y;
     return o;
 }
 
@@ -130,6 +133,11 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     if (in.h > -150.0) hF = psHeight(normalize(wp - f.earth.xyz));
     if (hF > 0.6) discard_fragment();
     if (hF > kOceanEps) {
+        // water only where its surface is really above the ground: inland the sea is flat at the datum and the soil
+        // round the pad lies right at it, so drawing it there and hoping the terrain hid it made the two fight for the
+        // same depth (the sea flickering through the soil as the camera turned). On the beach a crest that runs up
+        // over the sand still shows.
+        if (hF > in.wave - 0.04) discard_fragment();
         float3 nU = normalize(wp - f.earth.xyz);
         float xdU = dot(nU, float3(0.45, 0.0, 0.893)) * f.earth.w;
         if ((psPadDist2(nU) < 4.8288e-06 && xdU < 330.0) || length(wp) > 1500.0) discard_fragment();   // far: grid rule
