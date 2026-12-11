@@ -695,7 +695,10 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         //      looking down-sun, as the regolith does ----
         float2 u = in.uv.xy;
         float n1 = vnoise2(u * 0.045), n2 = vnoise2(u * 0.55 + 3.1), n3 = vnoise2(u * 6.0 + 1.7);
-        float3 alb = float3(0.135, 0.130, 0.124) * (0.78 + 0.38 * n1) * (0.92 + 0.14 * n2);
+        // in.detail (normal.w) = the albedo of this place on the map the Moon shows from orbit (MoonTerrain.albedo):
+        // dark grey basalt dust on the maria, lighter highland dust, bright ray streaks — the same place seen from above
+        float tone = in.detail > 0.01 ? in.detail / 0.139 : 1.0;
+        float3 alb = float3(0.135, 0.130, 0.124) * tone * (0.78 + 0.38 * n1) * (0.92 + 0.14 * n2);
         alb *= 1.0 + 0.55 * clamp(in.uv.z, 0.0, 1.0);
         float camDist = length(in.worldPos);
         float hh = 0.0;
@@ -929,10 +932,23 @@ fragment float4 skyFragment(SkyVOut in [[stage_in]], constant FrameUniforms& f [
         }
         // the Moon and the Sun's disk hide the stars behind them
         float3 c = earthSkyRadianceEx(d, f, (1.0 - moonA) * (1.0 - sun.a));
+        float3 trM = sunTransmittance(dot(d, f.earthUp.xyz), h, f.earth.w);
         if (moonFront) {
-            // through the air toward the Moon (reddened low on the horizon); in front of the planet it simply covers it
-            float3 trM = sunTransmittance(dot(d, f.earthUp.xyz), h, f.earth.w);
-            c = (tE < 0.0) ? c + moon.rgb * trM * moonA : mix(c, moon.rgb * trM, moonA);
+            // through the air toward the Moon (reddened low on the horizon) the sky lies in front of it and adds to it;
+            // when the Moon is nearer than the Earth (seen from out by the Moon) it covers the planet, its air and limb
+            bool covers = tE >= 0.0 || tM < length(f.earth.xyz);
+            c = covers ? mix(c, moon.rgb * trM, moonA) : c + moon.rgb * trM * moonA;
+        }
+        // moonlight scattered in the air round the Moon: the soft halo of a bright Moon on a clear night (ground and
+        // low altitude only, brighter the fuller it is)
+        if (f.moonCentre.w > 0.0 && (tE < 0.0 || tE > length(f.moonCentre.xyz))) {
+            float air = exp(-h / 8000.0);
+            float3 md = normalize(f.moonCentre.xyz);
+            float ang = acos(clamp(dot(d, md), -1.0, 1.0));
+            float angR = asin(min(f.moonCentre.w / length(f.moonCentre.xyz), 1.0));
+            float full = 0.5 * (1.0 - dot(md, s));
+            float halo = 0.10 * exp(-max(ang - angR, 0.0) / 0.012) + 0.025 * exp(-max(ang - angR, 0.0) / 0.07);
+            c += float3(0.86, 0.90, 1.0) * 0.18 * full * full * halo * air * trM * (1.0 - moonA);
         }
         c += sun.rgb * (1.0 - moonA);                           // the Moon eclipses the Sun
         return float4(c, 1.0);
@@ -942,6 +958,33 @@ fragment float4 skyFragment(SkyVOut in [[stage_in]], constant FrameUniforms& f [
     float3 tr = sunTransmittance(s.y, hm, 6371000.0);
     c += sunDiskRadiance(d, s, f.sunDir.w, tr, exp(-hm / 8000.0)) * smoothstep(-0.004, 0.0, d.y);   // flat ground hides it
     return float4(c, 1.0);
+}
+
+// ---------- the Moon in front of the planet ----------
+// The sky pass only fills pixels nothing else covered, so where the Moon passes in front of the Earth (seen from out
+// toward the Moon) the terrain, ocean and cloud shell drawn earlier showed through it. This full-screen pass after them
+// draws the Moon again wherever it lies in front of the Earth, depth-tested at its true distance (vehicles nearer than
+// the Moon stay in front). Over open sky it does nothing: the sky pass already drew it there.
+struct MoonOverOut {
+    float4 color [[color(0)]];
+    float depth [[depth(any)]];
+};
+
+fragment MoonOverOut moonOverFragment(SkyVOut in [[stage_in]], constant FrameUniforms& f [[buffer(1)]]) {
+    MoonOverOut o;
+    float4 w = f.invViewProj * float4(in.ndc, 1.0, 1.0);
+    float3 d = normalize(w.xyz / w.w);
+    float tE = earthHit(d, f);
+    if (tE < 0.0) discard_fragment();
+    float tM;
+    float4 moon = moonSphere(d, f, tM);
+    if (moon.a <= 0.0 || tM <= 0.0 || tM >= tE) discard_fragment();
+    float h = max(f.earthUp.w, 0.0);
+    float3 trM = sunTransmittance(dot(d, f.earthUp.xyz), h, f.earth.w);
+    o.color = float4(moon.rgb * trM * moon.a, moon.a);
+    float4 cp = f.viewProj * float4(d * tM, 1.0);
+    o.depth = clamp(cp.z / cp.w, 0.0, 1.0);
+    return o;
 }
 
 // ---------- cloud shell seen from high up (TSR): the global cloud field on a sphere 6 km above sea level ----------

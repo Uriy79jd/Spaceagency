@@ -265,13 +265,151 @@ inline float4 sunSphere(float3 d, constant FrameUniforms& f, float3 trans, float
 }
 
 // ---------- the Moon ----------
+// ---------- the Moon's relief: mirror of Engine/MoonTerrain.swift (same hashes, cells, salts and crater profiles) ----
+// The craters seen from orbit ARE the craters Pot walks among: the height field is evaluated here, every generation
+// whose cells are a few pixels or bigger, with its analytic slope (no extra samples) for the sphere's normal.
+constant float kMoonR = 1737400.0;                       // CelestialBody.moon.radius = MoonTerrain.R
+
+inline uint moonHash(int a, int b, int c) {
+    uint h = uint(a) * 0x8da6b343u;
+    h ^= uint(b) * 0xd8163841u;
+    h ^= uint(c) * 0xcb1ab31fu;
+    h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+    return h;
+}
+inline uint moonNext(uint h) {
+    uint x = h + 0x9e3779b9u;
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return x;
+}
+inline float moonUnit(uint h) { return float(h >> 8) * 5.9604645e-08; }
+
+/// MoonTerrain.vnoise with its gradient: (value, d/dx, d/dy) in noise-cell units.
+inline float3 moonVnoiseD(float x, float y, int salt) {
+    float xf = floor(x), yf = floor(y);
+    float fx = x - xf, fy = y - yf;
+    float ux = fx * fx * (3.0 - 2.0 * fx), uy = fy * fy * (3.0 - 2.0 * fy);
+    float dux = 6.0 * fx * (1.0 - fx), duy = 6.0 * fy * (1.0 - fy);
+    int ix = int(xf), iy = int(yf);
+    float a = moonUnit(moonHash(ix, iy, salt)), b = moonUnit(moonHash(ix + 1, iy, salt));
+    float c = moonUnit(moonHash(ix, iy + 1, salt)), d = moonUnit(moonHash(ix + 1, iy + 1, salt));
+    float v = a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+    return float3(v, ((b - a) + (a - b - c + d) * uy) * dux, ((c - a) + (a - b - c + d) * ux) * duy);
+}
+
+/// MoonTerrain.crater: height (x) and d height / d x (y) at x = distance / radius.
+inline float2 moonCrater(float x, float rad, float fr) {
+    float D = 2.0 * rad;
+    float depth, rimH;
+    if (D < 18000.0) {
+        depth = D * (0.07 + 0.13 * fr);
+        rimH = D * (0.012 + 0.035 * fr);
+        if (x < 1.0) return float2(-depth + (depth + rimH) * x * x, 2.0 * (depth + rimH) * x);
+    } else {
+        depth = 1044.0 * pow(D / 1000.0, 0.301) * (0.55 + 0.45 * fr);
+        rimH = depth * 0.28;
+        if (x < 1.0) {
+            const float xf = 0.42;
+            if (x < xf) {
+                float k = x / 0.13;
+                float peak = fr > 0.25 ? depth * 0.42 * exp(-k * k) : 0.0;
+                return float2(-depth + peak, -2.0 * k / 0.13 * peak);
+            }
+            float sx = (x - xf) / (1.0 - xf);
+            float w = sx + 0.04 * sin(sx * 6.0 * M_PI_F);
+            float dw = (1.0 + 0.04 * 6.0 * M_PI_F * cos(sx * 6.0 * M_PI_F)) / (1.0 - xf);
+            return float2(-depth + (depth + rimH) * w * w * (3.0 - 2.0 * w), (depth + rimH) * 6.0 * w * (1.0 - w) * dw);
+        }
+    }
+    float t = clamp((x - 1.8) / 0.4, 0.0, 1.0);
+    float sm = 1.0 - t * t * (3.0 - 2.0 * t);
+    float dsm = (x > 1.8 && x < 2.2) ? -6.0 * t * (1.0 - t) / 0.4 : 0.0;
+    float e = rimH * exp(-(x - 1.0) * 3.2);
+    return float2(e * sm, -3.2 * e * sm + e * dsm);
+}
+
+/// Cube face of body-frame direction q (MoonTerrain.face): face index, (u, v), and the face's axes (normal, u, v).
+inline int moonFace(float3 q, thread float2& uv, thread float3& Fn, thread float3& Au, thread float3& Av) {
+    float3 a = abs(q);
+    if (a.x >= a.y && a.x >= a.z) {
+        uv = q.yz / a.x; Fn = float3(sign(q.x), 0.0, 0.0); Au = float3(0, 1, 0); Av = float3(0, 0, 1);
+        return q.x > 0.0 ? 0 : 1;
+    }
+    if (a.y >= a.z) {
+        uv = q.xz / a.y; Fn = float3(0.0, sign(q.y), 0.0); Au = float3(1, 0, 0); Av = float3(0, 0, 1);
+        return q.y > 0.0 ? 2 : 3;
+    }
+    uv = q.xy / a.z; Fn = float3(0.0, 0.0, sign(q.z)); Au = float3(1, 0, 0); Av = float3(0, 1, 0);
+    return q.z > 0.0 ? 4 : 5;
+}
+
+/// The relief at body-frame direction q seen with pixels of footM metres: the surface normal (body frame) and the
+/// fresh-ejecta brightness. Generations / noise octaves smaller than ~2 px fade out instead of aliasing.
+inline float3 moonRelief(float3 q, float footM, thread float& fresh) {
+    float2 uv; float3 Fn, Au, Av;
+    int fc = moonFace(q, uv, Fn, Au, Av);
+    float U = uv.x * kMoonR, V = uv.y * kMoonR;
+    int fs = fc * 64;
+    float2 g = float2(0.0);                                   // dh/dU, dh/dV (m / m)
+    const float relA[5] = {420.0, 180.0, 110.0, 34.0, 9.0};
+    const float relL[5] = {70000.0, 24000.0, 9000.0, 2300.0, 520.0};
+    const int relS[5] = {5, 6, 1, 2, 3};
+    for (int i = 0; i < 5; i++) {
+        float vis = smoothstep(2.0, 6.0, relL[i] / footM);
+        if (vis < 0.01) break;
+        float3 n = moonVnoiseD(U / relL[i], V / relL[i], fs + relS[i]);
+        g += n.yz * (relA[i] / relL[i]) * vis;
+    }
+    const float cells[8] = {65536.0, 16384.0, 4096.0, 1024.0, 256.0, 64.0, 16.0, 4.0};
+    const float presence[8] = {0.55, 0.5, 0.42, 0.55, 0.6, 0.62, 0.58, 0.5};
+    const int salts[8] = {40, 41, 16, 17, 18, 19, 20, 21};
+    fresh = 0.0;
+    for (int k = 0; k < 8; k++) {
+        float cs = cells[k];
+        float vis = smoothstep(1.5, 5.0, cs / footM);
+        if (vis < 0.01) break;
+        int ci = int(floor(U / cs)), cj = int(floor(V / cs));
+        int salt = fs + salts[k];
+        for (int dj = -1; dj <= 1; dj++) {
+            for (int di = -1; di <= 1; di++) {
+                int ix = ci + di, iy = cj + dj;
+                uint hs = moonHash(ix, iy, salt);
+                if (moonUnit(hs) > presence[k]) continue;
+                hs = moonNext(hs); float r1 = moonUnit(hs);
+                hs = moonNext(hs); float r2 = moonUnit(hs);
+                hs = moonNext(hs); float r3 = moonUnit(hs);
+                hs = moonNext(hs); float fr = moonUnit(hs);
+                float cx = (float(ix) + 0.2 + 0.6 * r1) * cs, cy = (float(iy) + 0.2 + 0.6 * r2) * cs;
+                float rad = cs * (0.06 + 0.38 * pow(r3, 2.2));
+                float dx = U - cx, dy = V - cy;
+                float d2 = dx * dx + dy * dy;
+                float reach = rad * 2.2;
+                if (d2 > reach * reach) continue;
+                float dl = sqrt(d2);
+                float x = dl / rad;
+                float2 c = moonCrater(x, rad, fr);
+                if (dl > 1e-3) g += float2(dx, dy) / dl * (c.y / rad) * vis;
+                if (fr > 0.72) fresh += (fr - 0.72) * 3.6 * (x < 1.0 ? 0.7 : exp(-(x - 1.0) * 1.4)) * vis;
+            }
+        }
+    }
+    fresh = min(fresh, 1.0);
+    // slope → normal: d dir / du on the gnomonic face, and metres along the ground per metre of face coordinate
+    float3 p = Fn + Au * uv.x + Av * uv.y;
+    float L = length(p);
+    float3 dU = (Au - q * dot(q, Au)) / L, dV = (Av - q * dot(q, Av)) / L;
+    float3 grad = dU * (g.x / max(dot(dU, dU), 1e-6)) + dV * (g.y / max(dot(dV, dV), 1e-6));
+    return normalize(q - grad);
+}
+
 inline float3 selenoDir(float latDeg, float lonDeg) {
     float la = latDeg * 0.0174533, lo = lonDeg * 0.0174533;
     return float3(cos(la) * sin(lo), sin(la), cos(la) * cos(lo));   // x east, y north, z toward the Earth
 }
 
-/// Albedo of the Moon at q (selenographic unit vector) + crater normal perturbation (in the q frame).
-inline float3 moonAlbedo(float3 q, float foot, thread float3& nq) {
+/// Albedo of the Moon at q (selenographic unit vector): maria, highlands, named craters and rays. MoonTerrain.albedo
+/// (Swift) is the same map, so the ground round Pot has the tone of the place seen from orbit.
+inline float3 moonAlbedo(float3 q) {
     // near-side maria: lat, lon (deg), radius (km), blue tint (titanium-rich basalt)
     const float4 maria[19] = {
         float4(32.8, -15.6, 560.0, 0.2),   // Imbrium
@@ -344,35 +482,6 @@ inline float3 moonAlbedo(float3 q, float foot, thread float3& nq) {
             alb += float3(0.07, 0.068, 0.065) * rays;
         }
     }
-    // procedural craters at three scales (simple bowls with raised rims; fresh ones keep bright ejecta)
-    nq = q;
-    for (int o = 0; o < 3; o++) {
-        float K = (o == 0) ? 9.0 : ((o == 1) ? 26.0 : 70.0);
-        float cellPx = (1.0 / K) / max(foot, 1e-7);
-        float vis = smoothstep(3.0, 9.0, cellPx);
-        if (vis < 0.01) break;
-        float3 ci = floor(q * K);
-        float so = float(o) * 13.1;
-        if (hash31(ci + so) > 0.8) continue;
-        float3 rnd = float3(hash31(ci + 1.3 + so), hash31(ci + 7.7 + so), hash31(ci + 3.9 + so));
-        float3 cc = normalize(ci + 0.3 + 0.4 * rnd);
-        float hz = hash31(ci + 9.1 + so);
-        float rad = (0.06 + 0.26 * hz * hz) / K;
-        float3 inCell = cc * K - ci;
-        float margin = rad * K * 2.4;
-        if (any(inCell < float3(margin)) || any(inCell > float3(1.0 - margin))) continue;
-        float a = acos(clamp(dot(q, cc), -1.0, 1.0));
-        float x = a / rad;
-        if (x > 2.4) continue;
-        float g = exp(-pow((x - 1.0) / 0.18, 2.0));
-        float dhdx = (x < 1.0 ? x * 0.9 : -0.12 * exp(-(x - 1.0) * 2.0)) - 0.25 * 2.0 * (x - 1.0) / 0.0324 * g;
-        float3 tq = q - cc * dot(q, cc);
-        float tl = length(tq);
-        if (tl > 1e-6) nq = normalize(nq - (tq / tl) * dhdx * 0.22 * vis);
-        float fresh = step(0.85, hash31(ci + 21.7 + so));
-        alb += float3(0.05) * fresh * vis * exp(-x * x * 0.5);
-        alb *= 1.0 - 0.15 * vis * (1.0 - smoothstep(0.0, 1.0, x));     // shadowed, dusty floors
-    }
     return alb;
 }
 
@@ -407,9 +516,11 @@ inline float4 moonSphere(float3 d, constant FrameUniforms& f, thread float& tHit
     float3 X = normalize(cross(axisN, toE));
     float3 Y = cross(toE, X);
     float3 q = float3(dot(n, X), dot(n, Y), dot(n, toE));
-    float foot = pAng * t / R;
-    float3 nq;
-    float3 alb = moonAlbedo(q, foot, nq);
+    // pixel footprint on the ground (m), stretched where the surface is seen slantwise
+    float footM = pAng * t / max(mu, 0.2);
+    float fresh;
+    float3 nq = moonRelief(q, max(footM, 1.0), fresh);
+    float3 alb = moonAlbedo(q) * (1.0 + 0.55 * fresh);
     float3 Np = normalize(X * nq.x + Y * nq.y + toE * nq.z);
     float3 L = f.sunDir.xyz;
     float mu0 = dot(Np, L);

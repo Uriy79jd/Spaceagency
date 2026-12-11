@@ -1,5 +1,5 @@
-// Renderer+Moon.swift — the Moon's ground under Pot (Engine/MoonTerrain.swift): five nested grids round him (0.5 m
-// spacing over 64 m out to 128 m spacing over 16 km), each a 128 × 128 quad grid on the real sphere with a hole where
+// Renderer+Moon.swift — the Moon's ground under Pot (Engine/MoonTerrain.swift): seven nested grids round him (0.5 m
+// spacing over 64 m out to 2 km spacing over 262 km, past the horizon even from a crater rim), each a 128 × 128 quad grid on the real sphere with a hole where
 // the next finer grid lies, its edge vertices following the coarser grid (no cracks) and a skirt under the edge;
 // plus the boulders round him as real rocks (jittered, flattened icospheres) that cast shadows. Built on a background
 // queue as he moves (a grid is rebuilt when its snapped centre moves, re-anchored every few km) and drawn with the
@@ -20,7 +20,8 @@ struct MoonSurfaceFrame {
 
 final class MoonGround {
     static let grid = 128
-    static let spacing: [Double] = [0.5, 2, 8, 32, 128]
+    static let spacing: [Double] = [0.5, 2, 8, 32, 128, 512, 2048]
+    static var levels: Int { spacing.count }
     static let material = Material(baseColor: Vec3(0.14, 0.135, 0.13), metallic: 0, roughness: 0.95, kind: .moonGround)
 
     private let device: MTLDevice
@@ -34,14 +35,17 @@ final class MoonGround {
     private var anchorID = 0
     private var anchored = false
 
-    private var centres: [SIMD2<Double>?] = Array(repeating: nil, count: 5)
-    private var meshes: [GPUMesh?] = Array(repeating: nil, count: 5)
-    private var holeFor: [SIMD2<Double>?] = Array(repeating: nil, count: 5)   // the inner grid's centre each hole was cut for
-    private var rockMesh: GPUMesh? = nil
+    private var centres: [SIMD2<Double>?] = Array(repeating: nil, count: MoonGround.levels)
+    // each mesh keeps the anchor it was built against: after a re-anchor the old grids stay on screen until their
+    // replacements arrive (the ground used to vanish for a moment every few km)
+    private var meshes: [(mesh: GPUMesh, anchor: DVec3)?] = Array(repeating: nil, count: MoonGround.levels)
+    private var holeFor: [SIMD2<Double>?] = Array(repeating: nil, count: MoonGround.levels)   // the inner grid's centre each hole was cut for
+    private var rockMesh: (mesh: GPUMesh, anchor: DVec3)? = nil
     private var rockCentre: DVec3? = nil
     private var busy = false
-    private var done: [(level: Int, anchor: Int, centre: SIMD2<Double>, hole: SIMD2<Double>?, mesh: GPUMesh?)] = []
-    private var rocksDone: (anchor: Int, centre: DVec3, mesh: GPUMesh?)? = nil
+    private var built: [Bool] = Array(repeating: false, count: MoonGround.levels)   // built for the current anchor
+    private var done: [(level: Int, anchor: Int, dir: DVec3, centre: SIMD2<Double>, hole: SIMD2<Double>?, mesh: GPUMesh?)] = []
+    private var rocksDone: (anchor: Int, dir: DVec3, centre: DVec3, mesh: GPUMesh?)? = nil
 
     init(device: MTLDevice) { self.device = device }
 
@@ -52,10 +56,9 @@ final class MoonGround {
         east = simd_normalize(e)
         north = simd_cross(anchor, east)
         anchorID += 1
-        centres = Array(repeating: nil, count: 5)
-        meshes = Array(repeating: nil, count: 5)
-        holeFor = Array(repeating: nil, count: 5)
-        rockMesh = nil
+        centres = Array(repeating: nil, count: MoonGround.levels)
+        holeFor = Array(repeating: nil, count: MoonGround.levels)
+        built = Array(repeating: false, count: MoonGround.levels)
         rockCentre = nil
     }
 
@@ -74,12 +77,16 @@ final class MoonGround {
         if !anchored { setAnchor(q); anchored = true }
         lock.lock()
         for d in done where d.anchor == anchorID {
-            meshes[d.level] = d.mesh
+            if let m = d.mesh { meshes[d.level] = (mesh: m, anchor: d.dir) } else { meshes[d.level] = nil }
             centres[d.level] = d.centre
             holeFor[d.level] = d.hole
+            built[d.level] = true
         }
         done.removeAll()
-        if let r = rocksDone, r.anchor == anchorID { rockMesh = r.mesh; rockCentre = r.centre }
+        if let r = rocksDone, r.anchor == anchorID {
+            if let m = r.mesh { rockMesh = (mesh: m, anchor: r.dir) } else { rockMesh = nil }
+            rockCentre = r.centre
+        }
         rocksDone = nil
         let isBusy = busy
         lock.unlock()
@@ -91,11 +98,11 @@ final class MoonGround {
         }
         let p2 = plane(q)
         // the next job: the finest grid whose snapped centre (or inner hole) is out of date
-        for k in 0..<5 {
+        for k in 0..<MoonGround.levels {
             let snap = MoonGround.spacing[k] * 4
             let want = SIMD2((p2.x / snap).rounded() * snap, (p2.y / snap).rounded() * snap)
             let inner: SIMD2<Double>? = k > 0 ? centres[k - 1] : nil
-            if centres[k] != want || meshes[k] == nil || (k > 0 && holeFor[k] != inner) {
+            if centres[k] != want || !built[k] || (k > 0 && holeFor[k] != inner) {
                 if k > 0 && inner == nil { break }            // the finer grid first (its hole needs it)
                 build(level: k, centre: want, hole: inner)
                 return
@@ -114,7 +121,7 @@ final class MoonGround {
             guard let self = self else { return }
             let mesh = MoonGround.makeGrid(level: k, centre: c, hole: hole, anchor: a, east: e, north: n, device: self.device)
             self.lock.lock()
-            self.done.append((k, id, c, hole, mesh))
+            self.done.append((k, id, a, c, hole, mesh))
             self.busy = false
             self.lock.unlock()
         }
@@ -128,7 +135,7 @@ final class MoonGround {
             guard let self = self else { return }
             let mesh = MoonGround.makeRocks(around: q, anchor: a, device: self.device)
             self.lock.lock()
-            self.rocksDone = (id, centre, mesh)
+            self.rocksDone = (id, a, centre, mesh)
             self.busy = false
             self.lock.unlock()
         }
@@ -136,11 +143,13 @@ final class MoonGround {
 
     /// Draw list: (mesh, model) with the model taking the anchor-relative body-frame mesh to camera-relative world.
     func draws(_ s: MoonSurfaceFrame, camera: DVec3) -> [(GPUMesh, float4x4)] {
-        let origin = s.centre + s.frame.toWorld(anchor * MoonTerrain.R) - camera
-        let model = float4x4(translation: origin.float) * s.frame.rotation
+        func model(_ a: DVec3) -> float4x4 {
+            let origin = s.centre + s.frame.toWorld(a * MoonTerrain.R) - camera
+            return float4x4(translation: origin.float) * s.frame.rotation
+        }
         var out: [(GPUMesh, float4x4)] = []
-        for m in meshes { if let m = m { out.append((m, model)) } }
-        if let r = rockMesh { out.append((r, model)) }
+        for m in meshes { if let m = m { out.append((m.mesh, model(m.anchor))) } }
+        if let r = rockMesh { out.append((r.mesh, model(r.anchor))) }
         return out
     }
 
@@ -211,7 +220,9 @@ final class MoonGround {
                 if simd_dot(nrm, p + base) < 0 { nrm = -nrm }
                 let q = simd_normalize(p + base)
                 let uv = patternUV(q)
-                md.vertices.append(Vertex(position: Vec4(p.float, 1), normal: Vec4(nrm.float, 0),
+                // normal.w: the albedo the Moon has here seen from orbit (maria, highlands, rays): PBR kind 24 tones
+                // the regolith with it
+                md.vertices.append(Vertex(position: Vec4(p.float, 1), normal: Vec4(nrm.float, MoonTerrain.albedo(q)),
                                           uv: Vec4(uv.x, uv.y, F[j * W + i], 0)))
             }
         }
@@ -286,7 +297,14 @@ final class MoonGround {
                 let uv = patternUV(qd)
                 md.vertices.append(Vertex(position: Vec4(p.float, 1), normal: Vec4(0, 1, 0, 0), uv: Vec4(uv.x, uv.y, 0, 1)))
             }
-            for t in ico.indices { md.indices.append(baseIdx + t) }
+            // the rock's frame (ax, up, az) is left-handed (ax × up = −az), which mirrors the icosphere: wind each
+            // triangle the other way round so it is counter-clockwise from outside again (the back faces were drawn
+            // and the fronts culled — the boulders looked hollow, see-through)
+            var ti = 0
+            while ti + 2 < ico.indices.count {
+                md.indices += [baseIdx + ico.indices[ti], baseIdx + ico.indices[ti + 2], baseIdx + ico.indices[ti + 1]]
+                ti += 3
+            }
             // flat-ish normals from the faces (rocks are faceted)
         }
         // per-vertex normals from the triangles

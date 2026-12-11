@@ -274,6 +274,20 @@ extension Renderer {
         return p
     }
 
+    /// The Moon in front of the planet (PBR.metal moonOverFragment): premultiplied over, depth-tested at its distance.
+    func moonOverPipeline(samples: Int) -> MTLRenderPipelineState? {
+        if let p = moonOverPipelines[samples] { return p }
+        let p = makeRender("skyVertex", "moonOverFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
+            guard let c = d.colorAttachments[0] else { return }
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        }
+        moonOverPipelines[samples] = p
+        return p
+    }
+
     /// Cloud shell seen from high up (PBR.metal cloudShellFragment): premultiplied over, writes its own depth.
     func cloudShellPipeline(samples: Int) -> MTLRenderPipelineState? {
         if let p = cloudShellPipelines[samples] { return p }

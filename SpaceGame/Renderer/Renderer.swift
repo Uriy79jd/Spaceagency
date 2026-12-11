@@ -65,6 +65,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     var treeImpostorPipelines: [Int: MTLRenderPipelineState?] = [:]
     var treeShadowPipelines: [Int: MTLRenderPipelineState?] = [:]
     var cloudShellPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var moonOverPipelines: [Int: MTLRenderPipelineState?] = [:]
     var underwaterPipeline: MTLRenderPipelineState?
     var underwaterAbsorbPipeline: MTLRenderPipelineState?
     var printPipeline: MTLRenderPipelineState?
@@ -441,7 +442,11 @@ final class Renderer: NSObject, MTKViewDelegate {
             let sunDist = simd_length(sRel)
             fu.space.y = Float(1 - smoothstepd(25 * Renderer.sunRadius, 60 * Renderer.sunRadius, sunDist))   // solar-filter view
             if let mc = fs.moonCentre {
-                fu.moonCentre = Vec4((mc - fs.cameraWorld).float, Float(CelestialBody.moon.radius))
+                // seen from the ground the Moon is drawn larger than its true 0.52° (the eye judges it by the horizon
+                // and the landscape and finds it big; a true-size disk on a phone screen reads as a dot), easing to its
+                // real size on the way up to 60 km. Never while Pot is on or near it.
+                let big = fs.moonSurface == nil ? 1 + 1.3 * (1 - smoothstepd(2_000, 60_000, fs.cameraAltitude)) : 1
+                fu.moonCentre = Vec4((mc - fs.cameraWorld).float, Float(CelestialBody.moon.radius * big))
             }
         }
         // pixel angle (stars, Sun / Moon edges), Milky Way, star gain (the exposure opens up at night: keep stars points)
@@ -791,6 +796,14 @@ final class Renderer: NSObject, MTKViewDelegate {
                 var shellP = Vec4(0.42, tmS * 9, tmS * 3, 0)
                 enc.setFragmentBytes(&shellP, length: MemoryLayout<Vec4>.stride, index: 0)
                 enc.setFragmentTexture(noiseBaseTex, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            }
+            // the Moon wherever it passes in front of the planet (terrain, sea and cloud shell were drawn before the sky)
+            if outdoor && fs.earthCentre != nil && fs.moonCentre != nil && fs.moonSurface == nil, let mo = moonOverPipeline(samples: msaa) {
+                enc.setRenderPipelineState(mo)
+                enc.setDepthStencilState(depthLine)
+                enc.setCullMode(.none)
+                enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             }
             // Pot's helmet glass and jetpack exhaust (blended, after the sky so the sky never paints over them)
