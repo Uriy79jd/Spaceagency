@@ -90,9 +90,11 @@ extension GameEngine {
 
     func tsrSetThrottle(_ v: Double) { tsrManual { $0.throttle = min(max(v, 0), 1) } }
     func tsrSetStick(_ v: SIMD2<Double>) {
+        // squared response (Camren 2026-12-11 "touchy"): half deflection = a quarter of the rate, full = full
+        let c = SIMD2<Double>(v.x * abs(v.x), v.y * abs(v.y))
         tsrManual { m in
-            m.stick.x = v.y          // stick up = pitch up
-            m.stick.y = v.x          // stick right = heading right
+            m.stick.x = c.y          // stick up = pitch up
+            m.stick.y = c.x          // stick right = heading right
         }
     }
     func tsrSetRollRate(_ r: Double) { tsrManual { $0.stick.z = r } }
@@ -231,9 +233,30 @@ extension GameEngine {
 
     // MARK: ring drag
 
+    /// Degrees of ring travel for a finger moved `d` points along the drag direction (Camren 2026-12-11: "very
+    /// touchy … it should be fine-tuned, but a big turn like a booster flip must still work"): gentle near the start,
+    /// faster the further the finger goes. Normal: 20 pt ≈ 3°, 50 pt ≈ 9°, 100 pt ≈ 24°, 200 pt ≈ 72°, 300 pt ≈ 144°.
+    /// Fine: 100 pt ≈ 6°. Monotonic in |d|, so the target never runs the other way while the finger keeps going.
+    static func ringDragDegrees(_ d: Double, fine: Bool) -> Double {
+        let a: Double = abs(d)
+        let deg: Double = fine ? (ManualTuning.dragFineLinear * a + ManualTuning.dragFineQuad * a * a)
+                               : (ManualTuning.dragLinear * a + ManualTuning.dragQuad * a * a)
+        return d < 0 ? -deg : deg
+    }
+
     /// One-finger pan began at `p` (view points): true = it grabbed a ring or a target handle, and the pan owns the
     /// gesture until lift (no camera orbit). Handles win within 44 pt, the ring lines within 30 pt; anywhere else
-    /// the pan orbits the camera. Nothing moves on touch-down: the drag is relative (see ringPanMoved).
+    /// the pan orbits the camera. Nothing moves on touch-down.
+    ///
+    /// Why the old drag was twitchy and reversed (Camren 2026-12-11): every move it re-projected the 3-D ring and took
+    /// the ring point nearest the finger. Seen nearly edge-on the ring is a thin ellipse, so the nearest point jumped
+    /// between its near and far sides (a 180° jump in the finger's ring angle), the camera following the rocket moved
+    /// the ring under a still finger, and a pitch drag past vertical flipped the heading by 180°, which rebuilt the
+    /// pitch ring facing the other way, so the same finger motion then ran the target backwards.
+    /// Now the drag is a screen-space slider frozen at touch-down: the direction the value grows along on screen is
+    /// measured once from the ring as it looked then, the finger's travel along that direction maps to degrees
+    /// (ringDragDegrees: fine near the start, fast for big turns), and pitch stops at straight up / down instead of
+    /// going over the top (turn the orange ring to point the other way).
     func ringPanBegan(at p: CGPoint) -> Bool {
         guard let rf = ringFrame, let f = tsr else { return false }
         var best: (SteeringRing, Double)? = nil
@@ -241,81 +264,92 @@ extension GameEngine {
             let d: Double = hypot(m.x - Double(p.x), m.y - Double(p.y))
             if d < 44 && (best == nil || d < best!.1) { best = (m.id == "pitch" ? .pitch : .heading, d) }
         }
-        let dp = nearestOnRing(.pitch, rf, p)
-        let dh = nearestOnRing(.heading, rf, p)
         if best == nil {
+            let dp = nearestOnRing(.pitch, rf, p)
+            let dh = nearestOnRing(.heading, rf, p)
             if dp.dist < 30 && dp.dist <= dh.dist { best = (.pitch, dp.dist) } else if dh.dist < 30 { best = (.heading, dh.dist) }
         }
         guard let pick = best else { return false }
-        ringDragging = pick.0
-        ringLastDetent = Int.min
-        // grab offset: remember where on the ring the finger is and where the target is; moves add the finger's
-        // travel along the ring to the target (1:1, no jump to the touch point)
         let cur = f.manual.map { AttitudeAngles(pitchDeg: $0.targetPitchDeg, headingDeg: $0.targetHeadingDeg) } ?? f.noseAngles
+        ringDragging = pick.0
+        ringDragFrame = rf
+        ringDragStart = p
         switch pick.0 {
-        case .heading:
-            ringLastFingerAngle = dh.angle
-            ringDragValue = cur.headingDeg
-        case .pitch:
-            ringLastFingerAngle = dp.angle
-            ringDragValue = cur.pitchDeg               // θ on the pitch ring (from the target heading toward up)
+        case .heading: ringDragBase = cur.headingDeg
+        case .pitch: ringDragBase = clampd(cur.pitchDeg, -90, 90)   // θ on the pitch ring = pitch (no over-the-top)
         }
+        ringDragValue = ringDragBase
+        ringDragAxis = ringScreenAxis(pick.0, rf, value: ringDragBase)
         ringLastDetent = Int((ringDragValue / (ringFine ? 1 : 5)).rounded(.down))
+        ringLastLock = .none
         UIFeedback.play(.tap)
         return true
     }
 
+    /// Unit screen direction (view points, y down) along which the dragged value grows, measured on the ring as it is
+    /// on screen now (the knob and a point 2° further along it). Edge-on rings fall back to screen up (pitch) / right
+    /// (heading). Straight up the pitch ring's own direction points over the top, so there it is the direction that
+    /// pitches toward the target heading, reversed (the finger pulls the knob down toward where the nose should go).
+    private func ringScreenAxis(_ ring: SteeringRing, _ rf: RingFrame, value: Double) -> SIMD2<Double> {
+        let view = camera.viewMatrixRelative()
+        let cam = camera.eye
+        var a0: Double = value, a1: Double = value + 2
+        if ring == .pitch && value > 88 { a0 = value - 2; a1 = value }   // near vertical: measure on the way down
+        let w0: DVec3 = ring == .pitch ? GameEngine.pitchRingPoint(rf, a0) : GameEngine.headingRingPoint(rf, a0)
+        let w1: DVec3 = ring == .pitch ? GameEngine.pitchRingPoint(rf, a1) : GameEngine.headingRingPoint(rf, a1)
+        if let s0 = tsrProject(w0 - cam, view: view), let s1 = tsrProject(w1 - cam, view: view) {
+            let d = SIMD2<Double>(Double(s1.x - s0.x), Double(s1.y - s0.y))
+            let len: Double = simd_length(d)
+            // under ~0.25 pt per degree the ring is edge-on: its on-screen direction means nothing
+            if len > 0.5 { return d / len }
+        }
+        return ring == .pitch ? SIMD2<Double>(0, -1) : SIMD2<Double>(1, 0)
+    }
+
     func ringPanMoved(to p: CGPoint) {
-        guard let ring = ringDragging, let rf = ringFrame, let f = tsr else { return }
-        let hit = nearestOnRing(ring, rf, p)
-        // finger travel along the ring since the last move (unwrapped to ±180°), added to the dragged value
-        var dA: Double = hit.angle - ringLastFingerAngle
-        if dA > 180 { dA -= 360 }
-        if dA < -180 { dA += 360 }
-        ringLastFingerAngle = hit.angle
-        ringDragValue += dA
+        guard let ring = ringDragging, let rf = ringDragFrame ?? ringFrame, let f = tsr else { return }
+        let travel: Double = Double(p.x - ringDragStart.x) * ringDragAxis.x + Double(p.y - ringDragStart.y) * ringDragAxis.y
+        var raw: Double = ringDragBase + GameEngine.ringDragDegrees(travel, fine: ringFine)
+        var atStop = false
+        if ring == .pitch && abs(raw) > 90 {
+            // end stop at straight up / down; re-anchor so pulling back moves the target again at once
+            raw = raw > 0 ? 90 : -90
+            ringDragBase = raw
+            ringDragStart = p
+            atStop = true
+        }
+        ringDragValue = raw
         let step: Double = ringFine ? 1 : 5
-        // soft detents: within 25 % of a step the value rests on the detent, otherwise it follows the finger exactly
-        let nearest: Double = (ringDragValue / step).rounded() * step
-        let value: Double = abs(ringDragValue - nearest) < 0.25 * step ? nearest : ringDragValue
         var lock: ManualLock = .none
         var target: AttitudeAngles
-        var detentValue: Double
+        let detentValue: Double
         let cur = f.manual.map { AttitudeAngles(pitchDeg: $0.targetPitchDeg, headingDeg: $0.targetHeadingDeg) } ?? f.noseAngles
         switch ring {
         case .heading:
-            var h: Double = value.truncatingRemainder(dividingBy: 360)
+            var h: Double = raw.truncatingRemainder(dividingBy: 360)
             if h < 0 { h += 360 }
             target = AttitudeAngles(pitchDeg: cur.pitchDeg, headingDeg: h)
             detentValue = h
         case .pitch:
-            var th: Double = value.truncatingRemainder(dividingBy: 360)
-            if th > 180 { th -= 360 }
-            if th <= -180 { th += 360 }
-            if abs(th) <= 90 {
-                target = AttitudeAngles(pitchDeg: th, headingDeg: rf.targetHeadingDeg)
-            } else {
-                // over the top: the same ring plane seen from the other side (heading flips, pitch mirrors)
-                var h: Double = rf.targetHeadingDeg + 180
-                if h >= 360 { h -= 360 }
-                target = AttitudeAngles(pitchDeg: (th > 0 ? 180 : -180) - th, headingDeg: h)
-            }
-            detentValue = target.pitchDeg
+            target = AttitudeAngles(pitchDeg: raw, headingDeg: rf.targetHeadingDeg)
+            detentValue = raw
         }
-        // magnet: within 4° (2° fine) of prograde / retrograde the target snaps onto it and then follows it
+        // magnet: within 3° (1.5° fine) of prograde / retrograde the target snaps onto it and then follows it
         if let pg = f.prograde {
-            let mag: Double = ringFine ? 2 : 4
+            let mag: Double = ringFine ? 1.5 : 3
             let td: DVec3 = GameEngine.ringDirection(rf, target)
             let pd: DVec3 = GameEngine.ringDirection(rf, pg.angles)
             let c: Double = simd_dot(td, pd)
             let lim: Double = cos(mag * Double.pi / 180)
             if c >= lim { target = pg.angles; lock = .prograde } else if -c >= lim { target = FlightSim.retrograde(pg.angles); lock = .retrograde }
         }
-        // a tick each time the value crosses a detent (5° / 1° fine), the snap sound when it locks on
-        let detent = Int((ringDragValue / step).rounded(.down))
-        _ = detentValue
+        // a tick each time the value crosses a detent (5° / 1° fine), the snap sound when it locks on, a firm click at
+        // the end stop (no snapping to the detents: the target is exactly where the finger puts it)
+        let detent = Int((raw / step).rounded(.down))
         if lock != .none {
             if ringLastLock != lock { UIFeedback.play(.snap) }
+        } else if atStop {
+            if detent != ringLastDetent { UIFeedback.play(.snap) }
         } else if detent != ringLastDetent && ringLastDetent != Int.min {
             let frac: Double = ring == .heading ? detentValue / 360 : (detentValue + 90) / 180
             UIFeedback.play(.detent, pitch: 0.8 + 0.5 * frac)
@@ -331,7 +365,23 @@ extension GameEngine {
 
     func ringPanEnded() {
         ringDragging = nil
+        ringDragFrame = nil
         ringLastLock = .none
+    }
+
+    /// Nudge the target a small step (the cartoony HUD's steering pad, FlightHUD): pitch toward the horizon along
+    /// the target heading (−) or up (+), heading left (−) / right (+). 1° a tap (0.25° in fine mode).
+    func tsrNudge(pitch dp: Double, heading dh: Double) {
+        let k: Double = ringFine ? 0.25 : 1
+        tsrManual { m in
+            m.lock = .none
+            m.targetPitchDeg = clampd(m.targetPitchDeg + dp * k, -90, 90)
+            var h: Double = m.targetHeadingDeg + dh * k
+            h = h.truncatingRemainder(dividingBy: 360)
+            if h < 0 { h += 360 }
+            m.targetHeadingDeg = h
+        }
+        UIFeedback.play(.detent, pitch: 1.0)
     }
 
     /// Tap on a ring marker: prograde / retrograde = lock onto it, nose = hold the current attitude. True = consumed.

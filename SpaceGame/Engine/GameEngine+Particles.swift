@@ -159,30 +159,58 @@ extension GameEngine {
     /// puff left behind; in vacuum it keeps the vehicle's velocity and flashes out as a faint, wide, quick cone.
     /// The sim's continuous duty is shown as pulse-width modulation (0.25 s period, per-port phase) so small
     /// corrections read as distinct puffs.
+    /// Camren 2026-12-11 ("like Starship: fine particles pushed away into space"): sharper pulses (20 ms on, 35 ms
+    /// off, at least a 40 ms pop each), a burst at every pulse start, and frozen-N₂ ice crystals (.iceCrystal) from
+    /// the ports of the vehicle you fly: tiny sunlit glints that spray out in a cone and keep drifting away in
+    /// vacuum (they live in the craft's free-falling frame, ParticleSimUniforms.craft), sublimating in a blink in air.
     func emitTSRRCS(dt: Double, _ f: FlightSim) {
         let fdt = Float(dt)
         let poses = f.segmentPoses()
-        let ramp: Double = dt / 0.05                                   // ~50 ms on / off ramps
+        let ctrl = f.controlledBody
+        let ctrlPad: DVec3 = OrbitFrames.padPosition(ctrl.comWorld, time: f.time)
         for (idx, t) in f.thrusters.enumerated() {
             let phase: Double = (f.time / 0.25 + Double(idx) * 0.618).truncatingRemainder(dividingBy: 1)
-            let firing = t.enabled && t.duty > 0.02 && (t.duty >= 0.9 || phase < t.duty)
+            let onShare: Double = max(t.duty, 0.16)                      // shortest visible pulse ≈ 40 ms
+            let firing = t.enabled && t.duty > 0.02 && (t.duty >= 0.9 || phase < onShare)
             let old: Double = rcsJetLevel[t.id] ?? 0
-            let lvl: Double = firing ? min(old + ramp, 1) : max(old - ramp, 0)
+            let lvl: Double = firing ? min(old + dt / 0.02, 1) : max(old - dt / 0.035, 0)
             if lvl > 0 { rcsJetLevel[t.id] = lvl } else { rcsJetLevel[t.id] = nil }
+            let onset: Bool = firing && old <= 0.001
+            if firing { rcsPulseAge[t.id] = onset ? 0 : (rcsPulseAge[t.id] ?? 0) + dt } else { rcsPulseAge[t.id] = nil }
             if !firing { continue }
             guard let pose = poses[t.segment.name], let b = f.body(of: t.segment), let port = tsrRCSPort(t, f) else { continue }
             let rho: Double = Atmosphere.sample(altitude: b.altitude).density
             let air = Float(clampd((rho / 1.225).squareRoot(), 0, 1))
+            let local: DVec3 = t.segment.toBody(port.position) - t.segment.offset
+            let portPad: DVec3 = pose.position + simd_act(pose.orientation, local)
+            let dw: Vec3 = simd_normalize(simd_act(pose.orientation, t.segment.vecToBody(port.exhaust))).float
+            // ice crystals (the vehicle you fly only: they ride its frame), fewer in thick air where they sublimate
+            if b === ctrl && air < 0.6 {
+                let start: Vec3 = (portPad - ctrlPad).float + dw * 0.15
+                let vac: Float = 1 - min(air * 8, 1)
+                let make: (inout XorShift) -> Particle? = { r in
+                    let spread: Float = 0.25 + 0.3 * vac                   // cone half-width (tan), wider in vacuum
+                    let jitter: Vec3 = Vec3(r.signed(), r.signed(), r.signed()) * spread
+                    let dir: Vec3 = simd_normalize(dw + jitter)
+                    let speed: Float = (12 + 48 * r.unit() * r.unit()) * (0.6 + 0.4 * vac)
+                    let life: Float = vac > 0.5 ? 2.5 + 3.5 * r.unit() : 0.25 + 0.35 * r.unit()
+                    let sz: Float = 0.025 + 0.045 * r.unit()
+                    var p = Particle(pos: start + dir * (0.2 * r.unit()), vel: dir * speed, age: 0, life: life,
+                                     size0: sz, size1: sz * 0.7, kind: .iceCrystal, rot: r.unit() * 6.28, seed: r.unit())
+                    p.kindCode = 9
+                    return p
+                }
+                if onset { particles.burst(count: Int(28 * (0.4 + 0.6 * vac)), make) }
+                particles.emit(.iceCrystal, rate: 150 * (0.3 + 0.7 * vac), dt: fdt, make)
+            }
             // the jet itself is drawn by the shared plume path (tsrRCSJets); in air a little vapour lingers
             if air < 0.05 { continue }
-            let local: DVec3 = t.segment.toBody(port.position) - t.segment.offset
-            let pw: Vec3 = tsrWorld(pose.position + simd_act(pose.orientation, local)).float
-            let dw: Vec3 = simd_normalize(simd_act(pose.orientation, t.segment.vecToBody(port.exhaust))).float
+            let pw: Vec3 = tsrWorld(portPad).float
             let vAir: DVec3 = b.velocity - simd_cross(DVec3(0, 0, OrbitFrames.earthRate), b.comWorld)
             let vw: Vec3 = OrbitFrames.padVector(vAir, time: f.time).float
             let start: Vec3 = pw + dw * 0.9
             let kindCode: Float = 7 + 0.45 * air                        // Particles.metal reads the air fraction back
-            particles.emit(.coldGas, rate: 60 * air, dt: fdt) { r in
+            let puff: (inout XorShift) -> Particle? = { r in
                 let jitter: Vec3 = Vec3(r.signed(), r.signed(), r.signed()) * 0.15
                 let speed: Float = 12 * (0.7 + 0.6 * r.unit())
                 let dir: Vec3 = simd_normalize(dw + jitter)
@@ -194,7 +222,23 @@ extension GameEngine {
                 p.kindCode = kindCode
                 return p
             }
+            if onset { particles.burst(count: Int(6 * air + 1), puff) }   // the pop of each pulse
+            particles.emit(.coldGas, rate: 60 * air, dt: fdt, puff)
         }
+    }
+
+    /// Craft-frame inputs for the RCS ice crystals (ParticleSimUniforms.craft…): the controlled vehicle's centre of
+    /// mass (camera-relative), its non-gravitational acceleration and the air's velocity relative to it.
+    func tsrCrystalFrame(_ fl: FlightSim, cam: DVec3, into u: inout ParticleSimUniforms) {
+        let b = fl.controlledBody
+        let com: DVec3 = tsrWorld(OrbitFrames.padPosition(b.comWorld, time: fl.time))
+        let acc: DVec3 = OrbitFrames.padVector(simd_act(b.orientation, b.nonGravAccelBody), time: fl.time)
+        let vAir: DVec3 = b.velocity - simd_cross(DVec3(0, 0, OrbitFrames.earthRate), b.comWorld)
+        let airRel: DVec3 = -OrbitFrames.padVector(vAir, time: fl.time)
+        let rho: Double = Atmosphere.sample(altitude: b.altitude).density
+        u.craft = Vec4((com - cam).float, 1)
+        u.craftAccel = Vec4(acc.float, 0)
+        u.craftAir = Vec4(airRel.float, Float(clampd((rho / 1.225).squareRoot(), 0, 1)))
     }
 
     /// RCS jets (Ren 02:45): every firing cold-gas nozzle is a tiny engine in the SAME plume path as the engines
@@ -217,9 +261,12 @@ extension GameEngine {
             let air: Double = clampd((atm.density / 1.225).squareRoot(), 0, 1)
             let vac: Double = 1 - min(air * 8, 1)
             let duty: Double = clampd(t.duty, 0.1, 1)
+            // each pulse opens with a bright pop (the valve slamming open: dense gas, more condensation), and the
+            // jet is brighter in air (visible condensation) than in vacuum (a faint fan)
+            let pop: Double = 1 + 1.2 * exp(-(rcsPulseAge[t.id] ?? 1) / 0.05)
             var p = PlumeInstance()
             p.plume.active = lvl
-            p.plume.brightness = lvl
+            p.plume.brightness = lvl * pop * (1 + 0.5 * air)
             p.plume.length = (0.8 + 2.2 * duty.squareRoot()) * (1 + 0.6 * vac)
             p.plume.vacuumness = vac
             p.plume.ambientPressure = atm.pressure

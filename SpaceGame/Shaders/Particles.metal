@@ -53,6 +53,18 @@ kernel void particleUpdate(device GPUParticle* parts [[buffer(0)]],
     int kind = int(q.params.x + 0.5);
     float life = q.posLife.w;
     bool ballistic = (kind == 3 || kind == 4 || kind == 5 || kind == 6 || kind == 8);
+    if (kind == 9) {
+        // RCS ice crystals, relative to the craft's centre of mass in a frame falling with it: in vacuum they keep
+        // drifting straight away (gravity pulls them and the craft alike), a burning engine leaves them behind (the
+        // craft's thrust is not theirs), in air they are braked onto the airflow. No collisions.
+        float air = u.craftAir.w;
+        vel -= u.craftAccel.xyz * dt;
+        vel += (u.craftAir.xyz - vel) * min(1.0, 22.0 * air * dt);
+        q.posLife.xyz = pos + vel * dt;
+        q.velAge = float4(vel, age);
+        parts[id] = q;
+        return;
+    }
     if (kind == 7) {
         // RCS cold gas: braked by the air it is fired into (drag ∝ √ρ, params.x = 7 + 0.45 × air fraction, air at
         // rest in this Earth-fixed frame); in vacuum (air 0) it keeps flying with the vehicle. No buoyancy.
@@ -153,6 +165,16 @@ vertex ParticleVOut particleVertex(uint vid [[vertex_id]], uint iid [[instance_i
         float fin = min(1.0, age / 0.02);
         float a = mix(0.20, 0.55, dense) * fin * pow(1.0 - t, mix(2.2, 1.3, dense));
         color = float4(0.95, 0.97, 1.0, a);
+    } else if (kind == 9) {
+        // RCS ice crystal: a tiny sunlit glint (frozen N₂), brightest looking toward the Sun (forward scattering),
+        // twinkling as it tumbles, fading over its life; emitted light, so it reads against black space
+        float3 relC = pp.posLife.xyz + u.craft.xyz;
+        float3 sunC = f.lightColor.rgb * f.lightDir.w;
+        float fwdS = 0.35 + 1.8 * pow(max(dot(normalize(relC), normalize(f.lightDir.xyz)), 0.0), 6.0);
+        float tw = 0.45 + 0.55 * abs(sin(age * (9.0 + 23.0 * seed) + seed * 40.0));
+        float fin = min(1.0, age / 0.05);
+        color = float4(float3(0.92, 0.96, 1.0) * sunC * 0.55 * fwdS * tw * fin * (1.0 - t) * (1.0 - t), 0.0);
+        lit = 0.0; softEdge = 0.0;
     } else if (kind == 6) {
         // sea spray: white droplets, thinning as they fall back
         color = float4(0.93, 0.96, 1.0, 0.55 * fadeIn * (1.0 - t));
@@ -181,6 +203,16 @@ vertex ParticleVOut particleVertex(uint vid [[vertex_id]], uint iid [[instance_i
         softEdge = 0.0;
     }
     float3 rel = pp.posLife.xyz - f.cameraWorld.xyz;
+    if (kind == 9) {
+        if (u.craft.w < 0.5) {                          // no craft this frame (left the flight): not drawn
+            o.position = float4(0.0, 0.0, -2.0, 1.0);
+            return o;
+        }
+        rel = pp.posLife.xyz + u.craft.xyz;
+        // at least ~1.5 px wide so far crystals stay visible as fine dust, dimmer as they get smaller than that
+        float minS = length(rel) * 0.0011;
+        if (size < minS) { color.rgb *= size / minS; size = minS; }
+    }
     // stretch fast sparks along their motion (cheap motion blur)
     float2 c = float2(float(vid & 1u), float((vid >> 1u) & 1u)) * 2.0 - 1.0;
     float rot = seed * 6.2831853 + age * (seed - 0.5) * 0.6;

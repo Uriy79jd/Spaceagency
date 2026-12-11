@@ -137,7 +137,7 @@ struct SliderRow: View {
             HStack {
                 Text(title).font(Theme.label(9 * s)).foregroundColor(Theme.ink)
                 Spacer()
-                Text(valueText).font(Theme.number(9.5 * s)).monospacedDigit().foregroundColor(Theme.accent)
+                Text(valueText).font(Theme.number(10 * s)).monospacedDigit().foregroundColor(Theme.accent)
             }
             Slider(value: Binding(get: { value }, set: { v in
                 let span: Double = max(range.upperBound - range.lowerBound, 1e-9)
@@ -182,18 +182,18 @@ struct VerticalSlider: View {
     var body: some View {
         VStack(spacing: 3 * s) {
             SectionLabel(text: title)
-            Text(valueText).font(Theme.number(9.5 * s)).monospacedDigit().foregroundColor(Theme.ink).lineLimit(1).minimumScaleFactor(0.6)
+            Text(valueText).font(Theme.number(10 * s)).monospacedDigit().foregroundColor(Theme.ink).lineLimit(1).minimumScaleFactor(0.6)
             quick(topLabel, 1)
             GeometryReader { g in
                 let h = g.size.height
                 let f = CGFloat(min(max(value, 0), 1))
                 ZStack(alignment: .bottom) {
-                    RoundedRectangle(cornerRadius: 2 * s).fill(Theme.inkFaint).frame(width: 6 * s)
-                    RoundedRectangle(cornerRadius: 2 * s).fill(Theme.accent).frame(width: 6 * s, height: max(2, h * f))
-                        .shadow(color: Theme.glow, radius: 3 * s)
-                    // thumb line
-                    RoundedRectangle(cornerRadius: 1.5 * s).fill(Theme.ink).frame(width: 22 * s, height: 3 * s)
-                        .offset(y: -(h * f - 1.5 * s))
+                    // slim track, warm fill, a small rounded thumb (Camren 2026-12-11)
+                    Capsule().fill(Theme.inkFaint).frame(width: 6 * s)
+                    Capsule().fill(Theme.sunny).frame(width: 6 * s, height: max(6 * s, h * f))
+                    ChunkyFace(fill: Theme.ink, radius: 4 * s)
+                        .frame(width: 22 * s, height: 8 * s)
+                        .offset(y: -(h * f - 4 * s))
                 }
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
@@ -220,7 +220,7 @@ struct VerticalSlider: View {
             Haptics.lock()
             value = v
         } label: {
-            Text(t).font(Theme.number(7.5 * s)).foregroundColor(Theme.accent)
+            Text(t).font(Theme.number(7.5 * s)).foregroundColor(Theme.inkSoft)
                 .frame(minWidth: 36, minHeight: 24).contentShape(Rectangle())
         }
         .buttonStyle(BouncyStyle())
@@ -236,15 +236,14 @@ struct Joystick: View {
     var body: some View {
         let radius: CGFloat = 38 * s
         ZStack {
-            Circle().fill(Theme.card).overlay(Circle().strokeBorder(Theme.cardStroke, lineWidth: 1))
+            Circle().fill(Theme.card).overlay(Circle().strokeBorder(Theme.cardStroke, lineWidth: Theme.outline))
             Circle().stroke(Theme.divider, lineWidth: 1).padding(10 * s)
             Path { p in
                 p.move(to: CGPoint(x: radius, y: 8 * s)); p.addLine(to: CGPoint(x: radius, y: radius * 2 - 8 * s))
                 p.move(to: CGPoint(x: 8 * s, y: radius)); p.addLine(to: CGPoint(x: radius * 2 - 8 * s, y: radius))
             }
             .stroke(Theme.divider, lineWidth: 1)
-            Circle().fill(Theme.accent).frame(width: 18 * s, height: 18 * s)
-                .shadow(color: Theme.glow, radius: 4 * s)
+            ChunkyFace(fill: Theme.accent, radius: 10 * s, circle: true).frame(width: 20 * s, height: 20 * s)
                 .offset(knob)
             VStack { Spacer(); SectionLabel(text: title).padding(.bottom, 2 * s) }
         }

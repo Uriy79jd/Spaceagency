@@ -148,6 +148,7 @@ extension GameEngine {
                 f.particleSim = particleSimUniforms(geo: geo, sim: s)
                 f.particleSim.axis.w = 1
             }
+            tsrCrystalFrame(fl, cam: cam, into: &f.particleSim)        // RCS ice crystals ride the controlled craft
             tsrPlumes(fl, cam: cam, into: &f)
             tsrRCSJets(fl, cam: cam, into: &f)
             tsrPlasmas(fl, cam: cam, into: &f)
