@@ -17,9 +17,9 @@ enum PotMesh {
     static let glove = 8, cuff = 9, boot = 10, chestBox = 11, chestLights = 12, flame = 13
     static let count = 14
 
-    // head layout (head pivot frame: x right, y up, z forward), as sculpted (tools/pot/gen_pot.py × 1.22)
-    static let eyeOffset = Vec3(0.0634, 0.0268, 0.1074)
-    static let eyeRadius: Float = 0.050
+    // head layout (head pivot frame: x right, y up, z forward), as sculpted (tools/pot/gen_pot.py × 1.30)
+    static let eyeOffset = Vec3(0.0676, 0.0286, 0.1001)
+    static let eyeRadius: Float = 0.0533
 
     // materials
     static let suitMat = Material(baseColor: Vec3(0.86, 0.86, 0.84), metallic: 0, roughness: 0.74, kind: .potSuit)

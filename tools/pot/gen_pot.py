@@ -75,7 +75,7 @@ def suit_sdf(p):
     return d
 
 # ---------------- head (rigid; origin = Engine/Pot.swift head pivot) ----------------
-EYE_X, EYE_Y, EYE_Z, EYE_R = 0.052, 0.022, 0.088, 0.041
+EYE_X, EYE_Y, EYE_Z, EYE_R = 0.052, 0.022, 0.077, 0.041   # eyes set into the face (not bulging)
 def head_sdf(p):
     d = ellipsoid(p, np.array([0, 0.035, -0.012]), np.array([0.126, 0.122, 0.128]))          # cranium
     d = smin(d, ellipsoid(p, np.array([0, -0.032, 0.028]), np.array([0.116, 0.086, 0.112])), 0.05)   # cheeks / jaw
@@ -135,7 +135,7 @@ bi, w = weights_for(v)
 # keep only the suit above the cuffs (the boots / gloves are separate rigid parts)
 print('suit', len(v), 'verts', len(f), 'tris', 'bounds', v.min(0), v.max(0))
 write(OUT + '/pot_suit.bin', v, n, f, bi, w)
-HS = 1.22   # a big cartoon head (body : head ≈ 3 : 1)
+HS = 1.30   # a big cartoon head (body : head ≈ 3 : 1)
 hv, hn, hf = mesh_from_sdf(head_sdf, (-0.15, -0.13, -0.16), (0.15, 0.18, 0.18), 0.0055)
 hv = hv * HS
 print('head', len(hv), 'verts', len(hf), 'tris', 'bounds', hv.min(0), hv.max(0))

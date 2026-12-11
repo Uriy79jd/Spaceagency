@@ -650,6 +650,7 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         c *= 0.93 + 0.1 * vnoise3(lp * 90.0);
         float rough = 0.5;
         if (in.uv.w > 0.5 && in.uv.w < 1.5) {
+            lp *= 1.22 / 1.30;                                 // face layout drawn for the head at 1.22 × (sculpted at 1.30 ×)
             float mask = clamp((0.02 - lp.y) / 0.06, 0.0, 1.0) * clamp((lp.z - 0.02) / 0.07, 0.0, 1.0);
             c = mix(c, float3(0.88, 0.84, 0.56), mask * 0.85);
             for (int sd = -1; sd <= 1; sd += 2) {
