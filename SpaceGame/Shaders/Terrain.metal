@@ -10,7 +10,7 @@ struct TerrainVertex {
     float4 nrm;      // xyz normal, w dot(normal, radial up)
 };
 struct TerrainDraw {
-    float4 offset;   // xyz patch centre − camera (camera-relative), w vertex spacing (m)
+    float4 offset;   // xyz patch centre − camera (camera-relative), w vertex spacing / split threshold (m per px)
     float4 edges;    // edge stitch steps (1 = same level as the neighbour, 2^d = neighbour d levels coarser), psStitch
 };
 struct TerrainParams {
@@ -29,12 +29,51 @@ struct TerrainVOut {
     float slope;
 };
 
+/// Geomorphing: a patch that has just replaced its coarser parent starts out exactly the parent's surface (each in-between
+/// vertex on the line or diagonal between its two even neighbours, as the parent's triangles have it) and grows into
+/// its own detail as the camera comes closer, finishing well before it splits in turn; leaving, the same in reverse.
+/// So the mountains no longer jump as finer ground loads in or drops out. k = 1 coarse … 0 own detail.
+inline void terrainMorph(uint vid, const device float4* raw, float3 offset, float spacingPerTau, float pixelAngle,
+                         thread float4& pos, thread float4& nrm) {
+    const uint G = 33u;
+    uint i, j;
+    bool skirt = vid >= G * G;
+    if (!skirt) { i = vid % G; j = vid / G; }
+    else {
+        uint s2 = vid - G * G, e = min(s2 / G, 3u), k = s2 % G;
+        i = e < 2u ? k : (e == 2u ? 0u : G - 1u);
+        j = e < 2u ? (e == 0u ? 0u : G - 1u) : k;
+    }
+    bool oi = (i & 1u) != 0u, oj = (j & 1u) != 0u;
+    if (!oi && !oj) return;                                   // on the parent's own vertices nothing moves
+    uint g = j * G + i;
+    float4 p0 = raw[2u * g], n0 = raw[2u * g + 1u];
+    uint a, b;
+    if (oi && oj) { a = (j + 1u) * G + (i - 1u); b = (j - 1u) * G + (i + 1u); }   // the parent's diagonal
+    else if (oi) { a = j * G + i - 1u; b = j * G + i + 1u; }
+    else { a = (j - 1u) * G + i; b = (j + 1u) * G + i; }
+    float4 pc = 0.5 * (raw[2u * a] + raw[2u * b]);
+    float4 nc = 0.5 * (raw[2u * a + 1u] + raw[2u * b + 1u]);
+    float dist = max(length(p0.xyz + offset), 1.0);
+    float ratio = spacingPerTau / (dist * max(pixelAngle, 1e-7));   // this patch's error here / its split threshold
+    float k = 1.0 - smoothstep(0.5, 0.75, ratio);
+    if (k <= 0.0) return;
+    pos += (pc - p0) * k;                                     // (skirts move with their edge vertex)
+    float4 nm = mix(n0, nc, k);
+    if (!skirt) nrm = float4(normalize(nm.xyz), nm.w);
+}
+
 vertex TerrainVOut terrainVertex(uint vid [[vertex_id]],
                                  const device TerrainVertex* verts [[buffer(0)]],
                                  constant FrameUniforms& f [[buffer(1)]],
                                  constant TerrainDraw& d [[buffer(2)]]) {
     TerrainVertex v = verts[vid];
+    // geomorph first, except where an edge is stitched to a coarser neighbour (that edge must match it exactly)
+    float4 pos0 = v.pos;
     psStitch(vid, (const device float4*)verts, d.edges, v.pos, v.nrm);   // crack-free, step-free tile borders
+    if (all(v.pos == pos0)) {
+        terrainMorph(vid, (const device float4*)verts, d.offset.xyz, d.offset.w, f.space.x, v.pos, v.nrm);
+    }
     float4 wp = float4(v.pos.xyz + d.offset.xyz, 1.0);
     TerrainVOut o;
     o.position = f.viewProj * wp;

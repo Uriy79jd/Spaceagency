@@ -25,7 +25,8 @@ struct TerrainVertex {
 
 /// Per-draw constants for Terrain.metal (mirrored there as TerrainDraw).
 struct TerrainDraw {
-    var offset: SIMD4<Float>  // xyz patch centre − camera (camera-relative, computed in double), w vertex spacing (m)
+    var offset: SIMD4<Float>  // xyz patch centre − camera (camera-relative, computed in double), w vertex spacing / tau
+                              // (m per px: Terrain.metal geomorphs from it)
     var edges: SIMD4<Float>   // stitch step per edge (j=0, j=G−1, i=0, i=G−1): 1 = same level, 2^d = neighbour d levels coarser
 }
 
@@ -66,6 +67,7 @@ final class PlanetTerrain {
         let bound: Double           // bounding-sphere radius about centre (incl. skirts)
         let wet: Bool
         var lastUsed: Int
+        var since = -100_000        // frame it began to be drawn in place of its parent (geomorph fade-in)
         init(buffer: MTLBuffer, centre: DVec3, bound: Double, wet: Bool, lastUsed: Int) {
             self.buffer = buffer; self.centre = centre; self.bound = bound; self.wet = wet; self.lastUsed = lastUsed
         }
@@ -91,6 +93,7 @@ final class PlanetTerrain {
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "terrain.build", qos: .userInitiated, attributes: .concurrent)
     private var frame = 0
+    private var drawnLast = Set<UInt64>()          // leaves drawn the frame before (to tell a split from a merge)
     private static let maxInFlight = 6
 
     init?(device: MTLDevice) {
@@ -181,14 +184,27 @@ final class PlanetTerrain {
         var leafLevel: [UInt64: Int] = [:]
         leafLevel.reserveCapacity(leaves.count)
         for n in leaves where cache[n.key] != nil { leafLevel[n.key] = n.level }
+        var drawnNow = Set<UInt64>()
+        drawnNow.reserveCapacity(leaves.count)
         for n in leaves {
             guard let p = cache[n.key] else { requests.append((n, 1e9)); continue }   // a root still building
+            // a patch that has just taken over from its parent (a split) eases in from the parent's surface over
+            // ~0.4 s, even when it arrives late from the build queue; one that comes back when its children merge
+            // away is already the surface they were showing
+            if !drawnLast.contains(n.key) {
+                let parent = n.level > 0 ? Node(face: n.face, level: n.level - 1, x: n.x / 2, y: n.y / 2).key : 0
+                p.since = n.level > 0 && drawnLast.contains(parent) ? frame : -100_000
+            }
+            drawnNow.insert(n.key)
             if !inFrustum(geometry(n)) { continue }              // kept for turning, not drawn
             let off = (earthCentre + p.centre - camera).float
             let edges = PlanetTerrain.edgeSteps(n, leafLevel)
-            items.append(DrawItem(buffer: p.buffer, draw: TerrainDraw(offset: SIMD4<Float>(off, Float(geometry(n).spacing)), edges: edges),
+            let ease = min(1, Double(frame - p.since) / 24)
+            let morph = geometry(n).spacing / t.tau * ease * ease * (3 - 2 * ease)
+            items.append(DrawItem(buffer: p.buffer, draw: TerrainDraw(offset: SIMD4<Float>(off, Float(morph)), edges: edges),
                                   wet: p.wet, centre: p.centre.float))
         }
+        drawnLast = drawnNow
         dispatch(requests)
         evict(capacity: t.budget * 3 + 64)
         return items
