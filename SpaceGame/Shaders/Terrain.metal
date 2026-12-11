@@ -150,6 +150,9 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
     float rough = 0.92;
     float bump = 0.0;
     float3 alb;
+    float3 extraGrad = float3(0.0);          // small-scale relief drawn as normals (ripples), world xz gradient
+    float sparkle = 0.0;                     // quartz grains glinting in dry sand
+    float along = fma(-0.893, n.x, 0.45 * n.z) * tp.earth.w;            // metres along the pad's beach
     if (h < -0.1) {
         // seafloor: rippled sand on the shelf, darkening + blue-green with depth, rock on steep slopes
         float dep = -h;
@@ -159,6 +162,17 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         alb *= 0.9 + 0.35 * dA.x;
         rough = 0.6;
         bump = 0.6 * (1.0 - smoothstep(2.0, 12.0, dep));
+        // wave ripple marks in the sand (~12 cm, crests across the swell, wandering and forking), shell grit between
+        float rf = (1.0 - smoothstep(0.02, 0.07, footprint)) * (1.0 - smoothstep(4.0, 30.0, dep));
+        if (rf > 0.0) {
+            float2 rp = q.xz;
+            float ph = rp.x * 52.0 + 2.2 * vnoise2(rp * 0.9) + 0.9 * vnoise2(rp * 3.1 + 5.0);
+            float prof = cos(ph) + 0.35 * cos(2.0 * ph + 0.8);                        // sharp crests, wide troughs
+            extraGrad += float3(prof * 0.21 * rf, 0.0, 0.0);
+            alb *= 1.0 - 0.06 * rf * sin(ph);                                          // heavier grains in the troughs
+            float grit = step(0.93, hash21(floor(rp * 30.0)));
+            alb = mix(alb, float3(0.62, 0.58, 0.50), grit * rf * 0.6);
+        }
     } else {
         // lowland vegetation with macro patches (greener hollows, drier rises)
         float veg = smoothstep(0.30, 0.70, macro + dA.x * 0.6);
@@ -225,20 +239,54 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         float duneGrass = padW > 0.5 ? smoothstep(222.0, 240.0, xd) * (1.0 - smoothstep(300.0, 322.0, xd)) : 0.0;
         float3 sand = sandDry * (0.92 + 0.3 * dA.x) * mix(1.0, 0.93, macro);
         sand = mix(sand, mix(sand, float3(0.50, 0.50, 0.30), 0.55), duneGrass * smoothstep(0.45, 0.7, macro + dA.x));
-        // wet sand: the swash zone just above the waterline, breathing with the surf (as Ocean.metal's runup)
-        float wetTop = 0.30 + 0.25 * (0.5 + 0.5 * sin(tme * 0.45 + dA.x * 3.0));
+        // wet sand: the swash zone just above the waterline, breathing with the surf (as Ocean.metal's runup); the
+        // shoreline is never straight — beach cusps every ~25 m scallop it
+        float cusps = 0.12 * sin(along * (6.2832 / 25.0) + 1.3 * vnoise2(float2(along * 0.01, 3.0))) + 0.08 * (vnoise2(float2(along * 0.07, 1.0)) - 0.5);
+        float wetTop = 0.30 + 0.25 * (0.5 + 0.5 * sin(tme * 0.45 + dA.x * 3.0)) + cusps;
         float wet = 1.0 - smoothstep(wetTop, wetTop + 0.35, h);
+        // a darker band of damp sand above the swash (the last tide), and the wrack line at the high-water mark:
+        // a ragged strip of dried seaweed and drift bits
+        float damp = (1.0 - smoothstep(wetTop + 0.3, wetTop + 0.9, h)) * (1.0 - wet);
+        sand = mix(sand, mix(sand, sandWet, 0.45), damp * 0.7);
+        float wrackH = 1.15 + 0.2 * sin(along * 0.17 + 2.0) + 0.15 * (vnoise2(float2(along * 0.05, 7.0)) - 0.5);
+        float wrack = (1.0 - smoothstep(0.03, 0.12, abs(h - wrackH))) * smoothstep(0.42, 0.68, vnoise2(q.xz * 1.6) * 0.6 + vnoise2(q.xz * 6.0) * 0.4);
+        sand = mix(sand, float3(0.20, 0.17, 0.11), wrack * 0.85 * (padW > 0.5 ? 1.0 : 0.6));
         sand = mix(sand, sandWet, wet);
         alb = mix(alb, sand, sandy);
         rough = mix(rough, mix(0.85, 0.28, wet), sandy);
         bump = mix(bump, mix(0.9, 0.4, wet), sandy);
+        // dry sand close up: wind ripples (~9 cm, crests along the shore) and glinting quartz grains
+        float dryS = sandy * (1.0 - wet) * (1.0 - damp);
+        float wf = (1.0 - smoothstep(0.015, 0.05, footprint)) * dryS;
+        if (wf > 0.0) {
+            float2 rp = q.xz;
+            float ph = (rp.x * 0.893 - rp.y * 0.45) * 70.0 + 1.8 * vnoise2(rp * 1.4) + 0.6 * vnoise2(rp * 4.0);
+            float prof = cos(ph) + 0.4 * cos(2.0 * ph + 0.6);
+            extraGrad += float3(0.893, 0.0, -0.45) * prof * 0.12 * wf;
+            sparkle = step(0.985, hash21(floor(rp * 180.0))) * wf;
+        }
         // rock: steep faces + high ground, with strata bands and darker veins
         float steep = 1.0 - smoothstep(0.66, 0.84, flatness + dA.x * 0.12);
         float high = smoothstep(1800.0, 2800.0, h + dA.x * 400.0) * (1.0 - smoothstep(0.93, 0.99, flatness) * 0.6);
         float rocky = max(steep, high);
-        float strata = 0.5 + 0.5 * sin(h * 0.045 + dA.x * 6.0 + macro * 9.0);
+        // bedding planes that bend and pinch, beds of different hardness / tint
+        float bend = fbm3(n * 900.0 + 3.0, 3) * 60.0;
+        float strata = 0.5 + 0.5 * sin((h + bend) * 0.045 + dA.x * 6.0 + macro * 9.0);
+        float beds = vnoise2(float2((h + bend) * 0.011, macro * 3.0));
         float3 rk = mix(rockDark, rock, strata) * (0.85 + 0.4 * dA.x);
+        rk = mix(rk, rk * float3(1.12, 1.02, 0.9), smoothstep(0.55, 0.8, beds));  // buff sandstone beds
         rk = mix(rk, rk * float3(1.08, 0.98, 0.88), macro);              // iron-stained patches
+        // erosion: gullies and dark water-streaks running straight down the fall line of every face, lighter scree
+        // fans piled at the foot of the cliffs
+        {
+            float3 g = N - n * dot(N, n);
+            float2 fl = length(g.xz) > 1e-3 ? normalize(g.xz) : float2(1.0, 0.0);
+            float2 ax = float2(dot(q.xz, fl), dot(q.xz, float2(-fl.y, fl.x)));
+            float gully = vnoise2(float2(ax.y * 0.05, ax.x * 0.004)) * 0.6 + vnoise2(float2(ax.y * 0.22, ax.x * 0.015)) * 0.4;
+            rk *= 0.72 + 0.5 * gully;
+            float scree = smoothstep(0.55, 0.7, flatness) * (1.0 - smoothstep(0.78, 0.9, flatness));
+            rk = mix(rk, float3(0.46, 0.44, 0.41) * (0.85 + 0.3 * dA.x), scree * 0.6);
+        }
         alb = mix(alb, rk, rocky);
         rough = mix(rough, 0.78, rocky);
         bump = mix(bump, 1.4, rocky);
@@ -257,7 +305,7 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
     }
     // detail normal: bump the interpolated normal with the detail gradient (tangential part only)
     float3 gD = dA.yzw;
-    N = normalize(N - bump * 2.2 * (gD - N * dot(gD, N)));
+    N = normalize(N - bump * 2.2 * (gD - N * dot(gD, N)) - (extraGrad - N * dot(extraGrad, N)));
     float NoV = clamp(dot(N, V), 1e-4, 1.0);
     float a = rough * rough;
     // sea floor: daylight reaching it through the water (red absorbed first), focused into moving caustics where shallow
@@ -284,6 +332,8 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
             float3 spec = D_GGX(NoH, a) * V_SmithGGXCorrelated(NoV, NoL, a) * F;
             float3 diff = alb * (1.0 / M_PI_F) * (1.0 - F);
             color += (diff + spec) * f.lightColor.rgb * f.lightDir.w * NoL * sh * underSun;
+            // a quartz grain catching the sun: a tiny mirror, bright only near the mirror angle
+            color += sparkle * f.lightColor.rgb * f.lightDir.w * NoL * sh * 6.0 * smoothstep(0.85, 0.99, NoH);
         }
     }
     {

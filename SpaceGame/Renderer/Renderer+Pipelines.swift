@@ -304,6 +304,22 @@ extension Renderer {
             c.sourceRGBBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha
             c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
         }
+        // ... and its first half: the scene multiplied by the water's per-colour transmittance (dst × src)
+        underwaterAbsorbPipeline = makeRender("fullscreenVertex", "underwaterAbsorbFragment", colors: [Renderer.hdrFormat], depth: .invalid) { d in
+            guard let c = d.colorAttachments[0] else { return }
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = .zero; c.destinationRGBBlendFactor = .sourceColor
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        }
+        // boot-print decals: multiply the resolved image (dst × src)
+        printPipeline = makeRender("printVertex", "printFragment", colors: [Renderer.hdrFormat], depth: .invalid) { d in
+            guard let c = d.colorAttachments[0] else { return }
+            c.isBlendingEnabled = true
+            c.rgbBlendOperation = .add; c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = .zero; c.destinationRGBBlendFactor = .sourceColor
+            c.sourceAlphaBlendFactor = .zero; c.destinationAlphaBlendFactor = .one
+        }
         shadowPipeline = makeRender("shadowVertex", nil, colors: [], depth: Renderer.depthFormat, vertexDesc: true)
         aoApplyPipeline = makeRender("fullscreenVertex", "aoApplyFragment", colors: [Renderer.hdrFormat], depth: .invalid) { d in
             guard let c = d.colorAttachments[0] else { return }

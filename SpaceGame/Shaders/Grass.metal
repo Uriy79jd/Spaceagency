@@ -13,6 +13,8 @@ struct GrassParams {
     float4 misc;       // x time, y wind x, z wind z, w blast y (height of the hit point)
     float4 band;       // x,y: thinned in over this distance from the camera (m; x = y = 0: from the start); z,w: thinned out
     float4 style;      // x blade width scale
+    float4 trample[12]; // Pot: [0] xy where he stands (world xz), z 1 = on the grass, w radius (m); [1…11] his recent
+                        // steps: xy world xz, z seconds since, w strength (0 = none). GrassParams.trample (ShaderTypes)
 };
 
 struct GrassOut {
@@ -118,12 +120,36 @@ vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     blast *= 1.0 - smoothstep(25.0, 70.0, g.misc.w);       // only when the hit point is near the ground
     float flutter = 0.75 + 0.25 * sin(time * 23.0 + r1 * 40.0);
     bendDir += rel / rr * blast * 2.4 * flutter;
+    // Pot treading through: the tufts round his boots are pressed down and out, and every step leaves a flattened
+    // patch that springs back up over half a minute
+    float tread = 0.0;
+    if (dist < 35.0 && (g.trample[0].z > 0.5 || g.trample[1].w > 0.0)) {
+        float2 tdir = float2(0.0);
+        if (g.trample[0].z > 0.5) {
+            float2 d0 = root - g.trample[0].xy;
+            float r0 = length(d0);
+            float k0 = 1.0 - smoothstep(g.trample[0].w * 0.45, g.trample[0].w, r0);
+            tread = k0;
+            tdir += d0 / max(r0, 0.02) * k0;
+        }
+        for (int i = 1; i < 12; i++) {
+            float4 st = g.trample[i];
+            if (st.w <= 0.0) continue;
+            float2 d = root - st.xy;
+            float rs = length(d);
+            float k = (1.0 - smoothstep(0.09, 0.26, rs)) * min(st.w, 1.0) * exp(-st.z / 16.0);
+            tread = max(tread, k);
+            tdir += d / max(rs, 0.02) * k;
+        }
+        float tl = length(tdir);
+        bendDir += (tl > 1e-4 ? tdir / tl : face) * tread * 2.2;
+    }
     float bend = clamp(length(bendDir), 0.0, 1.45);
     float2 bdir = length(bendDir) > 1e-4 ? bendDir / length(bendDir) : face;
     // curved blade: horizontal offset grows ~t², height drops as it bends over
     float ang = bend * t * 1.1;
     float2 off = bdir * height * sin(ang) * t;
-    float y = height * t * cos(ang) * (1.0 - 0.55 * blast * t);
+    float y = height * t * cos(ang) * (1.0 - 0.55 * blast * t) * (1.0 - 0.5 * tread * t);
     float3 wp = float3(root.x + off.x + across.x * width * side, gs.y - 0.03 + y, root.y + off.y + across.y * width * side);
     float3 rel3 = wp - f.cameraWorld.xyz;
     o.position = f.viewProj * float4(rel3, 1.0);
@@ -144,6 +170,7 @@ vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     col *= 0.8 + 0.3 * r3;
     float scorch = f.pad.w * (1.0 - smoothstep(4.0, 16.0, length(root - f.pad.xy)));
     col = mix(col, float3(0.08, 0.07, 0.05), clamp(scorch, 0.0, 0.8));
+    col *= 1.0 - 0.12 * tread;                               // bruised, the paler undersides turned up
     o.color = col;
     o.ao = 0.3 + 0.7 * t * t;                                // the base of a tuft sits in its own shade
     o.tip = t;

@@ -191,6 +191,11 @@ struct FrameState {
     var potParts: [(Int, float4x4)] = []
     var potBones: [float4x4] = []          // Pot's suit skin matrices (his own frame; PotMesh.suit's draw carries the base)
     var moonSurface: MoonSurfaceFrame? = nil  // Pot near the Moon: its ground is meshed round him (Renderer+Moon)
+    var potRipples: [Vec4] = []            // rings on the sea from Pot: camera-relative x, z, age (s), strength
+    var potPrints: [PrintInstance] = []    // his boot prints near the camera (Shaders/Prints.metal), ≤ 60
+    var potTrample: [Vec4] = []            // GrassParams.trample: [0] where he stands, then his recent steps
+    var potHelmet = Vec4.zero              // his helmet, camera-relative; w = 1 under water (breathing bubbles)
+    var potLamp: Vec4? = nil               // his helmet lamp as a point light: camera-relative position, w intensity
 }
 
 /// One crash debris piece to draw: DebrisKind raw value, camera-relative model (unit mesh scaled to the piece),

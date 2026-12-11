@@ -21,6 +21,7 @@ struct OceanParams {
     float4 wave;     // x pixel angle (rad per px), y wave count, z wave time (s), w camera altitude above the datum (signed m)
     float4 misc;     // x under water, y wave-normal fade distance (m), z wave amplitude scale, w camera depth below the surface (m)
     float4 ring;     // x inner radius of this grid draw (0 = near grid), y / z keep horizontal distance in [y, z), w far grid radius
+    float4 ripples[6]; // rings from Pot's water hits: camera-relative x, z, age (s), strength (0 = none)
 };
 
 struct OceanVOut {
@@ -83,9 +84,13 @@ vertex OceanVOut oceanGridVertex(uint vid [[vertex_id]],
     float h = psHeight(normalize(wp - f.earth.xyz));
     // local mesh spacing (radial 2 L t / rings, azimuthal 2 pi r / S): shorter waves go to the per-pixel normals
     float spacing = max(max(2.0 * (L - r0) * ring / rings, r * (2.0 * M_PI_F / float(S))), 0.25);
-    float fade = (1.0 - smoothstep(op.grid.w * L, 0.92 * L, r)) * smoothstep(0.1, 4.0, -h) * op.misc.z;
+    float fade = (1.0 - smoothstep(op.grid.w * L, 0.92 * L, r)) * op.misc.z;          // shore fade: in psSeaState
     if (r0 > 0.0) fade = 0.0;                            // far grid: flat (waves only as normals)
     float3 dsp = psWaveDisplacement(xz, wv, int(op.wave.y), spacing) * fade;
+    // the sea state here (PlanetSurface.seaState, the same numbers the buoyancy uses): calm shallows, open sea, storms
+    float sea = psSeaState(normalize(wp - f.earth.xyz), h);
+    dsp.y *= sea;
+    dsp.xz *= min(sea, 1.2);
     wp += t1 * dsp.x + up * dsp.y + t2 * dsp.z;
     OceanVOut o;
     o.position = f.viewProj * float4(wp, 1.0);
@@ -128,12 +133,46 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     float footprint = dist * op.wave.x / sqrt(cosV);
     float3 wx = float3(1.0, 0.0, 0.0);
     float4 wnh = nFade > 0.0 ? psWaveNormalHeight(in.xz, wv, int(op.wave.y), footprint, wx) : float4(0.0, 1.0, 0.0, 0.0);
-    float3 wn = normalize(mix(float3(0.0, 1.0, 0.0), wnh.xyz, nFade));
-    float3 N = normalize(t1 * wn.x + up * wn.y + t2 * wn.z);
-    float waveY = wnh.w * nFade * op.misc.z;
+    // sea state (PlanetSurface.seaState): the swell scales with it; far out, the swell also comes in groups (wave
+    // groups beating against each other) rather than as one even pattern
+    float sea = psSeaState(up, in.h);
+    float stormy = clamp((sea - 1.0) / 1.2, 0.0, 1.0);
+    float2 wxz = f.cameraWorld.xz + in.xz;                                  // world xz (low-frequency noise only)
+    float groups = mix(1.0, 0.55 + 0.9 * vnoise2(wxz * (1.0 / 900.0) + t * float2(-0.004, 0.001)), smoothstep(600.0, 2500.0, dist));
+    float sw = sea * groups;
+    wnh.xz *= sw;
+    float3 wn = normalize(mix(float3(0.0, 1.0, 0.0), normalize(wnh.xyz), nFade));
+    float waveY = wnh.w * nFade * op.misc.z * sea;
     float lost = mix(1.0, wx.x, nFade);
-    float fold = wx.y * nFade * op.misc.z;
+    float fold = wx.y * nFade * op.misc.z * sw;
     float breakup = wx.z;
+    // short wind waves and ripples on top (normals only), in patches: gusts roughen the water, calm slicks leave it
+    // glassy — the streaky, never-repeating texture of a real sea; what a pixel cannot resolve becomes roughness
+    float gustA = vnoise2(wxz * (1.0 / 240.0) + t * float2(-0.05, 0.012));
+    float gustB = vnoise2(wxz * (1.0 / 63.0) + float2(3.1, 7.7) + t * float2(-0.11, 0.02));
+    float patchW = 0.25 + 1.25 * smoothstep(0.25, 0.75, gustA * 0.7 + gustB * 0.3);
+    float3 det = psDetailSlope(in.xz, wv, int(op.wave.y), footprint);
+    float dA = patchW * min(sea, 1.8) * shore;
+    // rings spreading from Pot wading, swimming and splashing in (capillary-gravity ripples, ~0.7 m, leaving a
+    // short-lived ring of white water where he hit)
+    float2 ripS = float2(0.0);
+    float ripFoam = 0.0;
+    for (int ri = 0; ri < 6; ri++) {
+        float4 rp = op.ripples[ri];
+        if (rp.w <= 0.0) continue;
+        float2 dv = in.xz - rp.xy;
+        float rr = length(dv);
+        float age = rp.z;
+        float front = 0.3 + 0.85 * age;
+        float wdt = 0.25 + 0.35 * age;
+        float env = exp(-pow((rr - front) / wdt, 2.0)) * exp(-age * 0.55) * rp.w;
+        if (env < 1e-3) continue;
+        ripS += (dv / max(rr, 1e-3)) * (env * 0.45 * sin(9.0 * (rr - front)));
+        ripFoam += env * exp(-age * 1.6) * smoothstep(0.5, 1.0, rp.w);
+    }
+    wn = normalize(wn / max(wn.y, 0.2) + float3(-det.x * dA - ripS.x, 0.0, -det.y * dA - ripS.y));
+    float3 N = normalize(t1 * wn.x + up * wn.y + t2 * wn.z);
+    float alphaR = clamp(sqrt(0.0012 + 2.0 * det.z * dA * dA + 0.02 * lost * sw * sw), 0.03, 0.65);
 
     bool below = op.misc.x > 0.5 && dot(V, up) < 0.0;
     if (below) N = -N;
@@ -172,8 +211,7 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     float3 skyR = skyRadiance(normalize(RL + float3(0.0, 1e-3, 0.0)), f.sky.x, f.sky.y, f.sky.z, sunL);
 
     // sun glint: GGX on the same sun direction / colour as the disk, hidden once the sun sets for this spot
-    float rough = mix(0.05, 0.24, lost);
-    float a = rough * rough;
+    float a = alphaR;
     float3 glint = float3(0.0);
     float NoL = dot(N, s);
     if (NoL > 0.0 && muS > -0.02) {
@@ -207,8 +245,13 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     float band = fract(depth * 1.6 + t * 0.11);
     float surf = smoothstep(0.80, 0.93, band) * (1.0 - smoothstep(0.93, 0.99, band)) * (1.0 - smoothstep(0.25, 1.4, depth));
     float foamShore = max(swash, surf * (0.55 + 0.45 * breakup));
-    float foamCrest = smoothstep(0.42, 0.62, fold) * smoothstep(0.35, 0.75, breakup);
-    float foam = clamp(foamShore * 0.95 + foamCrest * 0.8, 0.0, 1.0) * (1.0 - smoothstep(4000.0, 20000.0, dist));
+    float foamCrest = smoothstep(0.42 - 0.14 * stormy, 0.62 - 0.12 * stormy, fold) * smoothstep(0.35 - 0.2 * stormy, 0.75, breakup);
+    // storms: whitecaps everywhere and long streaks of foam blown downwind (spindrift)
+    float2 wd = wxz * float2(1.0 / 7.0, 1.0 / 55.0);                        // streaks along the wind (−x)
+    float streak = smoothstep(0.62, 0.86, vnoise2(float2(wd.y, wd.x)) * 0.6 + vnoise2(wxz * (1.0 / 23.0) + 4.0) * 0.4);
+    foamCrest = max(foamCrest, stormy * 0.7 * streak * (0.5 + 0.5 * breakup));
+    float foam = clamp(foamShore * 0.95 + foamCrest * 0.8, 0.0, 1.0) * (1.0 - smoothstep(4000.0, 20000.0, dist) * (1.0 - stormy * 0.6));
+    foam = max(foam, clamp(ripFoam, 0.0, 0.9) * (0.5 + 0.5 * breakup));
     float3 foamC = float3(0.85, 0.88, 0.90) * Ein * (1.0 / M_PI_F);
     rgb = mix(rgb, foamC, foam);
     alpha = mix(alpha, 1.0, foam);
@@ -267,45 +310,144 @@ fragment float4 oceanFogFragment(OceanFogOut in [[stage_in]],
 // the scene keeps exp(−σL) and gains the water's own glow: b/σ × the daylight that reaches the camera's depth
 // (diffuse attenuation K_d ≈ σ), brighter toward the sun's refracted direction, crossed by light shafts from the
 // moving wave surface. Premultiplied blend: alpha = 1 − T(green).
-fragment float4 underwaterFragment(FSQOut in [[stage_in]],
-                                   constant FrameUniforms& f [[buffer(1)]],
-                                   constant OceanParams& op [[buffer(3)]],
-                                   depth2d<float> depthTex [[texture(0)]]) {
-    uint2 px = uint2(in.position.xy);
-    px = min(px, uint2(depthTex.get_width() - 1, depthTex.get_height() - 1));
+// Under water, two passes over the resolved HDR image (Renderer: after the main pass):
+//  1. underwaterAbsorbFragment multiplies the scene by the water's transmittance along each view ray, per colour
+//     (red goes first, then green: far things turn blue-green, not a flat tint);
+//  2. underwaterFragment adds the light the water scatters toward the eye: the soft glow, volumetric sun shafts (the
+//     same caustic net the sea floor shows, cast down through the water along the refracted sun), drifting specks of
+//     suspended matter catching the light, and Pot's breathing bubbles rising and wobbling from his helmet.
+inline float underwaterPathLength(uint2 px, constant FrameUniforms& f, constant OceanParams& op, depth2d<float> depthTex,
+                                  thread float3& d) {
     float dz = depthTex.read(px);
     float2 uv = (float2(px) + 0.5) / float2(depthTex.get_width(), depthTex.get_height());
     float4 w = f.invViewProj * float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, max(dz, 1e-7), 1.0);
     float3 p = w.xyz / w.w;
-    float3 d = normalize(p);
+    d = normalize(p);
     float sceneL = dz <= 0.0 ? 1e6 : length(p);
+    float camDepth = max(op.misc.w, 0.0);
+    float mu = dot(d, f.earthUp.xyz);
+    float surfL = mu > 1e-3 ? camDepth / mu : 1e6;              // where the ray leaves the water
+    return min(sceneL, surfL);
+}
+
+constant float3 kWaterSigma = float3(0.42, 0.07, 0.05);       // clear coastal water: absorption + scattering (1/m)
+
+fragment float4 underwaterAbsorbFragment(FSQOut in [[stage_in]],
+                                         constant FrameUniforms& f [[buffer(1)]],
+                                         constant OceanParams& op [[buffer(3)]],
+                                         depth2d<float> depthTex [[texture(0)]]) {
+    uint2 px = min(uint2(in.position.xy), uint2(depthTex.get_width() - 1, depthTex.get_height() - 1));
+    float3 d;
+    float L = underwaterPathLength(px, f, op, depthTex, d);
+    return float4(exp(-kWaterSigma * L), 1.0);
+}
+
+fragment float4 underwaterFragment(FSQOut in [[stage_in]],
+                                   constant FrameUniforms& f [[buffer(1)]],
+                                   constant OceanParams& op [[buffer(3)]],
+                                   depth2d<float> depthTex [[texture(0)]],
+                                   constant float4& helmet [[buffer(5)]]) {
+    uint2 px = min(uint2(in.position.xy), uint2(depthTex.get_width() - 1, depthTex.get_height() - 1));
+    float3 d;
+    float L = underwaterPathLength(px, f, op, depthTex, d);
     float3 up = f.earthUp.xyz;
     float camDepth = max(op.misc.w, 0.0);
-    float mu = dot(d, up);
-    float surfL = mu > 1e-3 ? camDepth / mu : 1e6;              // where the ray leaves the water
-    float L = min(sceneL, surfL);
-    const float3 sigma = float3(0.42, 0.07, 0.05);
-    const float b = 0.04;
+    const float3 sigma = kWaterSigma;
+    const float b = 0.04;                                       // scattering share
     float3 T = exp(-sigma * L);
-    // daylight reaching the camera's depth (sun + sky through the surface), refracted sun direction in the water
+    // daylight entering the water (sun + sky through the surface), the refracted sun direction in the water
     float3 sunW = f.sunDir.xyz;
     float muS = max(dot(sunW, up), 0.0);
-    float3 E = f.lightColor.rgb * f.lightDir.w * (0.25 + 0.75 * muS) + float3(0.25, 0.32, 0.40) * f.sky.w * f.ambient.rgb;
-    float3 Ed = E * exp(-sigma * camDepth);
+    float3 Esun = f.lightColor.rgb * f.lightDir.w * muS * 0.96;
+    float3 Esky = float3(0.25, 0.32, 0.40) * f.sky.w * f.ambient.rgb;
     float3 Lw = normalize(refract(-sunW, up, 1.0 / 1.333));     // light travelling down in the water
+    float cosR = max(-dot(Lw, up), 0.2);
     float toLight = max(dot(d, -Lw), 0.0);
-    float phase = 0.10 + 0.55 * pow(toLight, 6.0);
-    // light shafts: the wave surface focuses sunlight into moving bands aligned with the light
-    float3 q = d * 8.0;
-    q -= Lw * dot(q, Lw);
-    float3 a1 = normalize(cross(Lw, float3(1.0, 0.0, 0.0)) + float3(0.0, 1e-4, 0.0));
-    float3 a2 = cross(Lw, a1);
+    float phase = 0.08 + 0.6 * pow(toLight, 6.0);
     float tme = f.sky.z;
-    float2 sp = float2(dot(q, a1), dot(q, a2)) * 1.6 + float2(tme * 0.35, tme * 0.21);
-    float shafts = 0.55 + 0.9 * smoothstep(0.45, 0.85, vnoise2(sp) * 0.65 + vnoise2(sp * 2.7 - tme * 0.2) * 0.35);
-    shafts = mix(1.0, shafts, (0.35 + 0.65 * toLight) * exp(-camDepth / 30.0));
-    float3 Linf = (b / sigma) * Ed * phase * shafts;
-    float3 col = Linf * (float3(1.0) - T);
-    float alpha = 1.0 - T.g;
-    return float4(col, alpha);
+    // 1. soft ambient glow (sky light scattered all round), closed form
+    float3 Ed = (Esky + Esun * 0.3) * exp(-sigma * camDepth);
+    float3 col = (b / sigma) * Ed * 0.25 * (float3(1.0) - T);
+    // 2. volumetric sun shafts: march the first 40 m; at each sample the sunlight arrives through the surface point
+    //    above it along the refracted sun, brightened or dimmed by the moving caustic net there
+    float Lm = min(L, 40.0);
+    float jit = hash21(float2(px) + fract(tme * 7.13) * 91.0);
+    float3 shafts = float3(0.0);
+    const int NS = 10;
+    for (int i = 0; i < NS; i++) {
+        float ti = (float(i) + jit) / float(NS) * Lm;
+        float3 pr = d * ti;
+        float dep = camDepth - dot(pr, up);                     // depth of the sample under the surface
+        if (dep < 0.0) continue;
+        float3 entry = pr - Lw * (dep / cosR);                  // back up the light ray to the surface
+        float2 ew = (f.cameraWorld.xyz + entry).xz;
+        float n1 = vnoise2(ew * 0.55 + float2(tme * 0.31, tme * 0.17));
+        float n2 = vnoise2(ew * 1.3 - float2(tme * 0.23, -tme * 0.29) + 7.0);
+        float c = pow(1.0 - abs(n1 + n2 - 1.0), 6.0) * 2.4 + 0.15;   // bright threads where the two nets cross
+        shafts += c * exp(-sigma * (dep / cosR + ti));
+    }
+    shafts *= Lm / float(NS);
+    col += b * Esun * phase * shafts * smoothstep(-0.02, 0.08, muS);
+    // 3. suspended specks (marine snow): world-fixed cells along the ray (3-D DDA, ~6 m), each maybe a speck that
+    //    catches the light — they drift slowly and keep their place as you move (real parallax, not a screen layer)
+    {
+        float3 ro = fmod(f.cameraWorld.xyz, float3(512.0)) + float3(tme * 0.03, tme * 0.008, tme * 0.02);
+        const float cs = 0.42;
+        float3 g = ro / cs;
+        int3 cell = int3(floor(g));
+        float3 stepS = sign(d);
+        float3 inv = 1.0 / max(abs(d), float3(1e-5));
+        float3 tNext = (stepS * (float3(cell) - g) + max(stepS, float3(0.0))) * inv * cs;
+        float3 tDelta = inv * cs;
+        float pixAng = max(f.space.x, 1e-4);
+        float3 specks = float3(0.0);
+        for (int k = 0; k < 18; k++) {
+            float3 cf = float3(cell);
+            float hsh = hash31(cf + 13.7);
+            if (hsh < 0.33) {
+                float3 m = (cf + float3(hash31(cf + 1.1), hash31(cf + 2.3), hash31(cf + 3.7))) * cs;
+                float3 rel = m - ro;
+                float tm = dot(rel, d);
+                if (tm > 0.12 && tm < L) {
+                    float perp = length(rel - d * tm);
+                    float rad = 0.0015 + 0.0035 * hash31(cf + 5.9);
+                    float rEff = max(rad, pixAng * tm * 0.7);
+                    float a = (1.0 - smoothstep(rEff * 0.4, rEff, perp)) * (rad * rad) / (rEff * rEff);
+                    specks += a * exp(-sigma * tm) * (0.6 + 0.4 * hash31(cf + 8.8));
+                }
+            }
+            float tMin = min(tNext.x, min(tNext.y, tNext.z));
+            if (tMin > 6.5 || tMin > L) break;
+            if (tNext.x <= tMin) { cell.x += int(stepS.x); tNext.x += tDelta.x; }
+            else if (tNext.y <= tMin) { cell.y += int(stepS.y); tNext.y += tDelta.y; }
+            else { cell.z += int(stepS.z); tNext.z += tDelta.z; }
+        }
+        col += specks * (Ed * 0.9 + Esun * exp(-sigma * camDepth) * (0.2 + 1.2 * phase)) * 0.9;
+    }
+    // 4. Pot's breathing bubbles: a burst every few seconds from his helmet, rising ~0.4 m/s, wobbling and growing,
+    //    silver at their rims (light reflected inside the bubble)
+    if (helmet.w > 0.5) {
+        float3 bub = float3(0.0);
+        for (int k = 0; k < 10; k++) {
+            float fk = float(k);
+            float cyc = 3.2;
+            float tb = fract((tme + fk * 0.07) / cyc) * cyc;    // seconds since this bubble left
+            float rise = 0.42 * tb + 0.05 * tb * tb;
+            float3 off = float3(0.06 * sin(tb * 7.0 + fk * 2.1) + 0.04 * (hash21(float2(fk, 1.0)) - 0.5) * tb,
+                                rise,
+                                0.06 * cos(tb * 6.3 + fk * 1.7) + 0.04 * (hash21(float2(fk, 2.0)) - 0.5) * tb);
+            float3 cpos = helmet.xyz + up * off.y + float3(off.x, 0.0, off.z);
+            if (dot(cpos, up) - dot(helmet.xyz, up) > camDepth + 0.5) continue;   // popped at the surface
+            float rad = (0.006 + 0.012 * hash21(float2(fk, 3.0))) * (1.0 + 0.25 * tb);
+            float tc = dot(cpos, d);
+            if (tc < 0.05 || tc > L) continue;
+            float perp = length(cpos - d * tc);
+            if (perp > rad) continue;
+            float x = perp / rad;
+            float rim = smoothstep(0.55, 0.95, x) * (1.0 - smoothstep(0.95, 1.0, x));
+            bub += (0.2 + 2.4 * rim) * exp(-sigma * tc);
+        }
+        col += bub * (Ed * 1.5 + Esun * exp(-sigma * camDepth) * 0.6);
+    }
+    return float4(col, 0.0);                                    // added (premultiplied blend, alpha 0)
 }

@@ -56,11 +56,13 @@ inline float sunActivity(float3 p) {
 /// Flare envelope of the active region at p: each region (cells of ~1/4 R☉) flares on its own clock, a sharp rise
 /// (seconds) and a slower decay (tens of seconds) — game-speed, real flares take minutes.
 inline float sunFlareEnvelope(float3 p, float time, thread float& seed) {
+    // most active regions flare every half-minute to a minute and glow down over ~20 s, so close up there is nearly
+    // always one going off somewhere in view
     float3 cell = floor(p * 4.0);
     seed = hash31(cell + 3.3);
-    float period = 45.0 + 70.0 * seed;
+    float period = 28.0 + 40.0 * seed;
     float tt = fract(time / period + seed) * period;
-    return smoothstep(0.0, 2.5, tt) * exp(-tt / 9.0) * step(0.35, seed);
+    return smoothstep(0.0, 2.0, tt) * exp(-tt / 20.0) * step(0.15, seed);
 }
 
 /// Photosphere radiance relative to the disk centre (1 = centre of the quiet Sun). mu = cos(emergence), foot = pixel
@@ -161,8 +163,8 @@ inline float sunChromosphere(float3 n, float mu, float foot, float time) {
         if (env > 0.001) {
             float line = vnoise3(p * 30.0 + seed * 17.0) - 0.5;
             float rib = 1.0 - smoothstep(0.0, 0.03, abs(abs(line) - 0.04 - 0.012 * (1.0 - env)));
-            I += 2.2 * env * rib * act;
-            I += 0.35 * env * act * exp(-abs(line) * 12.0);          // the glow round the ribbons
+            I += 2.6 * env * rib * act;
+            I += 0.6 * env * act * exp(-abs(line) * 9.0);            // the glow round the ribbons
         }
     }
     return I;
@@ -181,7 +183,7 @@ inline float sunLimbIntensity(float3 e, float hR, float time) {
     float spH = 0.004 + 0.008 * sp * sp;
     I += 0.9 * exp(-hpos / spH) * step(-0.004, hR);
     // prominences
-    float site = smoothstep(0.52, 0.68, fbm3(p * 3.0 + 7.7, 3));
+    float site = smoothstep(0.46, 0.64, fbm3(p * 3.0 + 7.7, 3));
     if (site > 0.01 && hR > -0.002) {
         float tall = 0.04 + 0.12 * vnoise3(p * 6.0 + 2.0);
         float threads = fbm3(p * float3(70.0, 70.0, 70.0) + float3(0.0, hpos * 45.0 - time * 0.02, 0.0), 3);
@@ -194,14 +196,15 @@ inline float sunLimbIntensity(float3 e, float hR, float time) {
         float seed;
         float env = sunFlareEnvelope(p, time, seed);
         if (env > 0.001) {
-            float loopH = 0.02 + 0.035 * seed;
+            float loopH = 0.03 + 0.07 * seed;
             float arc = abs(sin((p.x + p.z) * 160.0 + seed * 30.0));
             float loops = smoothstep(0.72, 1.0, arc) * (1.0 - smoothstep(loopH * 0.7, loopH, hpos)) * step(0.0, hR);
-            I += 1.6 * loops * env * act;
+            I += 2.2 * loops * env * act;
             float tt = (1.0 - env) * 0.25 + hpos;
-            float blobH = (0.05 + 0.6 * (1.0 - env)) * step(0.7, seed);
-            float blob = exp(-pow((hpos - blobH) / 0.03, 2.0)) * smoothstep(0.45, 0.7, vnoise3(p * 25.0 + tt * 4.0));
-            I += 0.7 * blob * act;
+            // eruption: a bright knot of plasma thrown off and climbing away as the flare decays (a CME's core)
+            float blobH = (0.05 + 0.6 * (1.0 - env)) * step(0.55, seed);
+            float blob = exp(-pow((hpos - blobH) / 0.04, 2.0)) * smoothstep(0.42, 0.7, vnoise3(p * 25.0 + tt * 4.0));
+            I += 1.1 * blob * act;
         }
     }
     // inner corona: faint, radial (pattern depends on the position angle only), streamers near the equator
@@ -440,5 +443,8 @@ inline float earthCloudCover(float3 n, float foot) {
     float subtrop = exp(-pow((lat - 0.45) / 0.12, 2.0));
     float storm = exp(-pow((lat - 0.80) / 0.12, 2.0));
     float thresh = 0.52 - 0.10 * itcz + 0.12 * subtrop - 0.10 * storm;
-    return smoothstep(thresh, thresh + 0.16, s);
+    float c = smoothstep(thresh, thresh + 0.16, s);
+    // the storm cells that raise the sea (PlanetSurface.stormField) sit under thick cloud
+    float sf = psStormField(n);
+    return max(c, sf * (0.75 + 0.25 * smoothstep(0.3, 0.6, s)));
 }

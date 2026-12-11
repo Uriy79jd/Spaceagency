@@ -241,8 +241,47 @@ enum PlanetSurface {
         return kx + kz - w.omega * t
     }
 
+    /// Short wind waves and ripples, for the per-pixel water normals only (GPU, after the swell in gpuWaves): 24
+    /// components from 3 m down to 5 cm (ratio 1.195), spread ±75° round the wind by the golden angle, each about
+    /// 4.5 % steep, gravity–capillary dispersion. Never part of the geometry or the buoyancy.
+    static let detailWaves: [Wave] = (0..<24).map { i -> Wave in
+        let lambda = 3.0 / pow(1.195, Double(i))
+        let kl = 2 * Double.pi / lambda
+        let deg = (Double(i) * 137.508).truncatingRemainder(dividingBy: 150) - 75
+        let th = deg * Double.pi / 180
+        let dir = SIMD2<Double>(-cos(th), sin(th))
+        return Wave(k: dir * kl, amp: 0.045 / kl, q: 0, omega: (9.81 * kl + 7.4e-5 * kl * kl * kl).squareRoot(), lambda: lambda)
+    }
+
+    // MARK: - Sea state (mirrored by psStormField / psSeaState in ShaderCommon.h)
+
+    /// Weather cells ~400–1,000 km across over the whole planet: 0 calm … 1 storm. The same field thickens the clouds
+    /// over them (Space.h earthCloudCover). Plain sines of the Earth-centred direction: identical on the GPU.
+    static func stormField(_ n: DVec3) -> Double {
+        let s = 0.5 + 0.25 * sin(simd_dot(n, DVec3(3.1, 1.7, -2.3)) * 9 + 1.3)
+            + 0.15 * sin(simd_dot(n, DVec3(-1.9, 2.6, 0.8)) * 17 + 0.4)
+            + 0.1 * sin(simd_dot(n, DVec3(0.7, -1.1, 2.9)) * 31 + 2.2)
+        return smoothstepd(0.62, 0.84, s)
+    }
+
+    /// Swell height multiplier: sheltered shallows by the coast ≈ 0.45, open deep water 0.8, storms up to 2.5
+    /// (n: Earth-centred unit direction, world frame; floorH: sea-floor height, < 0 at sea).
+    static func seaState(_ n: DVec3, floorH: Double) -> Double {
+        let depth = max(-floorH, 0)
+        let open = (0.45 + 0.55 * smoothstepd(2, 60, depth)) * smoothstepd(0.1, 4, depth)   // flat at the waterline
+        return open * (0.8 + 1.7 * stormField(n))
+    }
+
+    /// Sea state at a world point (TSR frame).
+    static func seaState(world p: DVec3) -> Double {
+        let n = simd_normalize(p - GameEngine.earthCentreWorld)
+        return seaState(n, floorH: height(n))
+    }
+
     /// Gerstner displacement (world x, up, world z) of the water particle at rest at world point p (only x, z used), time t (s).
     static func waveDisplacement(world p: DVec3, time t: Double) -> DVec3 {
+        let sea = seaState(world: p)
+        let hs = min(sea, 1.2)                          // horizontal: Σ q k A stays < 1 (no looping crests)
         var d = DVec3(0, 0, 0)
         for w in waves {
             let th = wavePhase(w, p, t)
@@ -253,7 +292,7 @@ enum PlanetSurface {
             d.z += qa * w.k.y
             d.y += w.amp * sn
         }
-        return d
+        return DVec3(d.x * hs, d.y * sea, d.z * hs)
     }
 
     /// Wave clock shared by the sim (FlightWater) and the renderer: plain sim time (phases are Double, nothing wraps).
@@ -263,16 +302,16 @@ enum PlanetSurface {
     static func waveHeight(world p: DVec3, time t: Double) -> Double {
         var y = 0.0
         for w in waves { y += w.amp * sin(wavePhase(w, p, t)) }
-        return y
+        return y * seaState(world: p)
     }
 
     /// GPU swell table (Ocean.metal, buffer 4): 2 float4 per wave, a = (kx, kz, phase at the camera mod 2π, amp),
     /// b = (q, wavelength, 0, 0). Shader phase = dot(k, camera-relative xz) + a.z.
     static func gpuWaves(camera: DVec3, time t: Double) -> [SIMD4<Float>] {
         var out: [SIMD4<Float>] = []
-        out.reserveCapacity(waves.count * 2)
+        out.reserveCapacity((waves.count + detailWaves.count) * 2)
         let twoPi = 2 * Double.pi
-        for w in waves {
+        for w in waves + detailWaves {                    // the swell, then the 24 short wind waves (normals only)
             var ph = wavePhase(w, camera, t).truncatingRemainder(dividingBy: twoPi)
             if ph < 0 { ph += twoPi }
             out.append(SIMD4<Float>(Float(w.k.x), Float(w.k.y), Float(ph), Float(w.amp)))

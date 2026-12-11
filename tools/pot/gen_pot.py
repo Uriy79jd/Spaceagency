@@ -130,6 +130,57 @@ def write(path, v, n, faces, bones=None, w=None):
                 fh.write(struct.pack('<4B', *bones[i])); fh.write(struct.pack('<4f', *w[i]))
         fh.write(faces.astype('<u4').tobytes())
 
+# ---------------- gloves (five fingers) and boots (five toes), rigid, built for the RIGHT side then mirrored ----------
+# Glove frame: origin at the wrist (Engine/Pot.swift: forearm × T(0, −0.215, 0)), the hand hanging down −y, palm toward
+# the body (−x for the right hand), thumb forward (+z). Chubby cartoon fingers, relaxed and a little curled.
+def capsule(p, a, b, r):
+    return round_cone(p, np.array(a, float), np.array(b, float), r, r)
+
+def glove_sdf(p):
+    palm = round_cone(p, np.array([0.0, 0.01, 0.0]), np.array([0.0, -0.035, 0.0]), 0.046, 0.044)       # cuff / wrist
+    palm = smin(palm, ellipsoid(p, np.array([0.0, -0.072, 0.003]), np.array([0.027, 0.046, 0.047])), 0.02)   # palm
+    # four separate fingers fanning a little: knuckle → middle → tip, curling toward the palm (−x); index at the
+    # front (+z). Hard union between fingers (a crease between each), smooth into the palm.
+    fingers = None
+    for z, sz, L, r in ((0.030, 0.012, 1.0, 0.0108), (0.0095, 0.004, 1.1, 0.0112), (-0.0105, -0.004, 1.02, 0.0108), (-0.029, -0.011, 0.82, 0.0098)):
+        k = np.array([0.002, -0.108, z])
+        m = k + np.array([-0.006, -0.034 * L, sz * 0.5])
+        t = m + np.array([-0.015, -0.026 * L, sz * 0.5])
+        f1 = np.minimum(capsule(p, k, m, r), capsule(p, m, t, r * 0.94))
+        fingers = f1 if fingers is None else np.minimum(fingers, f1)
+    # thumb from the side of the palm, forward and down
+    a = np.array([-0.012, -0.055, 0.036]); b = np.array([-0.02, -0.078, 0.062]); c = np.array([-0.028, -0.098, 0.072])
+    thumb = np.minimum(capsule(p, a, b, 0.0132), capsule(p, b, c, 0.0122))
+    d = smin(palm, fingers, 0.006)
+    d = smin(d, thumb, 0.01)
+    return d
+
+# Boot frame: origin at the ankle (Pot.swift foot), sole at y ≈ −0.112, toes forward (+z); big toe on the inside (−x
+# for the right foot). A soft rounded overshoe whose five toes stand out at the front, and a thick flat sole.
+def boot_sdf(p):
+    d = ellipsoid(p, np.array([0.0, -0.045, -0.012]), np.array([0.072, 0.07, 0.078]))                  # heel / ankle
+    d = smin(d, ellipsoid(p, np.array([0.0, -0.072, 0.05]), np.array([0.078, 0.042, 0.1])), 0.04)      # foot
+    toes = None
+    for x, z, r in ((-0.045, 0.138, 0.025), (-0.013, 0.15, 0.019), (0.012, 0.146, 0.018), (0.034, 0.136, 0.0165), (0.053, 0.12, 0.0145)):
+        t = ellipsoid(p, np.array([x, -0.084, z]), np.array([r, r * 0.95, r * 1.2]))
+        toes = t if toes is None else np.minimum(toes, t)
+    d = smin(d, toes, 0.014)
+    d = smin(d, round_cone(p, np.array([0.0, 0.0, -0.005]), np.array([0.0, -0.04, -0.005]), 0.05, 0.06), 0.02)  # shaft
+    d = np.maximum(d, -(p[..., 1] + 0.112))                                                             # flat sole
+    return d
+
+def mirror_x(v, n, f):
+    return v * np.array([-1, 1, 1], np.float32), n * np.array([-1, 1, 1], np.float32), f[:, [0, 2, 1]]
+
+gv, gn, gf = mesh_from_sdf(glove_sdf, (-0.06, -0.14, -0.06), (0.06, 0.03, 0.1), 0.0032)
+print('glove', len(gv), 'verts', len(gf), 'tris')
+write(OUT + '/pot_glove_r.bin', gv, gn, gf)
+write(OUT + '/pot_glove_l.bin', *mirror_x(gv, gn, gf))
+bv, bn, bf = mesh_from_sdf(boot_sdf, (-0.1, -0.12, -0.1), (0.1, 0.03, 0.21), 0.0042)
+print('boot', len(bv), 'verts', len(bf), 'tris')
+write(OUT + '/pot_boot_r.bin', bv, bn, bf)
+write(OUT + '/pot_boot_l.bin', *mirror_x(bv, bn, bf))
+
 v, n, f = mesh_from_sdf(suit_sdf, (-0.62, 0.0, -0.34), (0.62, 1.10, 0.30), 0.0115)
 bi, w = weights_for(v)
 # keep only the suit above the cuffs (the boots / gloves are separate rigid parts)

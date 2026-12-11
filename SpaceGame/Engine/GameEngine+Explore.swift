@@ -10,11 +10,12 @@ import simd
 import QuartzCore
 
 enum ExploreSpot: String, CaseIterable, Identifiable {
-    case pad, orbit, earth, moon, sun
+    case pad, beach, orbit, earth, moon, sun
     var id: String { rawValue }
     var title: String {
         switch self {
         case .pad: return "Launch site"
+        case .beach: return "The beach"
         case .orbit: return "Low orbit"
         case .earth: return "Whole Earth"
         case .moon: return "The Moon"
@@ -24,12 +25,28 @@ enum ExploreSpot: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .pad: return "figure.walk"
+        case .beach: return "water.waves"
         case .orbit: return "circle.dashed"
         case .earth: return "globe.americas.fill"
         case .moon: return "moon.fill"
         case .sun: return "sun.max.fill"
         }
     }
+}
+
+/// One boot print (GameEngine.potPrints): world frame on the Earth, the Moon's body frame (relative to its centre) on
+/// the Moon, so the prints stay put on the ground as it turns.
+struct PotPrint {
+    var pos: DVec3
+    var fwd: DVec3
+    var up: DVec3
+    var side: Double
+    var born: Double          // Pot time
+    var life: Double          // s
+    var kind: Float           // 0 dry sand, 1 regolith, 2 wet sand
+    var depth: Float          // m
+    var seed: Double
+    var moon: Bool
 }
 
 extension GameEngine {
@@ -77,6 +94,13 @@ extension GameEngine {
             pot.reset(at: PotWalker.startPoint)
             camera.distance = 4.2
             camera.pitch = 0.2
+        case .beach:
+            // on the wet sand at the waterline below the dunes, facing the Gulf: walk in, swim, dive (Down)
+            let site = PotWalker.beachPoint()
+            pot.reset(at: site.feet)
+            pot.heading = site.seaward
+            camera.distance = 4.2
+            camera.pitch = 0.16
         case .orbit:
             // 420 km over the Gulf east of the pad, feet toward the Earth: the classic ISS view of the limb
             let dir = simd_normalize(DVec3(0.09, 1, 0.05))
@@ -219,8 +243,124 @@ extension GameEngine {
         let right = simd_normalize(simd_cross(fwd, up))
         let move = fwd * potStick.y + right * potStick.x
         let face: DVec3? = potFirstPerson ? fwd : nil
+        PotWalker.waveClock = (tsrMode ? tsr?.waveClock : nil) ?? simTime        // float on the waves that are drawn
         pot.step(dt: dt, move: move, jetOn: potUp, down: potDown, jump: potJumpRequest, faceDir: face, moon: moonNow, sun: sunWorld)
         potJumpRequest = false
+        // the jetpack's exhaust is steam: clear while hot, it condenses into a white cloud a metre or so below the
+        // nozzles and drifts away (Earth only: in vacuum it just flashes off)
+        if pot.jet > 0.05 && pot.realm == .earth && !pot.inWater {
+            let fdt = Float(dt)
+            let dn = -pot.up.float
+            let v0 = pot.velocity.float
+            for e in PotMesh.nozzleExits {
+                let o4 = pot.basis * Vec4(e, 0)
+                let ex = (pot.position + Vec3(o4.x, o4.y, o4.z).double).float + dn * 0.9
+                particles.emit(.vapor, rate: Float(pot.jet) * 45, dt: fdt) { r in
+                    let jit = Vec3(r.signed(), r.signed(), r.signed()) * 0.6
+                    return Particle(pos: ex + jit * 0.15, vel: v0 * 0.5 + dn * (4 + 4 * r.unit()) + jit, age: 0,
+                                    life: 1.0 + 0.8 * r.unit(), size0: 0.12, size1: 0.9 + 0.6 * r.unit(), kind: .vapor,
+                                    rot: r.unit() * 6.28, seed: r.unit())
+                }
+            }
+        }
+        // his water hits: rings spreading on the sea (Ocean.metal), and a burst of spray when he jumps in
+        let fdt = Float(dt)
+        for (p, tm, k) in pot.splashes {
+            potRipples.append((p, tm, k))
+            if k > 0.7 {
+                let c = p.float
+                let n = pot.up.float
+                particles.emit(.spray, rate: 70 / max(fdt, 1e-3), dt: fdt) { r in
+                    let a = Vec3(r.signed(), 0, r.signed())
+                    let side = simd_normalize(a - n * simd_dot(a, n) + Vec3(1e-3, 0, 0))
+                    let vel = n * (2.5 + 3.5 * r.unit()) + side * (0.8 + 1.6 * r.unit())
+                    return Particle(pos: c + side * (0.3 * r.unit()) + n * 0.1, vel: vel, age: 0, life: 0.8 + 0.6 * r.unit(),
+                                    size0: 0.08, size1: 0.35 + 0.3 * r.unit(), kind: .spray, rot: r.unit() * 6.28, seed: r.unit())
+                }
+            }
+        }
+        pot.splashes.removeAll()
+        potRipples.removeAll { pot.time - $0.1 > 7 || pot.time < $0.1 }
+        if potRipples.count > 6 { potRipples.removeFirst(potRipples.count - 6) }
+        PotWalker.bayHeight = builder.bayHeight
+        recordFootfalls(moon: moonNow)
+    }
+
+    /// His boots in the ground: prints that stay in dry sand (and for good on the Moon), wash out in the swash and
+    /// under water; every step on the Earth also bends the grass down for a while (Grass.metal trample).
+    private func recordFootfalls(moon: DVec3?) {
+        defer { pot.footfalls.removeAll() }
+        let ec = GameEngine.earthCentreWorld
+        for (p, hd, side, hard) in pot.footfalls {
+            var pr = PotPrint(pos: p, fwd: hd, up: pot.up, side: side, born: pot.time, life: 1e9, kind: 1,
+                              depth: Float(0.018 * hard), seed: Double(potPrints.count % 97) * 0.618, moon: false)
+            if pot.realm == .moon, let m = moon {
+                let fr = MoonTerrain.frame(moon: m, earth: ec)
+                let mR = CelestialBody.moon.radius
+                let local = fr.toBody(p - m)
+                let r0 = simd_length(local)
+                if r0 - MoonTerrain.supportRadius(local) > 0.08 { continue }        // on a boulder top: hard rock
+                let dirL = local / max(r0, 1)
+                // the ground's own slope under the print (crater walls), from the same support function
+                var t = simd_cross(dirL, abs(dirL.y) < 0.9 ? DVec3(0, 1, 0) : DVec3(1, 0, 0))
+                t = simd_normalize(t)
+                let b = simd_cross(dirL, t)
+                let e = 0.35 / mR
+                func at(_ d: DVec3) -> DVec3 { let u = simd_normalize(d); return u * MoonTerrain.supportRadius(u * mR) }
+                let p0 = at(dirL), pt = at(dirL + t * e), pb = at(dirL + b * e)
+                var nl = simd_normalize(simd_cross(pt - p0, pb - p0))
+                if simd_dot(nl, dirL) < 0 { nl = -nl }
+                let hdL = fr.toBody(hd)
+                pr.pos = local
+                pr.up = nl
+                pr.fwd = simd_normalize(hdL - nl * simd_dot(hdL, nl))
+                pr.moon = true
+                pr.depth = Float(0.02 * hard)
+            } else if pot.realm == .earth {
+                potSteps.append((p, pot.time))
+                let n = simd_normalize(p - ec)
+                let nf = SIMD3<Float>(Float(n.x), Float(n.y), Float(n.z))
+                let h = Double(PlanetSurface.height(nf))
+                if simd_length(p - ec) - (PlanetSurface.radius + h) > 0.06 { continue }   // on a deck, slab, stair
+                let pl = p - LaunchPadSite.center
+                if LaunchPadLayout.onApron(Float(pl.x), Float(pl.z)) { continue }
+                // sand where the terrain shader paints it (Terrain.metal `sandy`): the pad's dunes and beach, and the
+                // strip along every other coast
+                let padW = Double(PlanetSurface.padWeight(nf))
+                let xd = (0.45 * n.x + 0.893 * n.z) * PlanetSurface.radius
+                let sandy = padW > 0.5 ? smoothstepd(214, 232, xd) : 1 - smoothstepd(1.5, 6, h)
+                if sandy < 0.3 { continue }
+                let nrm = PlanetSurface.groundNormal(n, spacing: 0.4)
+                pr.up = nrm
+                pr.fwd = simd_normalize(hd - nrm * simd_dot(hd, nrm))
+                if pot.inWater {
+                    pr.kind = 2; pr.depth = Float(0.01 * hard); pr.life = 8                  // under the waves
+                } else if h < 0.9 {
+                    pr.kind = 2; pr.depth = Float(0.012 * hard)
+                    pr.life = h < 0.55 ? 14 : 900                                            // the swash wipes them
+                } else {
+                    pr.kind = 0; pr.depth = Float(0.022 * hard); pr.life = 1800
+                    if pot.stride > 1.1 || hard > 1.2 {
+                        // running (or landing) in dry sand flicks a little spray of it up behind the boot
+                        let c = (p + nrm * 0.03).float, back = (-hd).float, upF = nrm.float
+                        particles.emit(.dust, rate: 600 * Float(hard), dt: 0.01) { r in
+                            let jit = Vec3(r.signed(), r.signed(), r.signed())
+                            let vel = back * (0.6 + 1.2 * r.unit()) + upF * (0.8 + 1.0 * r.unit()) + jit * 0.35
+                            return Particle(pos: c + jit * 0.05, vel: vel, age: 0, life: 0.5 + 0.5 * r.unit(),
+                                            size0: 0.04, size1: 0.22 + 0.15 * r.unit(), kind: .dust, rot: r.unit() * 6.28, seed: r.unit())
+                        }
+                    }
+                }
+                pr.depth *= Float(0.4 + 0.6 * sandy)
+            } else {
+                continue
+            }
+            potPrints.append(pr)
+        }
+        potPrints.removeAll { pot.time - $0.born > $0.life || pot.time < $0.born }
+        if potPrints.count > 400 { potPrints.removeFirst(potPrints.count - 400) }
+        potSteps.removeAll { pot.time - $0.1 > 40 || pot.time < $0.1 }
+        if potSteps.count > 24 { potSteps.removeFirst(potSteps.count - 24) }
     }
 
     /// Frame output: Pot's parts (camera-relative), shadows around him on the ground, no flight overlays.
@@ -230,6 +370,88 @@ extension GameEngine {
         let pp = pot.pose(firstPerson: potFirstPerson)
         f.potParts = pp.parts.map { ($0.0, base * $0.1) }
         f.potBones = pp.bones
+        f.potRipples = potRipples.map { r in
+            let rel = r.0 - cam
+            return Vec4(Float(rel.x), Float(rel.z), Float(pot.time - r.1), Float(r.2))
+        }
+        f.potHelmet = Vec4(((pot.position + pot.up * 1.17 + pot.heading * 0.03) - cam).float, pot.underwater ? 1 : 0)
+        // boot prints near the camera (nearest 60), Moon prints carried round with its body frame
+        let ecW = GameEngine.earthCentreWorld
+        let mfr: MoonTerrain.Frame? = lastMoonWorld.map { MoonTerrain.frame(moon: $0, earth: ecW) }
+        var near: [(Double, PrintInstance)] = []
+        for pr in potPrints {
+            let age = pot.time - pr.born
+            var pw = pr.pos, fw = pr.fwd, upv = pr.up
+            if pr.moon {
+                guard let m = lastMoonWorld, let fr = mfr else { continue }
+                pw = m + fr.toWorld(pr.pos); fw = fr.toWorld(pr.fwd); upv = fr.toWorld(pr.up)
+            }
+            let rel = pw - cam
+            let d2 = simd_length_squared(rel)
+            if d2 > 70 * 70 { continue }
+            let fade = (1 - smoothstepd(pr.life * 0.6, pr.life, age)) * smoothstepd(0, 0.12, age)
+            var inst = PrintInstance()
+            inst.centre = Vec4(rel.float, Float(pr.side))
+            inst.fwd = Vec4(fw.float, Float(fade))
+            inst.up = Vec4(upv.float, pr.kind)
+            inst.misc = Vec4(pr.depth, Float(pr.seed), 0, 0)
+            near.append((d2, inst))
+        }
+        near.sort { $0.0 < $1.0 }
+        f.potPrints = near.prefix(60).map { $0.1 }
+        // trampled grass: where he stands, and his recent steps
+        if pot.realm == .earth {
+            var tr: [Vec4] = [Vec4(Float(pot.position.x), Float(pot.position.z), pot.onGround && !pot.inWater ? 1 : 0, 0.42)]
+            for st in potSteps.suffix(11) { tr.append(Vec4(Float(st.0.x), Float(st.0.z), Float(pot.time - st.1), 1)) }
+            f.potTrample = tr
+        }
+        // the jetpack's exhaust: two small rocket engines drawn by the same plume path as the real engines — slightly
+        // under-expanded at sea level, so the shock diamonds stand in the jet; a wide faint fan in vacuum
+        if pot.jet > 0.02 && !pot.inWater {
+            let world = base * pp.body
+            let ecD = GameEngine.earthCentreWorld
+            let altE = simd_length(pot.position - ecD) - PlanetSurface.radius
+            let atm = Atmosphere.sample(altitude: pot.realm == .earth ? max(altE, 0) : 1e6)
+            let air = clampd((atm.density / 1.225).squareRoot(), 0, 1)
+            let vac = 1 - min(air * 8, 1)
+            for e in PotMesh.nozzleExits {
+                let ex = world * Vec4(e, 1)
+                let a4 = world * Vec4(0.08 * (e.x > 0 ? 1 : -1), -1, -0.06, 0)      // canted a little out and back
+                let ax = simd_normalize(Vec3(a4.x, a4.y, a4.z))
+                var p = PlumeInstance()
+                p.plume.active = pot.jet
+                p.plume.brightness = pot.jet
+                p.plume.ambientPressure = atm.pressure
+                p.plume.exitPressure = max(atm.pressure * 1.7, 8_000)       // a little under-expanded: crisp diamonds
+                p.plume.exitMach = 2.6
+                p.plume.jetMach = 2.8
+                p.plume.jetRadius = 0.04
+                p.plume.boundaryAngle = 0.12 + 0.6 * vac
+                p.plume.shockSpacing = 0.22
+                p.plume.diamondStrength = 0.95
+                p.plume.vacuumness = vac
+                p.plume.length = (1.1 + 2.5 * vac) * pot.jet
+                p.plume.coreLength = 0.3
+                p.plume.groundFactor = 0
+                p.plume.impingementDistance = 100
+                p.exit = Vec3(ex.x, ex.y, ex.z)
+                p.axis = ax
+                p.axisFar = ax
+                p.impingement = p.exit + ax * 200
+                p.exitRadiusPhysical = 0.035
+                p.exitRadiusVisual = 0.035
+                p.bellLength = 0.07
+                p.throatRadius = 0.016
+                p.prop = SIMD4<Float>(0, 0.45, 0, 0.08)                    // pale, steamy exhaust (white gas)
+                f.plumes.append(p)
+            }
+        }
+        // his helmet lamp lights the way in the dark: at night, under water, in the Moon's night
+        let dark = max(f.night, pot.underwater ? 1 : 0, (pot.realm == .moon && f.keyLightIntensity < 0.5) ? 1 : 0)
+        if dark > 0.2 {
+            let lampAt = pot.position + pot.up * 1.35 + pot.heading * 0.75
+            f.potLamp = Vec4((lampAt - cam).float, Float(2.2 * min(dark * 1.5, 1)))
+        }
         f.orbitLine = []
         f.orbitLineRanges = []
         f.steeringRings = []

@@ -33,6 +33,8 @@ struct OceanParams {
     var wave: SIMD4<Float>     // x pixel angle (rad per px), y wave count, z wave time (s), w camera altitude above the datum (signed m)
     var misc: SIMD4<Float>     // x camera under water (1/0), y wave-normal fade distance (m), z wave amplitude scale, w camera depth below the wave surface (m)
     var ring = SIMD4<Float>(0, 0, 1e12, 0)  // x inner radius of this grid draw (m, 0 = the near grid), y / z keep fragments with horizontal distance in [y, z), w far grid outer radius (0 = none)
+    // rings spreading from Pot's water hits: camera-relative x, z, age (s), strength (0 = none)
+    var ripples: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (.zero, .zero, .zero, .zero, .zero, .zero)
 }
 
 final class PlanetOcean {

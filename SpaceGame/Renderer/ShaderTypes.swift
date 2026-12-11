@@ -208,6 +208,18 @@ struct GrassParams {
     var misc = Vec4.zero
     var band = Vec4(0, 0, 0, 0)     // x,y fade in (m from the camera), z,w fade out; mirrors Grass.metal
     var style = Vec4(1, 0, 0, 0)    // x blade width scale (the sparse far layer draws wider tufts)
+    // trampled grass (Pot): [0] xy where he stands now (world xz), z 1 = on the grass, w radius; [1…] his recent
+    // steps: xy world xz, z seconds since, w strength. Mirrors Grass.metal GrassParams.trample
+    var trample: (Vec4, Vec4, Vec4, Vec4, Vec4, Vec4, Vec4, Vec4, Vec4, Vec4, Vec4, Vec4) =
+        (.zero, .zero, .zero, .zero, .zero, .zero, .zero, .zero, .zero, .zero, .zero, .zero)
+}
+
+/// One boot print decal (Shaders/Prints.metal PrintInst; camera-relative).
+struct PrintInstance {
+    var centre = Vec4.zero      // xyz ankle point on the ground, w side (−1 / +1)
+    var fwd = Vec4.zero         // xyz along the boot, w strength 0…1
+    var up = Vec4.zero          // xyz ground normal, w kind (0 dry sand, 1 regolith, 2 wet sand)
+    var misc = Vec4.zero        // x depth (m), y seed
 }
 
 struct QualityLevel {

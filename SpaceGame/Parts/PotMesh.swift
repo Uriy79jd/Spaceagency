@@ -14,8 +14,12 @@ import Foundation
 enum PotMesh {
     // mesh ids (index into build()); `suit` is the skinned body (Renderer+Pot skins it every frame)
     static let suit = 0, jetpack = 1, head = 2, eye = 3, eyelid = 4, collar = 5, visor = 6, glass = 7
-    static let glove = 8, cuff = 9, boot = 10, chestBox = 11, chestLights = 12, flame = 13
-    static let count = 14
+    static let glove = 8, cuff = 9, boot = 10, chestBox = 11, chestLights = 12, flame = 13, lamp = 14
+    static let gloveR = 15, bootR = 16          // glove / boot = the left ones (fingers and toes are handed)
+    static let jetTanks = 17, nozzle = 18
+    static let count = 19
+    /// The jet nozzles' exit centres in Pot's frame (on the jetpack, which rides on `body`), pointing down.
+    static let nozzleExits: [Vec3] = [Vec3(-0.12, 0.44, -0.345), Vec3(0.12, 0.44, -0.345)]
 
     // head layout (head pivot frame: x right, y up, z forward), as sculpted (tools/pot/gen_pot.py × 1.30)
     static let eyeOffset = Vec3(0.0676, 0.0286, 0.1001)
@@ -33,6 +37,9 @@ enum PotMesh {
     static let eyeMat = Material(baseColor: Vec3(0.94, 0.94, 0.92), metallic: 0, roughness: 0.06, kind: .potEye)
     static let panel = Material(baseColor: Vec3(0.30, 0.34, 0.40), metallic: 0.2, roughness: 0.4)
     static let lights = Material(baseColor: Vec3(0.2, 1.0, 0.4), metallic: 0, roughness: 0.4, kind: .emissive, emissive: Vec3(0.4, 4.0, 1.2))
+    static let tankMat = Material(baseColor: Vec3(0.9, 0.9, 0.88), metallic: 0.1, roughness: 0.35)
+    static let nozzleMat = Material(baseColor: Vec3(0.30, 0.25, 0.24), metallic: 1, roughness: 0.38)   // heat-tinted steel
+    static let lampMat = Material(baseColor: Vec3(1, 1, 1), metallic: 0, roughness: 0.3, kind: .emissive, emissive: Vec3(6.0, 5.8, 5.2))
     static let flameMat = Material(baseColor: Vec3(1, 1, 1), metallic: 0, roughness: 1, kind: .potJet, emissive: Vec3(14.0, 14.5, 16.0))
 
     /// Unit-sphere lathe (top → bottom) scaled to an ellipsoid, centred at `c`.
@@ -86,17 +93,40 @@ enum PotMesh {
             parts[suit] = (tagged(ellipsoid(Vec3(0.24, 0.33, 0.2), at: Vec3(0, 0.7, 0)), 2), suitMat, false)
         }
 
-        // jetpack: twin thruster cans on the suit's back hump, flared nozzles, a cross brace and a cover plate
+        // jetpack, rocket-belt style, strapped over the shell hump: three upright propellant / pressurant tanks with
+        // domed ends and stiffener bands, a manifold across their tops, and under the outer two a gas generator with a
+        // real convergent–divergent rocket nozzle pointing down (exit Ø 7 cm, heat-tinted) — Renderer draws a true
+        // engine plume from each (Mach diamonds in air)
         var jp = MeshData()
-        for sx in [Float(-1), 1] {
-            jp.append(MeshBuilder.cylinder(radius: 0.05, height: 0.25, segments: 24), transform: float4x4(translation: Vec3(sx * 0.12, 0.635, -0.31)))
-            let bell: [SIMD2<Float>] = [SIMD2(0.032, 0.51), SIMD2(0.036, 0.505), SIMD2(0.05, 0.47), SIMD2(0.046, 0.468), SIMD2(0.03, 0.50)]
-            jp.append(MeshBuilder.lathe(bell, segments: 24, creaseDegrees: 20), transform: float4x4(translation: Vec3(sx * 0.12, 0, -0.31)))
-            jp.append(MeshBuilder.torus(major: 0.052, minor: 0.008, majorSegments: 24, minorSegments: 6),
-                      transform: float4x4(translation: Vec3(sx * 0.12, 0.71, -0.31)))
+        var tanks = MeshData()
+        for sx in [Float(-1), 0, 1] {
+            let x = sx * 0.12, z: Float = -0.345
+            var prof: [SIMD2<Float>] = []
+            for i in 0...6 { let a = Float(i) / 6 * .pi / 2; prof.append(SIMD2(0.054 * sinf(a), 0.98 + 0.04 * cosf(a))) }
+            for i in 0...6 { let a = Float(i) / 6 * .pi / 2; prof.append(SIMD2(0.054 * cosf(a), 0.56 - 0.04 * sinf(a))) }
+            tanks.append(MeshBuilder.lathe(prof, segments: 28, creaseDegrees: 40), transform: float4x4(translation: Vec3(x, 0, z)))
+            for y in [Float(0.66), 0.88] {
+                jp.append(MeshBuilder.torus(major: 0.056, minor: 0.006, majorSegments: 28, minorSegments: 6), transform: float4x4(translation: Vec3(x, y, z)))
+            }
         }
-        jp.append(MeshBuilder.box(size: Vec3(0.28, 0.035, 0.03)), transform: float4x4(translation: Vec3(0, 0.67, -0.345)))
+        // manifold, valve block and the belt the tanks hang from
+        jp.append(MeshBuilder.cylinder(radius: 0.016, height: 0.3, segments: 12),
+                  transform: float4x4(translation: Vec3(0, 1.04, -0.345)) * float4x4(rotationAxis: Vec3(0, 0, 1), angle: -.pi / 2))
+        jp.append(MeshBuilder.box(size: Vec3(0.11, 0.05, 0.05)), transform: float4x4(translation: Vec3(0, 1.045, -0.34)))
+        jp.append(MeshBuilder.box(size: Vec3(0.36, 0.05, 0.03)), transform: float4x4(translation: Vec3(0, 0.6, -0.3)))
+        jp.append(MeshBuilder.box(size: Vec3(0.34, 0.36, 0.02)), transform: float4x4(translation: Vec3(0, 0.79, -0.293)))   // back plate
+        // gas generators + nozzles (outer tanks), throat at y 0.49, exit plane at y 0.44
+        var noz = MeshData()
+        for sx in [Float(-1), 1] {
+            let x = sx * 0.12, z: Float = -0.345
+            jp.append(MeshBuilder.cylinder(radius: 0.03, height: 0.05, segments: 18), transform: float4x4(translation: Vec3(x, 0.505, z)))
+            let bell: [SIMD2<Float>] = [SIMD2(0.026, 0.52), SIMD2(0.016, 0.49), SIMD2(0.022, 0.47), SIMD2(0.035, 0.44),
+                                        SIMD2(0.032, 0.44), SIMD2(0.019, 0.47), SIMD2(0.013, 0.49)]
+            noz.append(MeshBuilder.lathe(bell, segments: 24, creaseDegrees: 25), transform: float4x4(translation: Vec3(x, 0, z)))
+        }
         parts[jetpack] = (jp, alu, false)
+        parts[jetTanks] = (tanks, tankMat, false)
+        parts[nozzle] = (noz, nozzleMat, true)
         // jet exhaust (drawn additive, PBR kind 23): a white cold-gas jet with Mach diamonds along it
         parts[flame] = (MeshBuilder.lathe([SIMD2(0.0, 0.0), SIMD2(0.034, -0.004), SIMD2(0.048, -0.05), SIMD2(0.05, -0.2),
                                           SIMD2(0.04, -0.42), SIMD2(0.018, -0.58), SIMD2(0.0, -0.64)], segments: 18, creaseDegrees: 70), flameMat, true)
@@ -117,15 +147,18 @@ enum PotMesh {
         parts[visor] = (vis, gold, false)
         parts[glass] = (ellipsoid(Vec3(repeating: 0.27), rings: 28, segments: 56), glassMat, false)
 
-        // mitten gloves (white, a thumb), chunky rounded boots with a thick sole, orange cuffs over the suit's ends
-        var gl = ellipsoid(Vec3(0.062, 0.072, 0.056), at: Vec3(0, -0.035, 0.004), rings: 14, segments: 28)
-        gl.append(ellipsoid(Vec3(0.024, 0.036, 0.024), at: Vec3(0, -0.03, 0.05), rings: 8, segments: 16),
-                  transform: float4x4(rotationAxis: Vec3(1, 0, 0), angle: -0.5))
-        parts[glove] = (tagged(gl, 0), gloveMat, false)
+        // gloves with five chubby fingers (four and a thumb, relaxed and a little curled) and soft boots with five toes
+        // (sculpted, pot_glove_*.bin / pot_boot_*.bin, left and right), orange cuffs over the suit's ends
+        func sculpted(_ name: String, tag: Float, fallback: MeshData) -> MeshData {
+            PotModelData.load(name)?.meshData(tag: tag) ?? fallback
+        }
+        let mitten = tagged(ellipsoid(Vec3(0.05, 0.07, 0.05), at: Vec3(0, -0.06, 0.004), rings: 14, segments: 28), 0)
+        parts[glove] = (sculpted("pot_glove_l", tag: 0, fallback: mitten), gloveMat, false)
+        parts[gloveR] = (sculpted("pot_glove_r", tag: 0, fallback: mitten), gloveMat, false)
         parts[cuff] = (MeshBuilder.torus(major: 0.07, minor: 0.02, majorSegments: 32, minorSegments: 10), orange, false)
-        var bt = ellipsoid(Vec3(0.088, 0.07, 0.135), at: Vec3(0, -0.045, 0.035), rings: 16, segments: 32)
-        bt.append(ellipsoid(Vec3(0.094, 0.026, 0.142), at: Vec3(0, -0.092, 0.035), rings: 8, segments: 32))
-        parts[boot] = (bt, bootMat, false)
+        let shoe = ellipsoid(Vec3(0.08, 0.06, 0.13), at: Vec3(0, -0.05, 0.035), rings: 16, segments: 32)
+        parts[boot] = (sculpted("pot_boot_l", tag: 0, fallback: shoe), bootMat, false)
+        parts[bootR] = (sculpted("pot_boot_r", tag: 0, fallback: shoe), bootMat, false)
 
         // chest control unit with status lights
         parts[chestBox] = (MeshBuilder.box(size: Vec3(0.16, 0.09, 0.05)), panel, false)
@@ -134,6 +167,11 @@ enum PotMesh {
             lt.append(ellipsoid(Vec3(0.01, 0.01, 0.006), at: Vec3(x, -0.012, 0.026), rings: 6, segments: 10))
         }
         parts[chestLights] = (lt, lights, false)
+        // helmet lamps: little round LED heads facing forward (+z) in an aluminium cup
+        var lp = MeshData()
+        lp.append(MeshBuilder.lathe([SIMD2(0.0, 0.03), SIMD2(0.022, 0.03), SIMD2(0.026, 0.0)], segments: 20, creaseDegrees: 40),
+                  transform: float4x4(rotationAxis: Vec3(1, 0, 0), angle: .pi / 2))
+        parts[lamp] = (lp, lampMat, false)
         return parts
     }
 }

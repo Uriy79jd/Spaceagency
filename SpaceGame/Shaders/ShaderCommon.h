@@ -909,6 +909,42 @@ inline float4 psWaveNormalHeight(float2 xz, constant float4* wv, int count, floa
     return float4(normalize(nrm), hgt);
 }
 
+/// Short wind waves (normals only), entries [first, first + 24) of the swell table (PlanetSurface.detailWaves).
+/// Returns the surface slope (dh/dx, dh/dz in world x, z) of the waves this pixel resolves (each fades out below ~2 px
+/// per wavelength) and, in z, the slope variance of the ones it cannot — which becomes the water's roughness, so the
+/// sea far away is a rough glittering surface (as it really is), never a mirror and never an aliased pattern.
+#define PS_DETAIL_WAVES 24
+inline float3 psDetailSlope(float2 xz, constant float4* wv, int first, float footprint) {
+    float2 sl = float2(0.0);
+    float lost = 0.0;
+    for (int i = 0; i < PS_DETAIL_WAVES; i++) {
+        float4 a = wv[2 * (first + i)], b = wv[2 * (first + i) + 1];
+        float kl = 6.2831853 / b.y;
+        float ka = kl * a.w;
+        float fw = smoothstep(2.0, 6.0, b.y / max(footprint, 1e-4));
+        lost += 0.5 * ka * ka * (1.0 - fw * fw);
+        if (fw <= 0.0) continue;
+        float th = dot(a.xy, xz) + a.z;
+        sl += (a.xy / kl) * (ka * fw * cos(th));
+    }
+    return float3(sl, lost);
+}
+
+/// Weather cells (PlanetSurface.stormField, same sines): 0 calm … 1 storm.
+inline float psStormField(float3 n) {
+    float s = 0.5 + 0.25 * sin(dot(n, float3(3.1, 1.7, -2.3)) * 9.0 + 1.3)
+            + 0.15 * sin(dot(n, float3(-1.9, 2.6, 0.8)) * 17.0 + 0.4)
+            + 0.1 * sin(dot(n, float3(0.7, -1.1, 2.9)) * 31.0 + 2.2);
+    return smoothstep(0.62, 0.84, s);
+}
+
+/// Swell height multiplier (PlanetSurface.seaState): sheltered shallows ≈ 0.45, open deep water 0.8, storms to 2.5.
+inline float psSeaState(float3 n, float floorH) {
+    float depth = max(-floorH, 0.0);
+    float open = (0.45 + 0.55 * smoothstep(2.0, 60.0, depth)) * smoothstep(0.1, 4.0, depth);   // flat at the waterline
+    return open * (0.8 + 1.7 * psStormField(n));
+}
+
 /// Ground cover round the TSR launch complex (pad-frame metres `lp` from the pad's vertical): 0 = bare compacted sand
 /// flat (inside / just round the fence, vehicle tracks), 1 = full coastal grass. The terrain paints the soil under the
 /// grass from it and the instanced grass grows from it, so the two always agree (no grass on painted sand, no bare

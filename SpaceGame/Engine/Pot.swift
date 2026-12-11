@@ -24,7 +24,18 @@ final class PotWalker {
     var heading = DVec3(0, 0, -1)       // unit, tangent to the ground: the way Pot faces
     var up = DVec3(0, 1, 0)             // local vertical (radial from the Earth's centre)
     var onGround = true
-    var underwater = false
+    var underwater = false              // his head under the sea surface (camera / underwater effects)
+    var inWater = false                 // standing, wading or floating in the sea
+    var swim = 0.0                      // smoothed 0 walking … 1 swimming (pose)
+    var jumpHeld = false                // Jump held (swims up)
+    var lastWake = 0.0
+    /// Water hits for the ripples on the sea (world point, Pot time, strength 0…1): read and cleared by the engine.
+    var splashes: [(DVec3, Double, Double)] = []
+    /// Footfalls since the engine last looked (world point under the planted boot, boot heading, side −1 / +1, how
+    /// hard: 1 a step, 1.6 a landing): boot prints and trampled grass. Read and cleared by the engine.
+    var footfalls: [(DVec3, DVec3, Double, Double)] = []
+    /// The wave clock the drawn sea runs on (FrameState.oceanTime), so he floats on the waves that are drawn.
+    static var waveClock = 0.0
     var gait = 0.0                      // walk-cycle phase (rad)
     var stride = 0.0                    // smoothed 0 idle … 1 walk … 2 run
     var jet = 0.0                       // smoothed jetpack throttle (flames)
@@ -42,6 +53,24 @@ final class PotWalker {
     static let runSpeed = 4.8
     static let flySpeed = 16.0
     static let gravity = 9.81
+
+    /// The beach seaward of the pad: a point on the sand ~4 m above the waterline (searched along the coast direction
+    /// on the real terrain function), and the way to the sea.
+    static func beachPoint() -> (feet: DVec3, seaward: DVec3) {
+        let ec = GameEngine.earthCentreWorld
+        let dir = simd_normalize(DVec3(0.45, 0, 0.893))          // PlanetSurface's beach direction (pad frame x, z)
+        var lastLand = 0.0
+        var d = 200.0
+        while d < 40_000 {
+            let p = LaunchPadSite.center + dir * d
+            let h = PlanetSurface.height(simd_normalize(p - ec))
+            if h < 0 { break }
+            lastLand = d
+            d += 2
+        }
+        let feet = LaunchPadSite.center + dir * max(lastLand - 4, 0)
+        return (feet, dir)
+    }
 
     /// Start: on the sand flats between the pad and the dunes, facing the tower and the rocket.
     static var startPoint: DVec3 { LaunchPadSite.center + DVec3(55, 0, 150) }
@@ -71,6 +100,8 @@ final class PotWalker {
     /// Pad collision boxes (Engine/GameEngine+PadSequence padImpingementSurfaces), pad frame. Filled on first use.
     static var padBoxes: [PotSolid] = []
     static var trench: (lo: DVec3, hi: DVec3)? = nil
+    /// Everything static he collides with (tower, mount, pad boxes, the site structures: PotColliders.swift).
+    static var allSolids: [PotSolid] = solids + siteSolids
 
     static func setPadSurfaces(_ surfaces: [ImpingementSurface]) {
         padBoxes = []
@@ -88,6 +119,7 @@ final class PotWalker {
                 break
             }
         }
+        allSolids = solids + padBoxes + siteSolids
     }
 
     /// Walkable surfaces of the tower stairs (pad frame): the highest stair / landing surface at (x, z) that is at or
@@ -132,7 +164,7 @@ final class PotWalker {
         let n = rel / max(r, 1)
         var best = PlanetSurface.surfaceRadius(n)
         let pl = p - LaunchPadSite.center
-        guard pl.x * pl.x + pl.z * pl.z < 400 * 400 else { return best }
+        guard pl.x * pl.x + pl.z * pl.z < 720 * 720 else { return best }
         // near the pad the ground is the flat deck plane (y = 0) with the flame trench cut out of it
         let feetY = pl.y + (feetR - r)
         let maxY = feetY + PotWalker.stepUp
@@ -145,7 +177,7 @@ final class PotWalker {
         }
         var y: Double? = nil
         func consider(_ v: Double) { if v <= maxY, y == nil || v > y! { y = v } }
-        for s in PotWalker.solids + PotWalker.padBoxes {
+        for s in PotWalker.allSolids + PotWalker.baySolids() {
             switch s {
             case let .box(lo, hi):
                 if pl.x >= lo.x && pl.x <= hi.x && pl.z >= lo.z && pl.z <= hi.z { consider(hi.y) }
@@ -165,12 +197,32 @@ final class PotWalker {
     /// Push Pot's body (a vertical capsule of radius `radius` from a step above the feet to the head) out of the
     /// solids, in the pad frame's horizontal plane.
     func resolveSolids(_ p: inout DVec3, feetY: Double) {
-        var pl = p - LaunchPadSite.center
-        guard pl.x * pl.x + pl.z * pl.z < 400 * 400 else { return }
-        let y0 = feetY + PotWalker.stepUp, y1 = feetY + PotWalker.height
         let R = PotWalker.radius
+        // tree trunks (wherever trees grow): below the crown he bumps into the trunk
+        let ec = GameEngine.earthCentreWorld
+        let n0 = simd_normalize(p - ec)
+        let agl = simd_length(p - ec) - PlanetSurface.surfaceRadius(n0)
+        for t in PotWalker.treeTrunks(near: p) where agl < t.w * 0.8 {
+            let dx = p.x - t.x, dz = p.z - t.y
+            let d = (dx * dx + dz * dz).squareRoot()
+            let minD = t.z + R
+            if d < minD {
+                if d > 1e-6 { p.x = t.x + dx / d * minD; p.z = t.y + dz / d * minD } else { p.x = t.x + minD }
+            }
+        }
+        var pl = p - LaunchPadSite.center
+        guard pl.x * pl.x + pl.z * pl.z < 720 * 720 else { return }
+        let y0 = feetY + PotWalker.stepUp, y1 = feetY + PotWalker.height
+        let near = (PotWalker.allSolids + PotWalker.baySolids()).filter { s in
+            switch s {
+            case let .box(lo, hi):
+                return pl.x > lo.x - 3 && pl.x < hi.x + 3 && pl.z > lo.z - 3 && pl.z < hi.z + 3
+            case let .cylinder(cx, cz, rad, _, _):
+                return abs(pl.x - cx) < rad + 3 && abs(pl.z - cz) < rad + 3
+            }
+        }
         for _ in 0..<2 {
-            for s in PotWalker.solids + PotWalker.padBoxes {
+            for s in near {
                 switch s {
                 case let .box(lo, hi):
                     guard y1 > lo.y && y0 < hi.y else { continue }
@@ -253,31 +305,55 @@ final class PotWalker {
             up = farUp
         }
         let alt: Double = min(altE, altM, simd_length(position - sun) - Renderer.sunRadius)
+        // water: over the sea the suit is buoyant — Pot floats with his chest out and bobs with the waves; holding Down
+        // swims him under, Jump / Jet swims him up; where his boots reach the bottom he wades
         let seaR = PlanetSurface.radius
-        underwater = realm == .earth && simd_length(position - ec) < seaR - 0.9 && PlanetSurface.surfaceRadius(up) < seaR
+        let overSea = realm == .earth && PlanetSurface.surfaceRadius(up) < seaR + 0.02
+        var surfR = seaR
+        if overSea { surfR += PlanetSurface.waveHeight(world: position, time: PotWalker.waveClock) }
+        let immersion: Double = overSea ? surfR - simd_length(position - ec) : -1     // feet below the water surface (m)
+        let wasInWater = inWater
+        inWater = immersion > 0.12
+        underwater = inWater && immersion > 1.25                                      // head under: camera effects
+        let sub = min(max(immersion / 1.3, 0), 1)                                    // share of him under water
+        if inWater && !wasInWater && simd_dot(velocity, up) < -1.5 { splashes.append((position, time, 1.0)) }   // jumped in
         let mag = min(simd_length(move), 1)
-        let flying = realm == .space || (!onGround && (jetOn || jet > 0.2))
+        let flying = realm == .space || (!onGround && !inWater && (jetOn || jet > 0.2))
         let boost = 16 + 0.25 * max(alt - 200, 0)
         var target: Double = mag < 0.85 ? PotWalker.walkSpeed * min(mag / 0.6, 1) * 1.15 : PotWalker.runSpeed
         if realm == .moon && onGround { target *= 0.8 }
         if flying { target = boost * mag }
-        if underwater { target *= 0.45 }
+        if inWater { target = onGround ? target * (1 - 0.6 * sub) : 1.35 * mag }       // wading … swimming
         let dir: DVec3 = mag > 1e-3 ? move / max(simd_length(move), 1e-6) : .zero
         let want = dir * target
         var vH = velocity - up * simd_dot(velocity, up)
         var vV = simd_dot(velocity, up)
-        let accel: Double = onGround ? (underwater ? 4 : (realm == .moon ? 5 : 11)) : (flying ? 3 : 1.2)
+        let accel: Double = inWater ? (onGround ? 4 : 2.2) : (onGround ? (realm == .moon ? 5 : 11) : (flying ? 3 : 1.2))
         vH += (want - vH) * min(1, accel * dt)
         // gravity: the Earth (and its air), the Moon, or none; the jetpack lifts at ~1.45 g on the Earth
         var g: Double = 0
-        if realm == .earth { g = underwater ? 1.4 : PotWalker.gravity }
+        if realm == .earth { g = PotWalker.gravity }
         if realm == .moon { g = 1.62 * pow(mR / max(mR + altM, mR), 2) }
-        let vMaxUp: Double = realm == .space ? boost : (underwater ? 3 : max(9, 0.2 * alt))
+        let vMaxUp: Double = realm == .space ? boost : max(9, 0.2 * alt)
         if realm == .space {
             // free flight: up / down thrust along the local vertical, a gentle stabiliser stops the drift
             let thrust: Double = (jetOn ? 1 : 0) - (down ? 1 : 0)
             vV += (thrust * boost - vV) * min(1, dt * 3)
             if thrust == 0 { vV *= exp(-dt * 1.5) }
+        } else if inWater {
+            // buoyancy against gravity: he settles where ~73 % of him is under (chest out); swimming strokes push him
+            // down or up; the water damps everything
+            var acc = g * (sub / 0.73 - 1)
+            if down { acc -= 7.5 }
+            if (jetOn || jumpHeld) && immersion > 0.9 { acc += 7.5 }
+            vV += acc * dt
+            vV *= exp(-dt * (0.6 + 2.4 * sub))
+            vH *= exp(-dt * 0.9 * sub)
+            // a little wake as he moves through the water at the surface
+            if simd_length(vH) > 0.4 && immersion < 1.6 && time - lastWake > 0.35 {
+                lastWake = time
+                splashes.append((position, time, min(simd_length(vH) / 2.5, 0.6)))
+            }
         } else {
             if jetOn {
                 vV += (max(g, 1.62) * 1.45 + (realm == .earth ? 0 : 1.5)) * dt - g * dt
@@ -287,7 +363,7 @@ final class PotWalker {
             } else {
                 vV -= g * dt
             }
-            if realm == .earth && !underwater {
+            if realm == .earth {
                 // air drag (terminal velocity ~55 m/s for a person; much higher in thin air up high)
                 let rho = exp(-max(altE, 0) / 8500)
                 let sp = simd_length(vH + up * vV)
@@ -295,9 +371,10 @@ final class PotWalker {
                 vV /= 1 + k; vH /= 1 + k
             }
         }
-        if underwater { vV *= exp(-dt * 1.6); vH *= exp(-dt * 0.8) }
-        if jump && onGround && realm != .space { vV = underwater ? 2.6 : (realm == .moon ? 3.2 : 4.4); onGround = false }
-        jet += ((jetOn || (realm == .space && (mag > 0.05 || down)) ? 1 : 0) - jet) * min(1, dt * 10)
+        if jump && onGround && realm != .space { vV = inWater ? 2.0 : (realm == .moon ? 3.2 : 4.4); onGround = false }
+        swim += ((inWater && !onGround ? 1 : 0) - swim) * min(1, dt * 4)
+        let jetDrive = (jetOn && !(inWater && immersion > 0.9)) || (realm == .space && (mag > 0.05 || down))
+        jet += ((jetDrive ? 1 : 0) - jet) * min(1, dt * 10)
         velocity = vH + up * vV
         var p = position + velocity * dt
         // ground / solids per realm
@@ -322,11 +399,20 @@ final class PotWalker {
         } else if realm == .moon, let m = moon {
             // the Moon's ground (Engine/MoonTerrain: craters, boulders), in its body frame so he turns with it
             let fr = MoonTerrain.frame(moon: m, earth: ec)
-            let local = fr.toBody(p - m)
-            let r = simd_length(local)
+            var local = fr.toBody(p - m)
+            var r = simd_length(local)
+            var support = r < mR + 3_000 ? MoonTerrain.supportRadius(local) : mR
+            if onGround && support - r > PotWalker.stepUp {
+                // a boulder face too tall to step onto: rock is solid — he stops against it (jump or jet over it)
+                let hor = p - position - up * simd_dot(p - position, up)
+                p -= hor
+                velocity = up * simd_dot(velocity, up)
+                local = fr.toBody(p - m)
+                r = simd_length(local)
+                support = r < mR + 3_000 ? MoonTerrain.supportRadius(local) : mR
+            }
             let nl = local / max(r, 1)
             n = fr.toWorld(nl)
-            let support = r < mR + 3_000 ? MoonTerrain.supportRadius(local) : mR
             if r <= support + 0.002 {
                 let rise = support - r
                 let newR = rise > 0.06 ? r + min(rise, dt * 3.0) : support
@@ -345,6 +431,7 @@ final class PotWalker {
             if dS < minS { p = sun + rs / max(dS, 1) * minS; velocity -= (rs / max(dS, 1)) * min(simd_dot(velocity, rs / max(dS, 1)), 0) }
             n = up
         }
+        let airBefore = air
         air = onGround ? 0 : air + dt
         position = p
         up = n
@@ -366,7 +453,22 @@ final class PotWalker {
         let st: Double = onGround ? min(sp / PotWalker.walkSpeed, 1) + max(0, (sp - PotWalker.walkSpeed) / (PotWalker.runSpeed - PotWalker.walkSpeed)) : 0
         stride += (min(st, 2) - stride) * min(1, dt * 8)
         let strideLen: Double = (0.62 + 0.55 * min(max(stride - 1, 0), 1)) * (realm == .moon ? 1.6 : 1)
+        let g0 = gait
         if onGround { gait += dt * sp / strideLen * Double.pi }
+        // footfalls: a boot comes down at the end of its forward swing (pose: left leg phase 0, right π), both on
+        // landing from a jump or a flight
+        if onGround && realm != .space && immersion < 0.6 {
+            let rgt = simd_normalize(simd_cross(n, heading))
+            if airBefore > 0.25 {
+                for side in [-1.0, 1.0] { footfalls.append((position + rgt * (side * 0.13), heading, side, 1.6)) }
+            } else if stride > 0.12 {
+                for (side, ph0) in [(-1.0, Double.pi / 2), (1.0, 1.5 * Double.pi)]
+                where floor((gait - ph0) / (2 * .pi)) > floor((g0 - ph0) / (2 * .pi)) {
+                    let reach = 0.05 + 0.1 * min(stride, 2)
+                    footfalls.append((position + rgt * (side * 0.13) + heading * reach, heading, side, 1))
+                }
+            }
+        }
         // blinking: every 2–6 s, a ~0.15 s close-and-open, sometimes a double blink
         if blinkT < 0 {
             nextBlink -= dt
@@ -402,7 +504,7 @@ final class PotWalker {
     /// Mesh id (Parts/PotMesh.swift) → model matrix (Pot's frame: x right, y up, z forward, origin between the feet).
     /// Pot's pose in his own frame (x right, y up, z forward, feet at the origin): the rigid parts (mesh id, matrix)
     /// and the suit's skin matrices (bone pose × inverse bind, Parts/PotModel.swift PotSkeleton).
-    func pose(firstPerson: Bool) -> (parts: [(Int, float4x4)], bones: [float4x4]) {
+    func pose(firstPerson: Bool) -> (parts: [(Int, float4x4)], bones: [float4x4], body: float4x4) {
         var out: [(Int, float4x4)] = []
         var pose = [float4x4](repeating: matrix_identity_float4x4, count: PotSkeleton.boneCount)
         let walk = Float(min(stride, 1))
@@ -413,7 +515,12 @@ final class PotWalker {
         let breathe: Float = 1 + 0.014 * sinf(Float(time) * 1.9)
         // a soft, bouncy waddle: the body bobs twice per stride, rocks side to side with each step, leans into a run
         let bob: Float = (0.028 * walk + 0.05 * run) * abs(cosf(ph)) - 0.02 * run
-        let lean: Float = 0.06 * walk + 0.16 * run + 0.25 * Float(jet) * (onGround ? 0 : 1)
+        // swimming: tipped forward into the water when moving (upright, treading water, when still)
+        let sw = Float(swim)
+        let tS = Float(time)
+        let hSpeed = Float(min(simd_length(velocity - up * simd_dot(velocity, up)) / 1.2, 1))
+        let lean: Float = (0.06 * walk + 0.16 * run + 0.25 * Float(jet) * (onGround ? 0 : 1)) * (1 - sw)
+            + sw * (0.2 + 1.05 * hSpeed)
         let rock: Float = 0.05 * walk * sinf(ph) * (1 - run * 0.6)
         let body = float4x4(translation: Vec3(0, bob, 0)) * float4x4(rotationAxis: Vec3(0, 0, 1), angle: rock)
             * float4x4(rotationAxis: Vec3(1, 0, 0), angle: lean)
@@ -427,39 +534,42 @@ final class PotWalker {
         // a slightly wide stance
         for (side, phase, ids) in [(Float(-1), Float(0), (1, 2)), (Float(1), Float.pi, (4, 5))] {
             let a = sinf(ph + phase)
-            let hip: Float = -swing * a - 0.9 * tuck
-            let knee: Float = (0.25 * walk + 0.75 * run) * max(0, sinf(ph + phase + 1.2)) + 0.05 + 1.3 * tuck
+            // swimming: a flutter kick (treading water: slower, wider)
+            let kick = sinf(tS * (3.5 + 3.0 * hSpeed) + phase)
+            let hip: Float = (-swing * a - 0.9 * tuck) * (1 - sw) + sw * (0.32 * kick - 0.15)
+            let knee: Float = ((0.25 * walk + 0.75 * run) * max(0, sinf(ph + phase + 1.2)) + 0.05 + 1.3 * tuck) * (1 - sw)
+                + sw * (0.45 + 0.3 * sinf(tS * (3.5 + 3.0 * hSpeed) + phase + 1.0))
             let thigh = body * T(side * 0.115, 0.58, 0) * Rz(side * 0.05) * Rx(hip)
             let shin = thigh * T(0, -0.24, 0) * Rx(knee)
             let foot = shin * T(0, -0.24, 0) * Rx(-knee * 0.6 - hip * 0.4)
             pose[ids.0] = thigh
             pose[ids.1] = shin
             out.append((PotMesh.cuff, shin * T(0, -0.195, 0)))
-            out.append((PotMesh.boot, foot))
+            out.append((side < 0 ? PotMesh.boot : PotMesh.bootR, foot))
         }
         // jetpack on the back hump, chest unit
         out.append((PotMesh.jetpack, body))
         out.append((PotMesh.chestBox, body * T(0, 0.80, 0.205)))
         out.append((PotMesh.chestLights, body * T(0, 0.80, 0.205)))
-        if jet > 0.02 {
-            let fl = Float(jet) * (0.85 + 0.15 * sinf(Float(time) * 63) * sinf(Float(time) * 41))
-            for side in [Float(-1), 1] {
-                out.append((PotMesh.flame, body * T(side * 0.12, 0.47, -0.31) * S(fl, fl * (0.9 + 0.3 * sinf(Float(time) * 37 + side)), fl)))
-            }
-        }
+        out.append((PotMesh.jetTanks, body))
+        out.append((PotMesh.nozzle, body))
+        // the exhaust itself is a real engine plume (Renderer plume path, GameEngine.potPlumes) from the nozzle exits
         // arms: held a little out from the round suit, swing opposite to the legs, elbows bend more when running,
         // spread while flying
         for (side, phase, ids) in [(Float(-1), Float.pi, (7, 8)), (Float(1), Float(0), (10, 11))] {
             let a = sinf(ph + phase)
-            let sh: Float = -swing * 0.8 * a
-            let out_: Float = 0.30 + 0.45 * Float(jet) * (onGround ? 0 : 1) + 0.02 * sinf(Float(time) * 1.9)
-            let elbow: Float = -(0.25 + 0.9 * run + 0.15 * walk)
+            // swimming: a crawl stroke when moving (arms reaching forward over the head in turn), sculling when still
+            let stroke = sinf(tS * (1.6 + 1.4 * hSpeed) + phase)
+            let sh: Float = (-swing * 0.8 * a) * (1 - sw) + sw * (hSpeed * (-1.6 + 1.5 * stroke) + (1 - hSpeed) * (-0.5 + 0.35 * stroke))
+            let out_: Float = (0.30 + 0.45 * Float(jet) * (onGround ? 0 : 1) + 0.02 * sinf(Float(time) * 1.9)) * (1 - sw)
+                + sw * (0.55 + 0.25 * (1 - hSpeed) * stroke)
+            let elbow: Float = -(0.25 + 0.9 * run + 0.15 * walk) * (1 - sw) + sw * (-0.5 - 0.35 * max(0, stroke))
             let upper = body * T(side * 0.265, 0.9, 0) * Rz(side * out_) * Rx(sh)
             let fore = upper * T(0, -0.22, 0) * Rx(elbow)
             pose[ids.0] = upper
             pose[ids.1] = fore
             out.append((PotMesh.cuff, fore * T(0, -0.185, 0)))
-            out.append((PotMesh.glove, fore * T(0, -0.215, 0)))
+            out.append((side < 0 ? PotMesh.glove : PotMesh.gloveR, fore * T(0, -0.215, 0)))
         }
         // head inside the helmet (hidden in first person: the camera sits there); a little nod with the steps
         if !firstPerson {
@@ -475,18 +585,20 @@ final class PotWalker {
                 out.append((PotMesh.eyelid, eye * Rx(lid)))
             }
             let helmet = body * T(0, 1.17, 0.02)
+            // helmet lamps on the neck ring, either side of his face (always-on LEDs, the lamp light in the dark)
+            for side in [Float(-1), 1] { out.append((PotMesh.lamp, body * T(side * 0.165, 1.03, 0.095) * Ry(side * 0.35))) }
             out.append((PotMesh.visor, helmet))
             out.append((PotMesh.glass, helmet))
         }
         out.append((PotMesh.suit, matrix_identity_float4x4))
         if firstPerson {
-            // the camera sits in his helmet: his own body would fill the bottom of the view as a white blur, so in
-            // first person only the jetpack's exhaust is drawn
-            out = out.filter { $0.0 == PotMesh.flame }
+            // the camera sits in his helmet: his own body would fill the bottom of the view as a white blur (the
+            // jetpack's plume is drawn by the plume path, so it still shows)
+            out = []
         }
         let inv = PotSkeleton.inverseBind
         let bones = (0..<PotSkeleton.boneCount).map { pose[$0] * inv[$0] }
-        return (out, bones)
+        return (out, bones, body)
     }
 
     /// Pot's frame (right, up, forward) as a rotation matrix.

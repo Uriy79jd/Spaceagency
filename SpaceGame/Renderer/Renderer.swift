@@ -66,6 +66,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     var treeShadowPipelines: [Int: MTLRenderPipelineState?] = [:]
     var cloudShellPipelines: [Int: MTLRenderPipelineState?] = [:]
     var underwaterPipeline: MTLRenderPipelineState?
+    var underwaterAbsorbPipeline: MTLRenderPipelineState?
+    var printPipeline: MTLRenderPipelineState?
     var potMeshes: [GPUMesh?] = []                // Pot's parts (Parts/PotMesh.swift), built on first use
     var potTwoSided: [Bool] = []
     var potSkin: PotSkin? = nil                     // CPU skinning of Pot's one-piece suit (Renderer+Pot)
@@ -410,6 +412,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.plumeLight1 = Vec4(fs.impingement + Vec3(0, 0.8, 0), 260 * bright * Float(pl.groundFactor))
         fu.plumeLight1Color = Vec4(1.0, 0.60, 0.62, 1)
         applyCrashLight(&fu, fs)                // a crash fire outshining the ground light takes its slot (Renderer+Crash)
+        if let lamp = fs.potLamp, lamp.w > fu.plumeLight1.w {   // Pot's helmet lamp (night, under water)
+            fu.plumeLight1 = lamp
+            fu.plumeLight1Color = Vec4(1.0, 0.95, 0.86, 1)
+        }
         fu.sky = Vec4(altKm, fs.vacuum ? 1 : 0, Float(fs.time.truncatingRemainder(dividingBy: 1000)), 1.0)
         // on the Moon there is no sky to light the shadows: only the sunlit dust round about (a dim fill) — shadows go
         // near black, as in every Apollo photograph
@@ -615,6 +621,11 @@ final class Renderer: NSObject, MTKViewDelegate {
                     let pixAng = 2 / max(proj.columns.1.y * Float(hdr.height), 1)
                     var op = PlanetOcean.params(camera: fs.cameraWorld, earthCentre: ec, time: fs.oceanTime, quality: quality,
                                                 pixelAngle: pixAng)
+                    if !fs.potRipples.isEmpty {
+                        var rp = Array(fs.potRipples.suffix(6))
+                        while rp.count < 6 { rp.append(.zero) }
+                        op.ripples = (rp[0], rp[1], rp[2], rp[3], rp[4], rp[5])
+                    }
                     var waveTable = PlanetOcean.waves(camera: fs.cameraWorld, time: fs.oceanTime)
                     let waveBytes = waveTable.count * MemoryLayout<SIMD4<Float>>.stride
                     oceanFrame = op
@@ -661,6 +672,11 @@ final class Renderer: NSObject, MTKViewDelegate {
                                        blast: Vec4(impW.x, impW.z, Float(pl.wallJetRadius), Float(pl.groundFactor) * Float(pl.active)),
                                        misc: Vec4(Float(fs.time.truncatingRemainder(dividingBy: 1000)), fs.wind.x, fs.wind.z, impW.y))
                 gpar.band = Vec4(0, 0, half * 0.55, half * 0.95)
+                // Pot treading the grass down (where he stands + his recent steps)
+                withUnsafeMutableBytes(of: &gpar.trample) { raw in
+                    let t = raw.bindMemory(to: Vec4.self)
+                    for i in 0..<min(fs.potTrample.count, t.count) { t[i] = fs.potTrample[i] }
+                }
                 // the sparse far layer: 4× the cell, wider tufts, handing over across the near layer's outer band
                 let farCell = cell * 4
                 let farN = Int(Float(n) * 0.9)
@@ -693,6 +709,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let nearHalf = Float(q.treeNear) * cell * 0.5
                 let farHalf = Float(q.treeFar) * cell * 0.5
                 let tmisc = Vec4(Float(fs.time.truncatingRemainder(dividingBy: 1000)), fs.wind.x, fs.wind.z, q.treeDensity)
+                PotWalker.treeDensity = q.treeDensity          // the trunks he bumps into are the ones drawn (PotColliders)
                 let tlod = Vec4(nearHalf * 0.55, nearHalf * 0.85, farHalf * 0.95, 0)
                 var near = TreeParams(grid: Vec4(c.x, c.y, cell, Float(q.treeNear)), misc: tmisc, lod: tlod)
                 var far = TreeParams(grid: Vec4(c.x, c.y, cell, Float(q.treeFar)), misc: tmisc, lod: tlod)
@@ -818,6 +835,29 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.endEncoding()
         }
 
+        // ---------- boot prints: deferred decals re-shading the ground under them (Shaders/Prints.metal) ----------
+        if !fs.potPrints.isEmpty, let pso = printPipeline {
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].texture = hdr
+            rp.colorAttachments[0].loadAction = .load
+            rp.colorAttachments[0].storeAction = .store
+            if let enc = cb.makeRenderCommandEncoder(descriptor: rp) {
+                var prints = Array(fs.potPrints.prefix(60))
+                enc.setRenderPipelineState(pso)
+                enc.setFrontFacing(.counterClockwise)
+                enc.setCullMode(.front)                    // back faces only: each pixel once, camera inside or not
+                enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                let len = MemoryLayout<PrintInstance>.stride * prints.count
+                enc.setVertexBytes(&prints, length: len, index: 2)
+                enc.setFragmentBytes(&prints, length: len, index: 2)
+                enc.setFragmentTexture(depth, index: 0)
+                enc.setFragmentTexture(shadowMap, index: 1)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36, instanceCount: prints.count)
+                enc.endEncoding()
+            }
+        }
+
         // ---------- under water: per-pixel absorption, glow and light shafts over the resolved image ----------
         if var op = oceanFrame, op.misc.x > 0.5, let wp = underwaterPipeline {
             let rp = MTLRenderPassDescriptor()
@@ -825,10 +865,16 @@ final class Renderer: NSObject, MTKViewDelegate {
             rp.colorAttachments[0].loadAction = .load
             rp.colorAttachments[0].storeAction = .store
             if let enc = cb.makeRenderCommandEncoder(descriptor: rp) {
-                enc.setRenderPipelineState(wp)
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setFragmentBytes(&op, length: MemoryLayout<OceanParams>.stride, index: 3)
+                var helmet = fs.potHelmet
+                enc.setFragmentBytes(&helmet, length: MemoryLayout<Vec4>.stride, index: 5)
                 enc.setFragmentTexture(depth, index: 0)
+                if let ap = underwaterAbsorbPipeline {             // per-colour absorption, then the scattered light
+                    enc.setRenderPipelineState(ap)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                }
+                enc.setRenderPipelineState(wp)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 enc.endEncoding()
             }
