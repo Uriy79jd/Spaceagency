@@ -100,7 +100,7 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
 
                 if ui.showHint && !ui.enginePlaced {
-                    Toast(text: "Drag the Raptor 3 from the tray onto the test stand")
+                    Toast(text: "Drag the " + ui.standEngine.name + " from the tray onto the test stand")
                         .padding(.top, topH)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .allowsHitTesting(false)
@@ -147,6 +147,8 @@ struct ContentView: View {
     @ViewBuilder private func rightPanel(maxHeight: CGFloat) -> some View {
         if ui.site == "pad" {
             TV1Panel(ui: ui, engine: controller.engine, maxHeight: maxHeight)
+        } else if ui.showStandPicker {
+            StandEnginePicker(ui: ui, engine: controller.engine, maxHeight: maxHeight - 40)
         } else if ui.engineSelected && ui.enginePlaced {
             EnginePanel(ui: ui, engine: controller.engine, maxHeight: maxHeight)
         } else {
@@ -205,7 +207,7 @@ struct BuildingCard: View {
         switch id {
         case "megabay": return ("Mega Bay", "Build and stack rockets", "ENTER BUILDER", "wrench.and.screwdriver.fill")
         case "tsrpad": return ("TSR launch pad", "Orbital launch site", "LAUNCH", "flame.fill")
-        default: return ("Vertical test stand", "Static-fire a Raptor", "TEST ENGINE", "bolt.fill")
+        default: return ("Vertical test stand", "Static-fire an engine", "TEST ENGINE", "bolt.fill")
         }
     }
     var body: some View {

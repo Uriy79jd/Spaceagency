@@ -207,6 +207,9 @@ final class GameEngine {
         if args.contains("-hangar") { outdoor = false }
         ui.outdoor = outdoor
         ui.site = outdoor ? "stand" : "hangar"
+        if !demoScreenshot, let raw = UserDefaults.standard.string(forKey: "standEngine"), let m = EngineModel(rawValue: raw) {
+            ui.standEngine = m
+        }
         configureImpingementSurfaces()
         frameCamera()
         if demoScreenshot {

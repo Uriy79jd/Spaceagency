@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-// Test-stand panels (right side): parts tray with the Raptor, the engine control card, telemetry. Same cards,
+// Test-stand panels (right side): parts tray with the picked engine (StandEnginePicker), the engine control card, telemetry. Same cards,
 // buttons, pills and type as the builder and the flight HUD (Theme.swift).
 
 struct PartsTray: View {
@@ -16,7 +16,7 @@ struct PartsTray: View {
                 CardTitle(text: "Engines")
                 if ui.enginePlaced {
                     VStack(alignment: .leading, spacing: 6 * s) {
-                        Text("Raptor 3 is on the stand").font(Theme.title(10 * s)).foregroundColor(Theme.ink)
+                        Text(ui.standEngine.name + " is on the stand").font(Theme.title(10 * s)).foregroundColor(Theme.ink)
                         Text("Tap the engine to open its controls.").font(Theme.body(8.5 * s)).foregroundColor(Theme.inkSoft)
                             .fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 6 * s) {
@@ -25,12 +25,17 @@ struct PartsTray: View {
                                 .disabled(ui.running || ui.starting)
                                 .opacity(ui.running || ui.starting ? Theme.dimmed : 1)
                         }
+                        SoftButton(title: "Swap engine", symbol: "arrow.triangle.2.circlepath") { ui.showStandPicker = true }
+                            .disabled(ui.running || ui.starting)
+                            .opacity(ui.running || ui.starting ? Theme.dimmed : 1)
                     }
                 } else {
                     VStack(spacing: 4 * s) {
-                        PartGlyph(kind: .engine, engine: .raptor3).frame(width: 46 * s, height: 56 * s)
-                        Text("RAPTOR 3").font(Theme.title(10 * s)).foregroundColor(Theme.ink)
-                        Text(GameSettings.force(EngineModel.raptor3.seaLevelThrust) + " sea level")
+                        PartGlyph(kind: .engine, engine: ui.standEngine).frame(width: 46 * s, height: 56 * s)
+                        Text(ui.standEngine.name.uppercased()).font(Theme.title(10 * s)).foregroundColor(Theme.ink)
+                        Text(ui.standEngine.vacuumOptimised
+                             ? GameSettings.force(ui.standEngine.vacuumThrust) + " vacuum"
+                             : GameSettings.force(ui.standEngine.seaLevelThrust) + " sea level")
                             .font(Theme.body(8 * s)).foregroundColor(Theme.inkSoft)
                     }
                     .frame(maxWidth: .infinity)
@@ -56,6 +61,7 @@ struct PartsTray: View {
                     .onTapGesture { Haptics.tap(); engine.quickPlace() }
                     Text(ui.dragging ? (ui.dragSnaps ? "Release to mount on the stand" : "Drag onto the test stand") : "Drag onto the stand, or tap to place")
                         .font(Theme.body(8 * s)).foregroundColor(Theme.inkSoft).fixedSize(horizontal: false, vertical: true)
+                    SoftButton(title: "Other engines", symbol: "list.bullet") { ui.showStandPicker = true }
                 }
             }
             .frame(width: UIMetrics.panelWidth * s, alignment: .leading)
@@ -76,7 +82,7 @@ struct EnginePanel: View {
         let busy = ui.running || ui.starting
         Card(padding: 8) {
             VStack(alignment: .leading, spacing: 6 * s) {
-                PartCardHeader(kind: .engine, engine: .raptor3, title: "Raptor 3", subtitle: ui.telemetry.phase.capitalized,
+                PartCardHeader(kind: .engine, engine: ui.standEngine, title: ui.standEngine.name, subtitle: ui.telemetry.phase.capitalized,
                                open: $open) { ui.engineSelected = false }
                 if open {
                     ScrollView(.vertical, showsIndicators: false) {

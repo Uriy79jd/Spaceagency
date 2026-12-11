@@ -257,6 +257,10 @@ struct TSRUIState: Equatable {
 /// SwiftUI-facing state. Updated by `GameEngine` at ~10 Hz (telemetry) or on events.
 final class GameUIModel: ObservableObject {
     @Published var enginePlaced = false
+    /// Engine the test stand fires (picked in StandEnginePicker; the tray drags this one onto the stand).
+    @Published var standEngine: EngineModel = .raptor3
+    /// Engine picker sheet over the stand (opened from the tray, or by Pot tapping the test stand building).
+    @Published var showStandPicker = false
     @Published var engineSelected = false
     @Published var running = false
     @Published var starting = false

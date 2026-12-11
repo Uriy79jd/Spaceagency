@@ -134,7 +134,7 @@ extension GameEngine {
 
     func placeEngine(at p: DVec3) {
         guard engineEntity == nil else { return }
-        let def = EngineModel.raptor3.def            // the same Raptor every vehicle flies (EngineLook.swift)
+        let def = ui.standEngine.def                 // the engine picked for the stand (StandEnginePicker)
         engineEntity = Entity(id: nextId, def: def, position: p)
         nextId += 1
         let s = RaptorSim(def: def)
@@ -144,6 +144,17 @@ extension GameEngine {
         ui.enginePlaced = true
         ui.showHint = false
         ui.engineSelected = true
+    }
+
+    /// Picks the stand engine. While nothing is firing, an engine already on the stand is swapped in place.
+    func setStandEngine(_ m: EngineModel) {
+        ui.standEngine = m
+        UserDefaults.standard.set(m.rawValue, forKey: "standEngine")
+        guard engineEntity != nil else { return }
+        if let s = sim, s.phase != .safed { return }
+        removeEngine()
+        placeEngine(at: mountPoint)
+        frameCamera()
     }
 
     func removeEngine() {

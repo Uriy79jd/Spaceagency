@@ -53,7 +53,7 @@ extension GameEngine {
         let (alt, vac) = GameUIModel.altitude(forSlider: ui.altitudeSlider)
         f.altitude = alt
         f.vacuum = vac
-        f.engineDef = engineEntity?.def ?? EngineModel.raptor3.def
+        f.engineDef = engineEntity?.def ?? ui.standEngine.def   // the drag ghost shows the picked engine
         // the Mega Bay stands on the McGregor site in every outdoor scene (cut away while building inside it)
         f.bay = BayState(origin: MegaBayMesh.center, height: Float(builder.bayHeight), cutaway: builderMode)
         if builderMode {
@@ -183,7 +183,8 @@ extension GameEngine {
             f.thrustFraction = Float(s.thrust / s.def.thrustSeaLevelN)
             f.vent = Float(s.vent)
             f.copper = Float(s.engineRich)
-            for i in 0..<2 {
+            // stand actuators are sized for the Raptor head; the other engines carry their own (or none)
+            for i in 0..<2 where GameEngine.engineModel(of: e.def) == .raptor3 {
                 let standEnd: DVec3 = e.position + simd_act(qBody, RaptorMesh.actuatorStandEnds[i]).double
                 let engLocal: Vec3 = simd_act(qBody, pivot + simd_act(qf, RaptorMesh.actuatorEngineEnds[i] - pivot))
                 let engEnd: DVec3 = e.position + engLocal.double
