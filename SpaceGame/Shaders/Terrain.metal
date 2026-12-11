@@ -205,10 +205,20 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
             flatSand *= 0.9 + 0.2 * vnoise2(lp * 7.0);
             float tracks = (1.0 - smoothstep(0.0, 1.2, abs(fract((lp.x + lp.y * 0.3) / 9.0) - 0.5) * 9.0 - 0.6)) * (1.0 - smoothstep(-5.0, 40.0, dFence)) * 0.12;
             flatSand *= 1.0 - tracks;
-            float3 scrubGreen = mix(float3(0.21, 0.27, 0.11), float3(0.30, 0.31, 0.16), dA.x);
-            alb = mix(alb, mix(flatSand, scrubGreen, clump * 0.85), flats);
-            rough = mix(rough, 0.9, flats);
-            bump = mix(bump, 0.75, flats);
+            // the ground under the grass (padGroundCover: the instanced blades grow from the same cover): a dense sward
+            // seen from above and afar — green-grey blades over dark soil with straw litter, the blades' own palette, so
+            // past the grass layers the field simply carries on
+            float cover = padGroundCover(lp);
+            float m1 = vnoise2(lp * 0.9), m2 = vnoise2(lp * 3.7 + 5.0), m3 = vnoise2(lp * 0.07 + 2.0);
+            float3 sward = mix(float3(0.16, 0.21, 0.085), float3(0.25, 0.29, 0.13), m1);
+            sward = mix(sward, float3(0.42, 0.38, 0.24), smoothstep(0.5, 0.85, m2) * 0.45);        // straw litter
+            sward = mix(sward, float3(0.11, 0.12, 0.07), smoothstep(0.62, 0.9, 1.0 - m2) * 0.35);  // dark soil gaps
+            sward *= (0.82 + 0.25 * dA.x) * mix(0.92, 1.08, m3);
+            float3 padAlb = mix(flatSand, sward, cover);
+            float padNear = 1.0 - smoothstep(900.0, 2600.0, length(lp));
+            alb = mix(alb, padAlb, max(flats, padNear));
+            rough = mix(rough, 0.92, max(flats, padNear));
+            bump = mix(bump, mix(0.75, 0.55, cover), max(flats, padNear));
         }
         // sand: the pad's dunes + beach, and a beach strip on every other coast
         float sandy = padW > 0.5 ? smoothstep(214.0, 232.0, xd) : 1.0 - smoothstep(1.5, 6.0, h + dA.x * 3.0);

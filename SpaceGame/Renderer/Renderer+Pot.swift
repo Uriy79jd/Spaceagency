@@ -1,6 +1,8 @@
-// Renderer+Pot.swift — draws Pot the explorer (Parts/PotMesh.swift meshes, posed by Engine/Pot.swift): the opaque
-// parts in the PBR pass (and the shadow pass), the helmet glass and the jetpack exhaust afterwards with blending.
-// Depends on: PotMesh, GPUMesh, drawMesh (Renderer+SceneDraw), pbrBlendPipeline (Renderer+Pipelines).
+// Renderer+Pot.swift — draws Pot the explorer (Parts/PotMesh.swift meshes, posed by Engine/Pot.swift): the skinned
+// one-piece suit (skinned on the CPU once per frame into one of three vertex buffers, so the GPU never reads a buffer
+// being rewritten) and the opaque rigid parts in the PBR pass (and the shadow pass), the helmet glass and the jetpack
+// exhaust afterwards with blending.
+// Depends on: PotMesh, PotModel (PotSkin), GPUMesh, drawMesh (Renderer+SceneDraw), pbrBlendPipeline (Renderer+Pipelines).
 
 import Metal
 import simd
@@ -13,15 +15,37 @@ extension Renderer {
             potMeshes.append(GPUMesh(device: device, data: data, material: mat, castsShadow: !blended))
             potTwoSided.append(twoSided)
         }
+        // the suit: three copies of its vertex buffer, rewritten in turn by the CPU skinning
+        if let model = PotMesh.suitModel {
+            potSkin = PotSkin(model)
+            let rest = PotMesh.build()[PotMesh.suit].0
+            potSuitFrames = (0..<3).compactMap { _ in GPUMesh(device: device, data: rest, material: PotMesh.suitMat) }
+        }
     }
 
     private func potBlended(_ id: Int) -> Bool { id == PotMesh.glass || id == PotMesh.flame }
+
+    /// The suit's mesh for this frame, skinned to the current pose (once per frame, shared by the shadow pass).
+    private func potSuitMesh(_ fs: FrameState) -> GPUMesh? {
+        guard let skin = potSkin, potSuitFrames.count == 3, fs.potBones.count == PotSkeleton.boneCount else {
+            return potMeshes.indices.contains(PotMesh.suit) ? potMeshes[PotMesh.suit] : nil
+        }
+        if potSkinnedFrame != frameIndex {
+            potSkinnedFrame = frameIndex
+            potSuitSlot = (potSuitSlot + 1) % 3
+            let m = potSuitFrames[potSuitSlot]
+            let ptr = m.vertexBuffer.contents().bindMemory(to: Vertex.self, capacity: skin.vertexCount)
+            skin.skin(fs.potBones, into: ptr)
+        }
+        return potSuitFrames[potSuitSlot]
+    }
 
     /// Opaque parts (main PBR pass and shadow pass).
     func drawPot(_ enc: MTLRenderCommandEncoder, fs: FrameState, shadowPass: Bool) {
         ensurePotMeshes()
         for (id, model) in fs.potParts where id >= 0 && id < potMeshes.count && !potBlended(id) {
-            guard let m = potMeshes[id] else { continue }
+            let mesh: GPUMesh? = id == PotMesh.suit ? potSuitMesh(fs) : potMeshes[id]
+            guard let m = mesh else { continue }
             let two = potTwoSided[id]
             if two && !shadowPass { enc.setCullMode(.none) }
             drawMesh(enc, m, model: model)

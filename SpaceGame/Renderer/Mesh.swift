@@ -36,6 +36,8 @@ enum MaterialKind: Float {
     case potSkin = 21           // Pot's scaly turtle skin
     case potGlass = 22          // helmet bubble: reflections only, alpha by Fresnel (blended pipeline)
     case potJet = 23            // jetpack exhaust: additive white gas with Mach diamonds (blended pipeline)
+    case moonGround = 24        // lunar regolith (Engine/MoonTerrain): grey dust, small craters, pebbles, footprints of light
+    case potEye = 25            // Pot's eye: white, amber iris, pupil, wet highlight (sphere around +z)
 }
 
 struct Material {

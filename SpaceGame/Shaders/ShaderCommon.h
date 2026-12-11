@@ -32,6 +32,8 @@ struct FrameUniforms {
     float4 sunCentre;        // xyz Sun centre, camera-relative (m); w radius (m)
     float4 moonCentre;       // xyz Moon centre, camera-relative (m); w radius (m, 0 = not drawn)
     float4 space;            // x pixel angle (rad / px), y Sun close-up (solar filter) 0..1, z Milky Way strength, w star gain
+    float4 ambient;          // rgb sky light for things lit without the environment map (smoke, vapour, spray, water): 1 = day,
+                             // ~0.001 on a moonless night (SkyClock.skyAmbient)
 };
 // Depth buffer convention: REVERSED-Z with an infinite far plane (1 = near, 0 = infinitely far / nothing drawn).
 
@@ -340,7 +342,7 @@ inline float3 starLayer(float3 d, float N, float density, float seed, float pixA
     float t = hash31(c + seed + 8.31);
     float3 col = blackbodyColor(3300.0 + 7700.0 * pow(t, 1.6));
     col = mix(float3(1.0), col / max(luminance(col), 0.05), 0.55);
-    return col * flux * g * 18.0;
+    return col * flux * g * 4.0;
 }
 
 /// The Milky Way: a ~±8° band round a great circle with a brighter, warmer bulge toward the galactic centre, patchy
@@ -367,8 +369,8 @@ inline float3 milkyWay(float3 d) {
 /// exposure opens up) so faint stars stay pin-points instead of blooming.
 inline float3 spaceBackground(float3 d, float pixAng, float milky, float starGain) {
     float pa = max(pixAng, 2e-4);
-    float3 c = starLayer(d, 70.0, 0.08, 1.7, pa, 3.4);
-    c += starLayer(d, 190.0, 0.06, 7.3, pa, 6.4);
+    float3 c = starLayer(d, 70.0, 0.08, 1.7, pa, 4.2);
+    c += starLayer(d, 190.0, 0.06, 7.3, pa, 7.0);
     c *= starGain;
     c += milkyWay(d) * 0.03 * milky;
     return c;
@@ -454,9 +456,75 @@ inline AerialOut computeAerial(float3 rel, float surfAltM, constant FrameUniform
     float muS = dot(upP, f.sunDir.xyz);
     float3 Ts = sunTransmittance(muS, hlo + 0.5 * min(dh, 4000.0), R);
     float steep = smoothstep(0.02, 0.3, dh / max(L, 1.0));
-    float K = mix(80.0, 14.0, steep);
-    o.L = K * (tR * phR + float3(tM * phM)) * (float3(1.0) - o.T) / max(tau, float3(1e-6)) * Ts;
+    float3 Lsteep = 14.0 * (tR * phR + float3(tM * phM)) * (float3(1.0) - o.T) / max(tau, float3(1e-6)) * Ts;
+    // near-horizontal paths in the lower air: the light scattered in can never be brighter than the sky just above
+    // the horizon in that direction (the limit of an endless path), so it is that sky radiance × (1 − T) per channel —
+    // far ground and sea turn the horizon's colour as they recede instead of washing out to a bright white veil, and
+    // the first few kilometres stay clear (a few % at 1 km)
+    float3 upC = f.earth.w > 0.0 ? f.earthUp.xyz : float3(0.0, 1.0, 0.0);
+    float sunSinC = dot(upC, f.sunDir.xyz);
+    float3 skyH = daylightSky(clamp(dot(v, upC), 0.03, 1.0), nu, sunSinC, camAlt / 1000.0);
+    float3 Lflat = skyH * (float3(1.0) - o.T);
+    o.L = mix(Lflat, Lsteep, steep);
     return o;
+}
+
+// ---------- cloud layers over the round Earth (Clouds.metal volumetrics + PBR.metal shell seen from space) ----------
+/// Where a ray from altitude `a` (m) with mu = cos(angle to the local vertical) reaches altitude `hgt` over a sphere of
+/// radius R: both roots (near, far), or (−1, −1) when it never does. Cancellation-free (Earth-sized R in float).
+inline float2 sphereRoots(float a, float mu, float R, float hgt) {
+    float Ra = R + a;
+    float b = Ra * mu;
+    float cc = (a - hgt) * (2.0 * R + a + hgt);
+    float D = b * b - cc;
+    if (D < 0.0) return float2(-1.0);
+    float q = -(b + (b >= 0.0 ? 1.0 : -1.0) * sqrt(D));
+    float r2 = abs(q) > 1e-6 ? cc / q : 0.0;
+    return float2(min(q, r2), max(q, r2));
+}
+
+/// The part [t0, t1] of the ray inside the spherical shell between altitudes hb and ht (cut at tMax).
+inline bool shellRange(float a, float mu, float R, float hb, float ht, float tMax, thread float& t0, thread float& t1) {
+    float2 rb = sphereRoots(a, mu, R, hb), rt = sphereRoots(a, mu, R, ht);
+    if (a > ht) {
+        if (rt.x <= 0.0) return false;                  // misses the layer, or it is behind
+        t0 = rt.x;
+        t1 = rb.x > 0.0 ? rb.x : rt.y;
+    } else if (a >= hb) {
+        t0 = 0.0;
+        t1 = rb.x > 0.0 ? rb.x : rt.y;                  // down into the base, else out through the top
+    } else {
+        if (rt.y <= 0.0) return false;
+        t0 = max(rb.y, 0.0); t1 = rt.y;                 // from below: out through the base, then the top
+    }
+    t1 = min(t1, tMax);
+    return t1 > t0;
+}
+
+/// Altitude of the point at distance t along a ray from altitude a (mu as above) — the Earth curving away included.
+inline float rayAltitude(float a, float mu, float R, float t) {
+    float Ra = R + a;
+    return a + t * (2.0 * Ra * mu + t) / (Ra + sqrt(Ra * Ra + 2.0 * Ra * t * mu + t * t));
+}
+
+/// Cumulus "weather": how much of the sky the fair-weather cumulus covers here, from the same global cloud systems the
+/// planet shows from orbit (earthCloudCover, Space.h). `base` = the site's coverage (0.42).
+inline float cumulusCoverage(float globalCover, float base) {
+    return clamp(base * (0.3 + 1.45 * globalCover), 0.0, 0.9);
+}
+
+/// Base shape of the cumulus slab at world xz (wind drift included) and relative height hN (0 base … 1 top) — exactly
+/// slabDensity's kind 0 before the detail erosion, so the shell seen from space shows the same clouds.
+inline float cumulusBaseDensity(float2 xz, float hN, float cov, float2 drift, texture3d<float> bt) {
+    constexpr sampler s(filter::linear, address::repeat);
+    float g = smoothstep(0.0, 0.07, hN) * smoothstep(1.0, 0.35, hN);
+    float2 q = xz + drift;
+    float y = 1500.0 + hN * 1400.0;
+    float4 n = bt.sample(s, float3(q.x / 9000.0, y / 6000.0, q.y / 9000.0));
+    float lowF = n.g;
+    float base = (n.r + 1.0 - lowF) / (2.0 - lowF);
+    base = clamp((base - 0.70) * (1.0 / 0.24), 0.0, 1.0);
+    return clamp((base * g - (1.0 - cov)) / max(cov, 0.05), 0.0, 1.0) * cov;
 }
 
 inline float3 aerialPerspective(float3 col, float3 rel, float surfAltM, constant FrameUniforms& f) {
@@ -839,6 +907,20 @@ inline float4 psWaveNormalHeight(float2 xz, constant float4* wv, int count, floa
     float br = 0.5 + 0.55 * sin(th3 - th7 + 1.3) * sin(th9 + 2.0 * th5) + 0.35 * sin(th7 + th9 * 1.0 - 0.7);
     extra = float3(1.0 - slopeKept / max(slopeAll, 1e-6), fold, clamp(br, 0.0, 1.0));
     return float4(normalize(nrm), hgt);
+}
+
+/// Ground cover round the TSR launch complex (pad-frame metres `lp` from the pad's vertical): 0 = bare compacted sand
+/// flat (inside / just round the fence, vehicle tracks), 1 = full coastal grass. The terrain paints the soil under the
+/// grass from it and the instanced grass grows from it, so the two always agree (no grass on painted sand, no bare
+/// painted grass under nothing).
+inline float padGroundCover(float2 lp) {
+    float2 dq = abs(lp - float2(29.0, -4.0)) - float2(129.0, 58.0);
+    float dFence = length(max(dq, 0.0)) + min(max(dq.x, dq.y), 0.0);
+    float nA = vnoise2(lp * 0.11), nM = vnoise2(lp * (1.0 / 256.0) + 3.7);
+    float flats = 1.0 - smoothstep(40.0, 190.0, dFence + (nA - 0.5) * 70.0 + (nM - 0.5) * 90.0);
+    float clump = smoothstep(0.50, 0.64, fbm2(lp * 0.045, 3) + nA * 0.25 - 0.08) * smoothstep(-20.0, 60.0, dFence);
+    float patchy = 0.55 + 0.45 * smoothstep(0.25, 0.6, fbm2(lp * 0.021 + 11.0, 2));   // thinner and thicker swards
+    return mix(patchy, clump, flats);
 }
 
 // ---------- nature ground: one height source for trees / grass (mirrors NatureGround in ShaderTypes.swift) ----------

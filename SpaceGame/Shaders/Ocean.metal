@@ -20,6 +20,7 @@ struct OceanParams {
     float4 grid;     // x near-grid radius L (0 = off), y rings, z segments, w displacement fade start (fraction of L)
     float4 wave;     // x pixel angle (rad per px), y wave count, z wave time (s), w camera altitude above the datum (signed m)
     float4 misc;     // x under water, y wave-normal fade distance (m), z wave amplitude scale, w camera depth below the surface (m)
+    float4 ring;     // x inner radius of this grid draw (0 = near grid), y / z keep horizontal distance in [y, z), w far grid radius
 };
 
 struct OceanVOut {
@@ -69,19 +70,21 @@ vertex OceanVOut oceanGridVertex(uint vid [[vertex_id]],
     uint S = uint(op.grid.z);
     float ring = float(vid / S) / rings;
     float ang = float(vid % S) * (2.0 * M_PI_F / float(S));
-    float r = L * ring * ring;                           // quadratic spacing: dense under the camera
+    float r0 = op.ring.x;                                // far grid: starts at the near grid's edge
+    float r = r0 + (L - r0) * ring * ring;               // quadratic spacing: dense under the camera
     float2 local = r * float2(cos(ang), sin(ang));
     float3 up = f.earthUp.xyz;
     float3 t1, t2;
     oceanFrame(up, t1, t2);
     float R = f.earth.w;
     float3 foot = -up * op.wave.w;                       // sea-level point under the camera (signed altitude)
-    float3 wp = foot + t1 * local.x + t2 * local.y - up * (r * r / (2.0 * R));   // sphere drop (exact enough for r ≤ 12 km)
+    float3 wp = foot + t1 * local.x + t2 * local.y - up * (r * r / (R + sqrt(max(R * R - r * r, 0.0))));   // sphere drop (exact)
     float2 xz = wp.xz;
     float h = psHeight(normalize(wp - f.earth.xyz));
     // local mesh spacing (radial 2 L t / rings, azimuthal 2 pi r / S): shorter waves go to the per-pixel normals
-    float spacing = max(max(2.0 * L * ring / rings, r * (2.0 * M_PI_F / float(S))), 0.25);
+    float spacing = max(max(2.0 * (L - r0) * ring / rings, r * (2.0 * M_PI_F / float(S))), 0.25);
     float fade = (1.0 - smoothstep(op.grid.w * L, 0.92 * L, r)) * smoothstep(0.1, 4.0, -h) * op.misc.z;
+    if (r0 > 0.0) fade = 0.0;                            // far grid: flat (waves only as normals)
     float3 dsp = psWaveDisplacement(xz, wv, int(op.wave.y), spacing) * fade;
     wp += t1 * dsp.x + up * dsp.y + t2 * dsp.z;
     OceanVOut o;
@@ -101,12 +104,11 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     float3 wp = in.worldPos;
     float L = op.grid.x;
     if (L > 0.0) {
-        // near grid vs far patches: split at 0.995 L (horizontal distance from the camera foot), never both
+        // near grid / far grid / patches: each keeps its own band of horizontal distance from the camera foot
         float3 up0 = f.earthUp.xyz;
         float3 rel = wp + up0 * op.wave.w;
         float hr = length(rel - up0 * dot(rel, up0));
-        bool inside = hr < 0.995 * L;
-        if ((in.nearGrid > 0.5) != inside) discard_fragment();
+        if (hr < op.ring.y || hr >= op.ring.z) discard_fragment();
     }
 
     float3 up = normalize(wp - f.earth.xyz);             // local vertical at the fragment
@@ -189,6 +191,14 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
 
     float3 rgb = skyR * F + glint + inscatter * (1.0 - F) * (1.0 - T);
     float alpha = 1.0 - (1.0 - F) * T;
+    // light through the wave crests: looking toward the sun, the thin upper part of each wave glows blue-green
+    // (sunlight scattered forward inside the water), strongest on the crests and on the faces turned to the viewer
+    {
+        float back = pow(clamp(dot(-V, s) * 0.5 + 0.5, 0.0, 1.0), 4.0);
+        float crest = clamp(0.35 + waveY * 0.55, 0.0, 1.6) * clamp(dot(N, V) * 1.4, 0.0, 1.0);
+        float3 sss = float3(0.02, 0.21, 0.17) * sunE * max(muS, 0.0) * (0.06 + 0.5 * back) * crest * (1.0 - F) * shore;
+        rgb += sss * smoothstep(-0.02, 0.05, muS);
+    }
 
     // foam: crisp swash line at the waterline + surf bands running up the beach (depth contours of the 1:75 beach,
     // ~45 m apart, moving shoreward), whitecaps where the Gerstner crests fold; broken up by the swell's own phases
@@ -280,7 +290,7 @@ fragment float4 underwaterFragment(FSQOut in [[stage_in]],
     // daylight reaching the camera's depth (sun + sky through the surface), refracted sun direction in the water
     float3 sunW = f.sunDir.xyz;
     float muS = max(dot(sunW, up), 0.0);
-    float3 E = f.lightColor.rgb * f.lightDir.w * (0.25 + 0.75 * muS) + float3(0.25, 0.32, 0.40) * f.sky.w;
+    float3 E = f.lightColor.rgb * f.lightDir.w * (0.25 + 0.75 * muS) + float3(0.25, 0.32, 0.40) * f.sky.w * f.ambient.rgb;
     float3 Ed = E * exp(-sigma * camDepth);
     float3 Lw = normalize(refract(-sunW, up, 1.0 / 1.333));     // light travelling down in the water
     float toLight = max(dot(d, -Lw), 0.0);

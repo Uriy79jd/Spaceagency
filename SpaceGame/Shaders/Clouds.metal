@@ -1,4 +1,5 @@
 #include "ShaderCommon.h"
+#include "Space.h"
 
 // Volumetric clouds at real altitudes, adapted from Ren's Glass Weather sky (branch glass-weather,
 // Sky/Shaders.metal: Nubis-style slab, Perlin-Worley base shape eroded by Worley detail, Beer–Lambert with a
@@ -23,10 +24,12 @@ inline float hgPhase(float c, float g) {
 }
 
 // Density of one slab at world point p. kind 0 cumulus, 1 altocumulus.
-inline float slabDensity(float3 p, int kind, float cover, float2 drift,
+// p: world point (xz place the noise), hy: its altitude above the round Earth (m).
+inline float slabDensity(float3 p, float hy, int kind, float cover, float2 drift,
                          texture3d<float> bt, texture3d<float> dt, bool full) {
     float hb = kind == 0 ? 1500.0 : 4200.0;
     float ht = kind == 0 ? 2900.0 : 5000.0;
+    p.y = hy;
     float h = (p.y - hb) / (ht - hb);
     if (h <= 0.0 || h >= 1.0) return 0.0;
     // cumulus: flat base, rounded narrowing top; alto: thin layer
@@ -99,10 +102,27 @@ fragment float4 cloudFragment(FSQOut in [[stage_in]],
     int N = int(c.p.z);
     int NL = int(c.p.w);
     float sig = 0.0065;
+    // the layers sit at real altitudes over the ROUND Earth (far downrange the sea is tens of km below the pad's
+    // horizontal plane); without a planet: a sphere of Earth's radius under the flat site
+    bool planet = f.earth.w > 0.0;
+    float Re = planet ? f.earth.w : 6371000.0;
+    float3 upC = planet ? f.earthUp.xyz : float3(0.0, 1.0, 0.0);
+    float aC = planet ? f.earthUp.w : cam.y;
+    float muC = dot(rd, upC);
+    float LdUp = dot(Ld, upC);
+    // the weather here: the global cloud systems seen from orbit decide how much cumulus there is (sampled where the
+    // ray meets the cumulus layer, so a front in the distance is cloudier than the clear patch overhead)
+    {
+        float2 rr = sphereRoots(aC, muC, Re, 2200.0);
+        float tW = aC < 2200.0 ? max(rr.y, 0.0) : max(rr.x, 0.0);
+        tW = min(tW, tMax);
+        float3 nW = planet ? normalize(rd * tW - f.earth.xyz) : normalize(float3(cam.x + rd.x * tW, Re, cam.z + rd.z * tW));
+        cover = cumulusCoverage(earthCloudCover(nW, 4e-3), cover);
+    }
     for (int k = 0; k < 2; k++) {
         float hb = k == 0 ? 1500.0 : 4200.0, ht = k == 0 ? 2900.0 : 5000.0;
         float t0, t1;
-        if (!slabRange(cam.y, rd.y, hb, ht, tMax, t0, t1)) continue;
+        if (!shellRange(aC, muC, Re, hb, ht, tMax, t0, t1)) continue;
         t1 = min(t1, t0 + (k == 0 ? 22000.0 : 30000.0));
         int n = k == 0 ? N : max(N / 3, 6);
         float dtS = (t1 - t0) / float(n);
@@ -110,9 +130,10 @@ fragment float4 cloudFragment(FSQOut in [[stage_in]],
             if (i >= n || T < 0.02) break;
             float tt = t0 + (float(i) + jit) * dtS;
             float3 p = cam + rd * tt;
-            float dc = slabDensity(p, k, cover, drift, bt, dt, false);
+            float hy = rayAltitude(aC, muC, Re, tt);
+            float dc = slabDensity(p, hy, k, cover, drift, bt, dt, false);
             if (dc <= 0.001) continue;
-            float d = slabDensity(p, k, cover, drift, bt, dt, true);
+            float d = slabDensity(p, hy, k, cover, drift, bt, dt, true);
             if (d <= 0.001) continue;
             if (tFirst < 0.0) tFirst = tt;
             // short light march toward the sun
@@ -120,13 +141,14 @@ fragment float4 cloudFragment(FSQOut in [[stage_in]],
             float ls = (ht - hb) * 0.09;
             for (int j = 0; j < 4; j++) {
                 if (j >= NL) break;
-                od += slabDensity(p + Ld * (ls * (float(j) + 0.5)), k, cover, drift, bt, dt, false) * ls;
+                float sj = ls * (float(j) + 0.5);
+                od += slabDensity(p + Ld * sj, hy + LdUp * sj, k, cover, drift, bt, dt, false) * ls;
                 ls *= 1.8;
             }
             float beer = exp(-od * sig);
             float ms = max(beer, exp(-od * sig * 0.3) * 0.4);
             float powder = 1.0 - exp(-d * 2.6);
-            float hN = clamp((p.y - hb) / (ht - hb), 0.0, 1.0);
+            float hN = clamp((hy - hb) / (ht - hb), 0.0, 1.0);
             float3 direct = sunL * ms * ph * mix(0.5, 1.0, powder);
             float3 amb = mix(skyHz * 0.55, skyUp * 0.95, hN);
             float st = exp(-d * sig * dtS);
@@ -135,14 +157,15 @@ fragment float4 cloudFragment(FSQOut in [[stage_in]],
         }
     }
     // cirrus sheet at 9 km (2-D, fibrous, thin)
-    if (rd.y * (9000.0 - cam.y) > 0.0) {
-        float tc = (9000.0 - cam.y) / rd.y;
+    float2 rc9 = sphereRoots(aC, muC, Re, 9000.0);
+    float tc = aC < 9000.0 ? rc9.y : rc9.x;
+    if (tc > 0.0) {
         if (tc < tMax && tc < 90000.0) {
             float2 pc = cam.xz + rd.xz * tc + drift * 1.4;
             float n1 = bt.sample(kCloudS, float3(pc.x * (1.0 / 60000.0), 0.41, pc.y * (1.0 / 9000.0))).g;
             float n2 = dt.sample(kCloudS, float3(pc.x * (1.0 / 14000.0), 0.73, pc.y * (1.0 / 1400.0))).r;
             float ci = smoothstep(0.42, 0.8, n1) * (0.45 + 0.55 * n2) * cover * 0.8;
-            ci *= smoothstep(0.0, 0.06, abs(rd.y));
+            ci *= smoothstep(0.0, 0.06, abs(muC));
             float3 cc = sunL * 0.6 * min(ph, 3.0) + skyUp * 0.7;
             Ls += T * cc * ci;
             T *= 1.0 - ci;

@@ -187,8 +187,22 @@ extension GameEngine {
         guard explore != nil else { return }
         let moonNow = moonWorld()
         if let m = moonNow, let last = lastMoonWorld {
-            // near the Moon (on it, or within ~60,000 km) Pot moves with it round the Earth
-            if simd_length(pot.position - m) < 6.0e7 { pot.position += m - last }
+            // near the Moon (on it, or within ~60,000 km) Pot moves with it round the Earth; close to it he also turns
+            // with it (in the Earth-fixed render frame its body turns once a day: ~130 m/s at the surface — standing
+            // still on the ground must mean standing still on the craters)
+            if simd_length(pot.position - m) < 6.0e7 {
+                if simd_length(pot.position - last) < MoonTerrain.R + 60_000 {
+                    let ec = GameEngine.earthCentreWorld
+                    let f0 = MoonTerrain.frame(moon: last, earth: ec), f1 = MoonTerrain.frame(moon: m, earth: ec)
+                    func carry(_ v: DVec3) -> DVec3 { f1.toWorld(f0.toBody(v)) }
+                    pot.position = m + carry(pot.position - last)
+                    pot.velocity = carry(pot.velocity)
+                    pot.heading = carry(pot.heading)
+                    pot.up = carry(pot.up)
+                } else {
+                    pot.position += m - last
+                }
+            }
         }
         lastMoonWorld = moonNow
         if potHoverDemo, pot.realm == .earth {
@@ -213,10 +227,24 @@ extension GameEngine {
     func exploreFrame(into f: inout FrameState, cam: DVec3) {
         guard explore != nil else { return }
         let base = float4x4(translation: (pot.position - cam).float) * pot.basis
-        f.potParts = pot.pose(firstPerson: potFirstPerson).map { ($0.0, base * $0.1) }
+        let pp = pot.pose(firstPerson: potFirstPerson)
+        f.potParts = pp.parts.map { ($0.0, base * $0.1) }
+        f.potBones = pp.bones
         f.orbitLine = []
         f.orbitLineRanges = []
         f.steeringRings = []
+        f.moonSurface = nil
+        if pot.realm == .moon, let mc = lastMoonWorld {
+            let fr = MoonTerrain.frame(moon: mc, earth: GameEngine.earthCentreWorld)
+            f.moonSurface = MoonSurfaceFrame(centre: mc, frame: fr, focus: fr.toBody(pot.position - mc))
+            let c = pot.position + pot.up * 0.8
+            f.shadowCenter = c.float
+            f.shadowCenterWorld = c
+            f.shadowExtent = 22
+            let p = pot.position - mc
+            f.vehicleKey = SIMD4<Float>(Float((p.x * 40).rounded()), Float((p.y * 40).rounded()), Float((p.z * 40).rounded()),
+                                        Float((pot.time * 30).rounded()))
+        }
         if pot.realm == .earth {
             let c = pot.position + pot.up * 0.8
             f.shadowCenter = c.float
@@ -269,7 +297,9 @@ extension GameEngine {
     func applySky(into f: inout FrameState, cam: DVec3) {
         let sunD = SkyClock.sunDirection(hours: timeOfDay)
         var moonDir: DVec3? = nil
-        if let mw = moonWorld() {
+        if let mw = (explore != nil ? lastMoonWorld : nil) ?? moonWorld() {
+            // exploring: the Moon exactly where Pot's last step had it (render interpolation shifts the sim clock, and
+            // in the Earth-fixed render frame the Moon sweeps ~28 km/s — Pot would end up inside it)
             f.moonCentre = mw
             moonDir = simd_normalize(mw - LaunchPadSite.center)
         }

@@ -37,6 +37,29 @@ enum SkyClock {
         var night: Double             // 0 day … 1 full night (stars, exposure)
     }
 
+    /// Diffuse skylight relative to a clear day (horizontal illuminance from the sky dome: ~20 klux with the Sun high,
+    /// ~400 lux at sunset, ~3 lux at the end of civil twilight, ~0.01 lux at the end of nautical twilight, then
+    /// airglow + starlight), plus the Moon's share at night, fading to almost nothing above the air. Bluish once the
+    /// Sun is down. Used for smoke, vapour, spray and water, which are not lit through the environment map.
+    static func skyAmbient(sunSin s: Double, moonIntensity: Double, altitude: Double) -> SIMD3<Double> {
+        let e = asin(max(-1, min(1, s))) * 180 / Double.pi
+        let table: [(Double, Double)] = [(-18, -3.7), (-12, -3.4), (-6, -2.2), (-3, -1.5), (0, -0.92), (5, -0.46), (20, -0.12), (45, 0)]
+        var lg = table.first!.1
+        if e >= table.last!.0 { lg = table.last!.1 } else if e > table.first!.0 {
+            for i in 1..<table.count where e <= table[i].0 {
+                let (e0, l0) = table[i - 1], (e1, l1) = table[i]
+                lg = l0 + (l1 - l0) * (e - e0) / (e1 - e0)
+                break
+            }
+        }
+        let sky = pow(10, lg)
+        let moon = moonIntensity / 4.6 * 0.3
+        let dusk = 1 - smoothstepd(-0.05, 0.12, s)
+        let tint = SIMD3<Double>(1, 1, 1) * (1 - dusk) + SIMD3<Double>(0.72, 0.84, 1.18) * dusk
+        let air = max(exp(-max(altitude, 0) / 12_000), 0.02)
+        return tint * (sky + moon) * air
+    }
+
     /// Kasten–Young relative air mass for a sine of elevation (1 at the zenith, ~38 at the horizon).
     static func airMass(_ s: Double) -> Double {
         let c = min(max(s, 0), 1)

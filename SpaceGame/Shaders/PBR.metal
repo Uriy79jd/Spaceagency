@@ -609,76 +609,138 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         m.albedo = mix(m.albedo, float3(0.06, 0.05, 0.045), hot * 0.6);
         h += (streak - 0.5) * 0.001;
     } else if (kind == 19) {
-        // ---- Pot's pressure suit: woven white fabric, sewn seams in bands, soft folds, a little dust low down ----
-        float3 lp = in.localPos;
-        float weave = vnoise3(lp * float3(900.0, 900.0, 900.0)) - 0.5;
-        float folds = fbm3(lp * float3(7.0, 11.0, 7.0) + 2.0, 3) - 0.5;
-        float band = abs(fract(lp.y * 9.0 + 0.5 * vnoise3(lp * 3.0)) - 0.5);
-        float seam = 1.0 - smoothstep(0.0, 0.035, band);
-        m.albedo *= 0.94 + 0.08 * folds - 0.10 * seam;
+        // ---- Pot's soft pressure suit (sculpted and skinned: the pattern lives in the rest pose, uv.xyz when tagged
+        //      2, so it moves with the fabric): woven white fabric, soft folds, a belt seam, and on the back hump that
+        //      covers his shell the scutes of the shell quilted into the suit as puffy stitched hexagons ----
+        float3 lp = in.uv.w > 1.5 ? in.uv.xyz : in.localPos;
+        float weave = vnoise3(lp * 900.0) - 0.5;
+        float folds = fbm3(lp * float3(9.0, 13.0, 9.0) + 2.0, 3) - 0.5;
+        float seam = 0.0;
+        float3 tint = float3(1.0);
+        if (in.uv.w > 1.5) {
+            seam = max(seam, 1.0 - smoothstep(0.0025, 0.006, abs(lp.y - 0.475)));               // belt seam
+            float back = smoothstep(-0.03, -0.12, lp.z) * smoothstep(0.46, 0.54, lp.y) * (1.0 - smoothstep(1.0, 1.05, lp.y));
+            if (back > 0.01) {
+                float2 q = float2(lp.x, lp.y - 0.77) / 0.105;
+                const float2 hs = float2(1.0, 1.7320508);
+                float2 ga = q - hs * floor(q / hs + 0.5);
+                float2 gb = (q - hs * 0.5) - hs * floor((q - hs * 0.5) / hs + 0.5);
+                float2 g = dot(ga, ga) < dot(gb, gb) ? ga : gb;
+                float2 ag = abs(g);
+                float hexD = max(dot(ag, float2(0.5, 0.8660254)), ag.x);
+                float edge = 0.5 - hexD;                                                   // 0 on the stitch line
+                float stitch = (1.0 - smoothstep(0.0, 0.05, edge)) * back;
+                seam = max(seam, stitch);
+                h += smoothstep(0.0, 0.3, edge) * 0.006 * back;                            // each scute puffs out
+                tint = mix(tint, float3(0.93, 0.95, 0.97), back * 0.6);
+            }
+            // a little dust low on the legs
+            tint *= mix(float3(1.0), float3(0.82, 0.79, 0.74), (1.0 - smoothstep(0.08, 0.3, lp.y)) * 0.6);
+        }
+        m.albedo *= tint * (0.95 + 0.07 * folds - 0.14 * seam);
         m.rough = clamp(m.rough + 0.08 * weave, 0.5, 0.95);
-        h += folds * 0.006 + weave * 0.0002 - seam * 0.0012;
-    } else if (kind == 20) {
-        // ---- Pot's shell: scutes (cellular plates) with dark sutures, concentric growth rings, olive-brown with
-        //      lighter amber centres, waxy sheen ----
-        float3 lp = in.localPos;
-        float3 q = lp * float3(7.5, 6.5, 9.0);
-        float3 qi = floor(q), qf = fract(q);
-        float f1 = 8.0, f2 = 8.0;
-        float3 cellC = float3(0.0);
-        for (int z = -1; z <= 1; z++) {
-            for (int y = -1; y <= 1; y++) {
-                for (int x = -1; x <= 1; x++) {
-                    float3 g = float3(float(x), float(y), float(z));
-                    float3 o = float3(hash31(qi + g), hash31(qi + g + 19.19), hash31(qi + g + 47.47)) * 0.8 + 0.1;
-                    float3 r = g + o - qf;
-                    float dd = dot(r, r);
-                    if (dd < f1) { f2 = f1; f1 = dd; cellC = qi + g; } else if (dd < f2) { f2 = dd; }
-                }
-            }
-        }
-        f1 = sqrt(f1); f2 = sqrt(f2);
-        float edge = f2 - f1;
-        float suture = 1.0 - smoothstep(0.02, 0.09, edge);
-        float rings = 0.5 + 0.5 * sin(edge * 55.0);
-        float cellTone = hash31(cellC + 3.7);
-        float3 dark = float3(0.10, 0.09, 0.045), olive = float3(0.24, 0.21, 0.09), amber = float3(0.42, 0.32, 0.12);
-        float3 c = mix(olive, amber, smoothstep(0.08, 0.45, edge) * (0.55 + 0.45 * cellTone));
-        c *= 0.86 + 0.14 * rings;
-        c = mix(c, dark, suture);
-        c *= 0.9 + 0.2 * vnoise3(lp * 60.0);
-        m.albedo = c;
-        m.rough = mix(0.32, 0.7, suture) + 0.06 * (rings - 0.5);
-        h += -suture * 0.006 + (rings - 0.5) * 0.0006 + smoothstep(0.0, 0.5, edge) * 0.004;
+        h += folds * 0.005 + weave * 0.0002 - seam * 0.0015;
     } else if (kind == 21) {
-        // ---- Pot's skin: small rounded scales (cellular), darker creases, olive-green mottled with yellow, paler
-        //      underneath ----
+        // ---- Pot's skin: smooth and soft (an animated-film turtle), green with darker blotches on the crown, a pale
+        //      cream face and throat; on the face (tag 1, head mesh space) rosy cheeks, nostrils and a smile ----
         float3 lp = in.localPos;
-        float3 q = lp * 75.0;
-        float3 qi = floor(q), qf = fract(q);
-        float f1 = 8.0, f2 = 8.0;
-        for (int z = -1; z <= 1; z++) {
-            for (int y = -1; y <= 1; y++) {
-                for (int x = -1; x <= 1; x++) {
-                    float3 g = float3(float(x), float(y), float(z));
-                    float3 o = float3(hash31(qi + g), hash31(qi + g + 19.19), hash31(qi + g + 47.47));
-                    float3 r = g + o - qf;
-                    float dd = dot(r, r);
-                    if (dd < f1) { f2 = f1; f1 = dd; } else if (dd < f2) { f2 = dd; }
+        float3 c = float3(0.26, 0.50, 0.20);
+        float blot = smoothstep(0.55, 0.75, vnoise3(lp * 28.0 + 3.0));
+        c = mix(c, float3(0.15, 0.33, 0.11), blot * smoothstep(0.03, 0.09, lp.y) * 0.8);
+        c *= 0.93 + 0.1 * vnoise3(lp * 90.0);
+        float rough = 0.5;
+        if (in.uv.w > 0.5 && in.uv.w < 1.5) {
+            float mask = clamp((0.02 - lp.y) / 0.06, 0.0, 1.0) * clamp((lp.z - 0.02) / 0.07, 0.0, 1.0);
+            c = mix(c, float3(0.88, 0.84, 0.56), mask * 0.85);
+            for (int sd = -1; sd <= 1; sd += 2) {
+                float dc = length(lp - float3(float(sd) * 0.088, -0.04, 0.12));
+                c = mix(c, float3(0.96, 0.56, 0.46), pow(clamp(1.0 - dc / 0.032, 0.0, 1.0), 1.5) * 0.4);   // cheeks
+                float dn = length(lp - float3(float(sd) * 0.012, -0.0073, 0.186));
+                c = mix(c, float3(0.16, 0.13, 0.08), 1.0 - smoothstep(0.003, 0.0055, dn));               // nostrils
+            }
+            float ym = -0.068 + 2.2 * lp.x * lp.x;                                     // the smile turns up
+            float w = 0.0042 * (1.0 - 0.45 * smoothstep(0.03, 0.058, abs(lp.x)));
+            float sm = (1.0 - smoothstep(w * 0.6, w, abs(lp.y - ym))) * (1.0 - smoothstep(0.052, 0.06, abs(lp.x)))
+                     * smoothstep(0.06, 0.09, lp.z);
+            c = mix(c, float3(0.20, 0.07, 0.06), sm);
+            h -= sm * 0.0015;
+            rough = mix(rough, 0.38, mask);
+        }
+        m.albedo = c;
+        m.rough = rough;
+        h += (vnoise3(lp * 160.0) - 0.5) * 0.0003;
+    } else if (kind == 25) {
+        // ---- Pot's eye: wet white, an amber-brown iris with fibres and a dark rim, a big pupil, and the catchlight
+        //      animated films give their characters (dims with the light) ----
+        float3 q = normalize(in.localPos);
+        float th = acos(clamp(q.z, -1.0, 1.0));
+        float az = atan2(q.y, q.x);
+        float3 c = float3(0.95, 0.95, 0.93);
+        float iris = 1.0 - smoothstep(0.60, 0.64, th);
+        float3 irisC = mix(float3(0.58, 0.36, 0.12), float3(0.30, 0.17, 0.06), smoothstep(0.1, 0.6, th));
+        irisC *= 0.85 + 0.3 * vnoise2(float2(az * 12.0, th * 4.0));
+        irisC = mix(irisC, float3(0.08, 0.05, 0.03), smoothstep(0.50, 0.62, th));
+        c = mix(c, irisC, iris);
+        c = mix(c, float3(0.01), 1.0 - smoothstep(0.26, 0.29, th));
+        m.albedo = c;
+        m.rough = 0.05;
+        float spot = 1.0 - smoothstep(0.10, 0.16, length(q - normalize(float3(-0.28, 0.36, 0.89))));
+        m.emissive = float3(1.0) * spot * (f.lightDir.w * 0.25 + 0.3 * f.ambient.g);
+    } else if (kind == 24) {
+        // ---- lunar regolith (Engine/MoonTerrain + Renderer+Moon). uv.xy = face metres wrapped to 1 km (stable
+        //      pattern coordinates), uv.z = fresh bright ejecta, uv.w = 1 on boulders. Grey dust, lighter and darker
+        //      patches, the craters too small for the mesh (dm to m) and pebbles lying on the dust drawn per pixel,
+        //      fine grain; boulders of dark speckled basalt / breccia. Strong back-scatter (opposition brightening)
+        //      looking down-sun, as the regolith does ----
+        float2 u = in.uv.xy;
+        float n1 = vnoise2(u * 0.045), n2 = vnoise2(u * 0.55 + 3.1), n3 = vnoise2(u * 6.0 + 1.7);
+        float3 alb = float3(0.135, 0.130, 0.124) * (0.78 + 0.38 * n1) * (0.92 + 0.14 * n2);
+        alb *= 1.0 + 0.55 * clamp(in.uv.z, 0.0, 1.0);
+        float camDist = length(in.worldPos);
+        float hh = 0.0;
+        if (in.uv.w < 0.5) {
+            for (int o = 0; o < 2; o++) {
+                float cs = o == 0 ? 2.4 : 0.6;
+                if (camDist > cs * 60.0) break;
+                float fo = float(o) * 17.0;
+                float2 g = u / cs;
+                float2 gi = floor(g);
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dx = -1; dx <= 1; dx++) {
+                        float2 c = gi + float2(float(dx), float(dy));
+                        if (hash21(c + fo) > 0.45) continue;
+                        float2 ctr = c + 0.2 + 0.6 * float2(hash21(c + 3.1 + fo), hash21(c + 7.7 + fo));
+                        float rad = 0.08 + 0.32 * pow(hash21(c + 11.3 + fo), 2.0);
+                        float x = length(g - ctr) / rad;
+                        if (x > 2.0) continue;
+                        float depth = rad * cs * 0.35;
+                        hh += x < 1.0 ? (-depth + depth * 1.2 * x * x) : depth * 0.2 * exp(-(x - 1.0) * 4.0);
+                    }
                 }
             }
+            if (camDist < 25.0) {
+                float2 g = u / 0.18;
+                float2 gi = floor(g);
+                if (hash21(gi + 5.5) < 0.22) {
+                    float2 ctr = gi + 0.25 + 0.5 * float2(hash21(gi + 1.3), hash21(gi + 2.9));
+                    float rr = 0.12 + 0.2 * hash21(gi + 4.4);
+                    float x = length(g - ctr) / rr;
+                    if (x < 1.0) { hh += 0.18 * 0.6 * rr * sqrt(1.0 - x * x); alb *= 0.72; }
+                }
+            }
+            hh += (n3 - 0.5) * 0.01 + (vnoise2(u * 40.0) - 0.5) * 0.003;
+            m.rough = 0.97;
+        } else {
+            float sp = vnoise2(u * 30.0);
+            alb = float3(0.10, 0.098, 0.095) * (0.75 + 0.5 * n2) * (0.85 + 0.3 * step(0.7, sp));
+            hh += (vnoise2(u * 9.0) - 0.5) * 0.02 + (sp - 0.5) * 0.004;
+            m.rough = 0.85;
         }
-        float edge = sqrt(f2) - sqrt(f1);
-        float crease = 1.0 - smoothstep(0.0, 0.12, edge);
-        float mott = fbm3(lp * 22.0 + 4.0, 3);
-        float3 green = float3(0.20, 0.31, 0.11), yel = float3(0.52, 0.50, 0.20);
-        float3 c = mix(green, green * 0.7, smoothstep(0.45, 0.7, mott));
-        c = mix(c, yel, smoothstep(0.62, 0.8, vnoise3(lp * 35.0)) * 0.6);
-        c = mix(c, float3(0.62, 0.58, 0.32), smoothstep(-0.02, -0.07, lp.y) * 0.7);     // pale underside / throat
-        c *= 1.0 - 0.45 * crease;
-        m.albedo = c;
-        m.rough = mix(0.45, 0.75, crease);
-        h += (1.0 - crease) * 0.0012 * smoothstep(0.0, 0.6, edge) - crease * 0.0008;
+        float phaseA = acos(clamp(dot(normalize(f.lightDir.xyz), V), -1.0, 1.0));
+        alb *= 1.0 + 0.4 * exp(-phaseA / 0.12);
+        m.albedo = alb;
+        m.metallic = 0.0;
+        h += hh;
     } else if (kind == 22) {
         // ---- helmet bubble: clear polycarbonate, reflections only (alpha by Fresnel, below) ----
         m.albedo = float3(0.0);
@@ -856,19 +918,22 @@ fragment float4 skyFragment(SkyVOut in [[stage_in]], constant FrameUniforms& f [
         float4 moon = moonSphere(d, f, tM);
         bool moonFront = moon.a > 0.0 && (tE < 0.0 || tM < tE);
         float moonA = moonFront ? moon.a : 0.0;
-        float3 c = earthSkyRadianceEx(d, f, 1.0 - moonA);
         float h = max(f.earthUp.w, 0.0);
+        float tS = length(f.sunCentre.xyz) - f.sunCentre.w;
+        bool sunVisible = tE < 0.0 || (f.sunCentre.w > 0.0 && tS < tE);
+        float4 sun = float4(0.0);
+        if (sunVisible) {
+            float3 tr = sunTransmittance(dot(s, f.earthUp.xyz), h, f.earth.w);
+            sun = sunSphere(d, f, tr, exp(-h / 8000.0));
+        }
+        // the Moon and the Sun's disk hide the stars behind them
+        float3 c = earthSkyRadianceEx(d, f, (1.0 - moonA) * (1.0 - sun.a));
         if (moonFront) {
             // through the air toward the Moon (reddened low on the horizon); in front of the planet it simply covers it
             float3 trM = sunTransmittance(dot(d, f.earthUp.xyz), h, f.earth.w);
             c = (tE < 0.0) ? c + moon.rgb * trM * moonA : mix(c, moon.rgb * trM, moonA);
         }
-        float tS = length(f.sunCentre.xyz) - f.sunCentre.w;
-        if (tE < 0.0 || (f.sunCentre.w > 0.0 && tS < tE)) {
-            float3 tr = sunTransmittance(dot(s, f.earthUp.xyz), h, f.earth.w);
-            float4 sun = sunSphere(d, f, tr, exp(-h / 8000.0));
-            c += sun.rgb * (1.0 - moonA);                       // the Moon eclipses the Sun
-        }
+        c += sun.rgb * (1.0 - moonA);                           // the Moon eclipses the Sun
         return float4(c, 1.0);
     }
     float3 c = skyRadiance(d, f.sky.x, f.sky.y, f.sky.z, s);
@@ -886,14 +951,16 @@ struct CloudShellOut {
     float depth [[depth(any)]];
 };
 
-fragment CloudShellOut cloudShellFragment(SkyVOut in [[stage_in]], constant FrameUniforms& f [[buffer(1)]]) {
+fragment CloudShellOut cloudShellFragment(SkyVOut in [[stage_in]], constant FrameUniforms& f [[buffer(1)]],
+                                          constant float4& cloudP [[buffer(0)]],          // x site cover, yz wind drift (m)
+                                          texture3d<float> bt [[texture(0)]]) {
     CloudShellOut o;
     float4 w = f.invViewProj * float4(in.ndc, 1.0, 1.0);
     float3 d = normalize(w.xyz / w.w);
     float R = f.earth.w;
     float h = max(f.earthUp.w, 0.0);
     float fade = smoothstep(12000.0, 25000.0, h);
-    const float shellH = 6000.0;
+    const float shellH = 2400.0;                               // the cumulus layer (Clouds.metal: 1.5–2.9 km)
     if (R <= 0.0 || fade <= 0.001 || h <= shellH) discard_fragment();
     float Rc = R + shellH;
     float Rh = R + h;
@@ -906,7 +973,15 @@ fragment CloudShellOut cloudShellFragment(SkyVOut in [[stage_in]], constant Fram
     float3 rel = d * t;
     float3 n = normalize(f.earthUp.xyz * Rh + rel);
     float foot = max(f.space.x, 1e-6) * t / Rc / max(abs(dot(d, n)), 0.15);
-    float cov = earthCloudCover(n, foot);
+    // the same clouds as from the ground: where a pixel is small enough to resolve single cumulus (≲ 2 km), the
+    // volumetric layer's own field (its coverage set by the same global weather); coarser pixels see the area average
+    float gc = earthCloudCover(n, foot);
+    float footM = foot * Rc;
+    float covC = cumulusCoverage(gc, cloudP.x);
+    float2 xz = (f.cameraWorld.xyz + rel).xz;
+    float dCu = max(cumulusBaseDensity(xz, 0.3, covC, cloudP.yz, bt), cumulusBaseDensity(xz, 0.6, covC, cloudP.yz, bt) * 0.8);
+    float cuA = 1.0 - exp(-dCu * 9.0);
+    float cov = mix(cuA, gc, smoothstep(1500.0, 6000.0, footM));
     if (cov < 0.004) discard_fragment();
     // lighting: white tops in sunlight (reddened toward the terminator), thicker cores brighter, thin edges greyer and
     // translucent; skylight from above; dark on the night side

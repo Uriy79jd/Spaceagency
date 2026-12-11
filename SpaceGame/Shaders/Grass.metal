@@ -1,15 +1,18 @@
 #include "ShaderCommon.h"
 
-// GPU-instanced dry Texas grass. No instance buffer: every instance id maps to a cell of a grid that is
-// centred ahead of the camera (snapped to the cell size so blades never swim), jittered by a hash. Blades
-// shrink to nothing toward the grid edge (LOD) and are culled on the concrete (stand apron + ploughed ring,
-// TV-1 pad/trench, landing zone). Wind sway, plus the exhaust blast: blades within the wall-jet radius of
+// GPU-instanced coastal grass. No instance buffer: every instance id maps to a cell of a grid CENTRED ON THE CAMERA
+// (snapped to the cell size so blades never swim, and the same whichever way the camera looks — turning the view
+// never moves the patch), jittered by a hash. Tufts behind the camera are dropped in the vertex shader. Blades
+// shrink to nothing toward the edge of the patch (LOD), follow padGroundCover (the same cover the terrain paints
+// under them) and are culled on the concrete (stand apron + ploughed ring, TV-1 pad/trench, landing zone). Wind sway, plus the exhaust blast: blades within the wall-jet radius of
 // the ImpingementSystem hit point bend outward and flatten, more the stronger the interaction.
 
 struct GrassParams {
     float4 grid;       // xy grid centre (world xz), z cell size (m), w cells per side
     float4 blast;      // xy impingement point (world xz), z wall-jet radius (m), w ground factor 0..1
     float4 misc;       // x time, y wind x, z wind z, w blast y (height of the hit point)
+    float4 band;       // x,y: thinned in over this distance from the camera (m; x = y = 0: from the start); z,w: thinned out
+    float4 style;      // x blade width scale
 };
 
 struct GrassOut {
@@ -18,6 +21,7 @@ struct GrassOut {
     float3 normal;
     float3 color;
     float ao;
+    float tip;                // 0 base … 1 tip
     float4 shadowPos;
 };
 
@@ -52,15 +56,26 @@ vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                 + (blade == 0u ? float2(0.0) : float2(hash21(cellId + fb * 3.1) - 0.5, hash21(cellId + fb * 5.7) - 0.5) * 0.14);
     r4 = fract(r4 + fb * 0.37);
     r3 = fract(r3 + fb * 0.61);
-    // LOD: blades shrink to nothing toward the edge of the patch; culled on concrete
+    // LOD by THINNING, not shrinking: two layers (dense near, sparse wide far) hand over across a band, each tuft
+    // fading in or out at its own random distance over a short stretch — no edge where the grass "grows in" as you
+    // walk, and the ground under it is painted the same grass (padGroundCover), so the field carries on past the layers
     float2 cam = f.cameraWorld.xz;
     float dist = length(root - cam);
-    float halfExt = float(n) * cell * 0.5;
-    float lod = 1.0 - smoothstep(halfExt * 0.55, halfExt * 0.95, length(root - g.grid.xy));
-    lod *= 1.0 - smoothstep(0.0, 1.0, (dist - halfExt) / 10.0);
-    // patchiness (bare spots, taller clumps)
+    float vin = g.band.y > g.band.x ? smoothstep(g.band.x, g.band.y, dist) : 1.0;
+    float vout = 1.0 - smoothstep(g.band.z, g.band.w, dist);
+    float vis = vin * vout;
+    float th = hash21(cellId + 5.31);
+    float lod = smoothstep(th * 0.92, th * 0.92 + 0.08, vis);
+    // behind the camera (a little margin for tall blades leaning into view): not drawn
+    float3 camFwd = -float3(f.view[0][2], f.view[1][2], f.view[2][2]);
+    float2 fwdH = camFwd.xz;
+    float fl = length(fwdH);
+    bool behind = fl > 0.2 && dot(root - cam, fwdH / fl) < -2.5 && camFwd.y > -0.9;
+    // patchiness (bare spots, taller clumps) and the ground cover the terrain paints (sand flats round the pad)
     float clump = vnoise2(root * 0.25);
-    float height = (0.28 + 0.55 * r3) * (0.5 + 0.9 * clump) * lod;
+    float cover = padGroundCover(root - ng.earth.xy);
+    float height = (0.20 + 0.42 * r3) * (0.55 + 0.75 * clump) * lod * mix(0.55, 1.0, cover);
+    if (hash21(cellId + 91.7) > cover * 1.05) height = 0.0;
     // ground from the one height function (nature lattice): dry land only, sparse taller dune grass on the sand ridge,
     // none on the open beach / in the water, thinning on steep ground and up toward the snow line
     NatureSample gs = natureSample(root, gl, ng);
@@ -73,16 +88,19 @@ vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
         height *= 1.35;
     }
     if (!grassOK) height = 0.0;
-    if (onConcrete(root) || height < 0.02) {
+    if (behind || onConcrete(root) || height < 0.02) {
         o.position = float4(0.0, 0.0, -2.0, 1.0);          // degenerate, clipped
-        o.worldPos = float3(0.0); o.normal = float3(0.0, 1.0, 0.0); o.color = float3(0.0); o.ao = 1.0; o.shadowPos = float4(0.0);
+        o.worldPos = float3(0.0); o.normal = float3(0.0, 1.0, 0.0); o.color = float3(0.0); o.ao = 1.0; o.tip = 0.0;
+        o.shadowPos = float4(0.0);
         return o;
     }
     // blade: 7-vertex strip, 3 segments + tip
     uint seg = lv / 2;                  // 0..3
     float side = (lv & 1u) == 0u ? -1.0 : 1.0;
     float t = min(float(seg) / 3.0, 1.0);
-    float width = (0.018 + 0.02 * r4) * (1.0 - t * 0.85) * (1.0 + 1.5 * smoothstep(8.0, 30.0, dist));   // wider far away (fills)
+    // real blade widths (8–16 mm), never thinner than ~0.6 px so far blades do not shimmer away
+    float pixAng = 2.0 / max(f.proj[1][1] * f.screen.y, 1.0);
+    float width = max((0.004 + 0.004 * r4) * g.style.x, dist * pixAng * 0.32) * (1.0 - t * 0.8);
     if (seg >= 3) width = 0.0;
     float yaw = r4 * 6.2831853;
     float2 face = float2(cos(yaw), sin(yaw));
@@ -110,18 +128,25 @@ vertex GrassOut grassVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     float3 rel3 = wp - f.cameraWorld.xyz;
     o.position = f.viewProj * float4(rel3, 1.0);
     o.worldPos = rel3;
-    float3 nrm = normalize(float3(face.x, 0.4 + 0.6 * t, face.y) + float3(bdir.x, 0.0, bdir.y) * 0.3);
+    // rounded blade: the normal turns across the width (a folded / cupped leaf), so a blade shades from one edge to
+    // the other instead of reading as a flat paper strip
+    float3 nrm = normalize(float3(face.x, 0.35 + 0.5 * t, face.y) + float3(across.x, 0.0, across.y) * side * 0.55
+                           + float3(bdir.x, 0.0, bdir.y) * 0.3);
     o.normal = nrm;
-    // dry Texas grass: straw / khaki with greener clumps and dark bases; scorched near the blast
-    float3 straw = mix(float3(0.62, 0.53, 0.30), float3(0.47, 0.45, 0.24), r2);
-    float3 green = float3(0.30, 0.36, 0.14);
-    float3 col = mix(straw, green, smoothstep(0.45, 0.85, clump) * 0.7);
-    if (dune) col = mix(float3(0.66, 0.60, 0.36), float3(0.42, 0.47, 0.25), r2 * 0.6);   // sea-oats / dune grass
-    col *= 0.75 + 0.35 * r3;
+    // coastal grass in December: mostly green-grey cordgrass / paspalum, a share of dry straw blades, sun-bleached
+    // tips; greener in the damp hollows (clump), drier on the rises; scorched near the blast
+    float dry = step(0.68 - 0.25 * (1.0 - clump), hash21(cellId * 1.7 + fb * 9.3));
+    float3 green = mix(float3(0.20, 0.27, 0.10), float3(0.29, 0.34, 0.15), r2);
+    float3 straw = mix(float3(0.58, 0.50, 0.30), float3(0.47, 0.43, 0.25), r2);
+    float3 col = mix(green, straw, dry);
+    col = mix(col, float3(0.62, 0.56, 0.38), smoothstep(0.55, 1.0, t) * 0.35);           // bleached tip
+    if (dune) col = mix(float3(0.62, 0.57, 0.36), float3(0.40, 0.45, 0.24), r2 * 0.6);   // sea-oats / dune grass
+    col *= 0.8 + 0.3 * r3;
     float scorch = f.pad.w * (1.0 - smoothstep(4.0, 16.0, length(root - f.pad.xy)));
     col = mix(col, float3(0.08, 0.07, 0.05), clamp(scorch, 0.0, 0.8));
     o.color = col;
-    o.ao = 0.45 + 0.55 * t;
+    o.ao = 0.3 + 0.7 * t * t;                                // the base of a tuft sits in its own shade
+    o.tip = t;
     o.shadowPos = f.lightViewProj * float4(rel3, 1.0);
     return o;
 }
@@ -155,6 +180,13 @@ fragment float4 grassFragment(GrassOut in [[stage_in]],
     float3 bounce = float3(0.42, 0.36, 0.25) * f.lightColor.rgb * f.lightDir.w * max(L.y, 0.0) * 0.18;   // sunlit dry ground
     float ao = 0.6 + 0.4 * in.ao;
     float3 col = in.color * (sun / M_PI_F + (irr + bounce) * f.sky.w) * ao;
+    // waxy sheen on the blades (low gloss), strongest toward the tips
+    {
+        float3 H = normalize(L + V);
+        float nh = max(dot(N, H), 0.0);
+        float spec = pow(nh, 24.0) * 0.06 * (0.4 + 0.6 * in.tip);
+        col += f.lightColor.rgb * f.lightDir.w * spec * sh;
+    }
     // flame light from the plume
     for (int li = 0; li < 2; li++) {
         float4 pl = li == 0 ? f.plumeLight0 : f.plumeLight1;

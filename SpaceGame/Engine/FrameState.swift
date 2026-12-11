@@ -189,6 +189,8 @@ struct FrameState {
     var moonCentre: DVec3? = nil
     // Pot, the explorer (Engine/Pot.swift → Renderer+Pot.swift): camera-relative model of each body part
     var potParts: [(Int, float4x4)] = []
+    var potBones: [float4x4] = []          // Pot's suit skin matrices (his own frame; PotMesh.suit's draw carries the base)
+    var moonSurface: MoonSurfaceFrame? = nil  // Pot near the Moon: its ground is meshed round him (Renderer+Moon)
 }
 
 /// One crash debris piece to draw: DebrisKind raw value, camera-relative model (unit mesh scaled to the piece),

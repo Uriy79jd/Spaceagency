@@ -104,9 +104,9 @@ final class PlanetTerrain {
     /// Per-tier settings: patch budget, split threshold (px of vertex spacing), patches admitted per frame.
     static func tier(_ quality: Int) -> (budget: Int, tau: Double, uploads: Int) {
         switch quality {
-        case ..<1: return (260, 6, 3)
-        case 1: return (560, 4, 5)
-        default: return (950, 2.8, 8)
+        case ..<1: return (340, 6, 4)
+        case 1: return (720, 4, 6)
+        default: return (1150, 2.8, 10)
         }
     }
 
@@ -130,15 +130,24 @@ final class PlanetTerrain {
         var requests: [(Node, Double)] = []
         var count = 0
 
+        // Near the camera the patches are refined all round, whatever the view direction: turning the camera then
+        // never finds a missing child (which would collapse its parent to the coarse patch until the child is built —
+        // the ground "glitching" while the view spins). Only far patches are culled to the view; out-of-view near
+        // patches are kept (and built) but not drawn.
+        let nearAll = max(3_000, (camR - R) * 3)
+        func inFrustum(_ g: Geo) -> Bool {
+            let cf = (g.centre - camE).float
+            for p in planes where simd_dot(SIMD3<Float>(p.x, p.y, p.z), cf) + p.w < -Float(g.bound) { return false }
+            return true
+        }
         func visible(_ n: Node) -> (Bool, Double) {
             let g = geometry(n)
             // horizon: a sphere of radius `bound` around c is hidden when all of it is below the camera's horizon plane
             let c = g.centre
             if camR > R, simd_dot(c, camE) / camR < (R * R) / camR - g.bound * 1.05 - 2_000 { return (false, 0) }
             let rel = (c - camE)
-            let cf = rel.float
-            for p in planes where simd_dot(SIMD3<Float>(p.x, p.y, p.z), cf) + p.w < -Float(g.bound) { return (false, 0) }
             let dist = max(simd_length(rel) - g.bound, 1.0)
+            if dist > nearAll && !inFrustum(g) { return (false, 0) }
             return (true, g.spacing * K / dist)
         }
 
@@ -174,6 +183,7 @@ final class PlanetTerrain {
         for n in leaves where cache[n.key] != nil { leafLevel[n.key] = n.level }
         for n in leaves {
             guard let p = cache[n.key] else { requests.append((n, 1e9)); continue }   // a root still building
+            if !inFrustum(geometry(n)) { continue }              // kept for turning, not drawn
             let off = (earthCentre + p.centre - camera).float
             let edges = PlanetTerrain.edgeSteps(n, leafLevel)
             items.append(DrawItem(buffer: p.buffer, draw: TerrainDraw(offset: SIMD4<Float>(off, Float(geometry(n).spacing)), edges: edges),

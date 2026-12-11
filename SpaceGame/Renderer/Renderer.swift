@@ -68,6 +68,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     var underwaterPipeline: MTLRenderPipelineState?
     var potMeshes: [GPUMesh?] = []                // Pot's parts (Parts/PotMesh.swift), built on first use
     var potTwoSided: [Bool] = []
+    var potSkin: PotSkin? = nil                     // CPU skinning of Pot's one-piece suit (Renderer+Pot)
+    var potSuitFrames: [GPUMesh] = []               // three vertex buffers it writes in turn
+    var potSuitSlot = 0
+    var potSkinnedFrame = -1
+    var moonGround: MoonGround? = nil               // the Moon's ground round Pot (Renderer+Moon)
     var pbrBlendPipelines: [Int: MTLRenderPipelineState?] = [:]
     var lastEnvSun = Vec3.zero
     static let astronomicalUnit = 1.495978707e11
@@ -139,6 +144,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     var padInstancedPipelines: [Int: MTLRenderPipelineState?] = [:]
     var padInstancedShadowPipeline: MTLRenderPipelineState?
     var padTextures: [MTLTexture] = []                   // brushed_concrete_2 diff / nor_gl / arm (Poly Haven, CC0)
+    var treeTextures: [MTLTexture] = []                  // tree_small_02 trunk / branch bark, leaf clusters (Poly Haven, CC0)
     var padRestorePipeline: MTLRenderPipelineState?      // the PBR / shadow PSO to go back to after the instanced draws
     var terrain: PlanetTerrain?                       // whole-world terrain (TSR only), replaces the flat .field planes
     var terrainPipelines: [Int: MTLRenderPipelineState?] = [:]
@@ -352,7 +358,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         let q = QualityLevel.levels[quality]
         let outdoor = fs.outdoor
         Renderer.sunDirection = outdoor ? simd_normalize(fs.sunDir.float) : Renderer.defaultSunDirection
-        ensureEnv(cb, altitude: fs.altitude, vacuum: fs.vacuum, time: fs.time, outdoor: outdoor)
+        ensureEnv(cb, altitude: fs.altitude, vacuum: fs.vacuum, time: fs.time, outdoor: outdoor,
+                  key: outdoor ? simd_normalize(fs.keyLightDir.float) : Renderer.defaultSunDirection,
+                  keyIntensity: outdoor ? Float(fs.keyLightIntensity) : 3.0)
 
         // ---------- uniforms ----------
         let aspect = Float(size.width / size.height)
@@ -403,6 +411,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.plumeLight1Color = Vec4(1.0, 0.60, 0.62, 1)
         applyCrashLight(&fu, fs)                // a crash fire outshining the ground light takes its slot (Renderer+Crash)
         fu.sky = Vec4(altKm, fs.vacuum ? 1 : 0, Float(fs.time.truncatingRemainder(dividingBy: 1000)), 1.0)
+        // on the Moon there is no sky to light the shadows: only the sunlit dust round about (a dim fill) — shadows go
+        // near black, as in every Apollo photograph
+        if fs.moonSurface != nil { fu.sky.w = 0.22 }
         fu.earthMisc = Vec4(1, 0, 0, 0)
         if let ec = fs.earthCentre {
             // round Earth: centre camera-relative (double → float), local vertical and altitude of the CAMERA
@@ -430,7 +441,17 @@ final class Renderer: NSObject, MTKViewDelegate {
         // pixel angle (stars, Sun / Moon edges), Milky Way, star gain (the exposure opens up at night: keep stars points)
         fu.space.x = 2 / max(proj.columns.1.y * Float(hdr.height), 1)
         fu.space.z = 1
-        fu.space.w = Float(1 - 0.85 * fs.night)
+        fu.space.w = Float(1 - 0.9 * fs.night)
+        if outdoor {
+            let upL: DVec3 = fs.earthCentre.map { ec -> DVec3 in
+                let r = fs.cameraWorld - ec
+                return simd_length(r) > 1 ? simd_normalize(r) : DVec3(0, 1, 0)
+            } ?? DVec3(0, 1, 0)
+            let moonI = fs.keyLightIntensity * (fs.night > 0.5 ? 1 : 0)
+            let a = SkyClock.skyAmbient(sunSin: simd_dot(simd_normalize(fs.sunDir), upL), moonIntensity: moonI,
+                                        altitude: fs.earthCentre != nil ? fs.cameraAltitude : fs.cameraWorld.y)
+            fu.ambient = Vec4(Float(a.x), Float(a.y), Float(a.z), 0)
+        }
         fu.screen = Vec4(Float(hdr.width), Float(hdr.height), 1 / Float(hdr.width), 1 / Float(hdr.height))
         let standLk = standEngineLook(fs)
         let reVis = standLk.bell.exitRadius
@@ -589,7 +610,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 // Wet patches flattened to the sea-level sphere, plus the near Gerstner grid under the camera. Writing
                 // depth also keeps the sky pass's analytic ocean (drawn last, depth ≥ test) from showing through.
                 let wet = items.filter { $0.wet }
-                if !wet.isEmpty, let oc = ocean, let ppso = oceanPipeline(grid: false, samples: msaa) {
+                let seaNear = PlanetSurface.isOcean(fs.cameraWorld - ec) || !wet.isEmpty
+                if seaNear, let oc = ocean, let ppso = oceanPipeline(grid: false, samples: msaa) {
                     let pixAng = 2 / max(proj.columns.1.y * Float(hdr.height), 1)
                     var op = PlanetOcean.params(camera: fs.cameraWorld, earthCentre: ec, time: fs.oceanTime, quality: quality,
                                                 pixelAngle: pixAng)
@@ -613,8 +635,13 @@ final class Renderer: NSObject, MTKViewDelegate {
                     }
                     if op.grid.x > 0, let g = oc.gridIndices(quality: quality), let gpso = oceanPipeline(grid: true, samples: msaa) {
                         enc.setRenderPipelineState(gpso)
-                        enc.drawIndexedPrimitives(type: .triangle, indexCount: g.count, indexType: .uint32,
-                                                  indexBuffer: g.buffer, indexBufferOffset: 0)
+                        // near (displaced) grid, then the flat far grid out past the horizon
+                        for var gp in [PlanetOcean.nearGrid(op), PlanetOcean.farGrid(op)] {
+                            enc.setVertexBytes(&gp, length: MemoryLayout<OceanParams>.stride, index: 3)
+                            enc.setFragmentBytes(&gp, length: MemoryLayout<OceanParams>.stride, index: 3)
+                            enc.drawIndexedPrimitives(type: .triangle, indexCount: g.count, indexType: .uint32,
+                                                      indexBuffer: g.buffer, indexBufferOffset: 0)
+                        }
                     }
                     enc.setCullMode(.back)
                 }
@@ -624,17 +651,25 @@ final class Renderer: NSObject, MTKViewDelegate {
             if outdoor && camHeight < 150 && fs.siteFade > 0.99, let gp = grassPipeline(samples: msaa) {
                 let n = q.grassCells
                 let cell = q.grassCell
-                let half = Float(n) * cell * 0.5
-                let fwd = Vec3(-viewM.columns.0.z, -viewM.columns.1.z, -viewM.columns.2.z)
-                var fl = SIMD2<Float>(fwd.x, fwd.z)
-                fl = simd_length(fl) > 1e-3 ? simd_normalize(fl) : SIMD2<Float>(0, -1)
+                // centred ON the camera: the patch does not move when the view turns (it used to sit ahead of the
+                // camera, so spinning the view swept it round and the grass near the camera popped in and out)
                 let camXZ = SIMD2<Float>(Float(fs.cameraWorld.x), Float(fs.cameraWorld.z))
-                var c = camXZ + fl * half * 0.55
-                c = (c / cell).rounded(.toNearestOrAwayFromZero) * cell
+                let c = (camXZ / cell).rounded(.toNearestOrAwayFromZero) * cell
                 let impW = fs.impingement + fs.cameraWorld.float
+                let half = Float(n) * cell * 0.5
                 var gpar = GrassParams(grid: Vec4(c.x, c.y, cell, Float(n)),
                                        blast: Vec4(impW.x, impW.z, Float(pl.wallJetRadius), Float(pl.groundFactor) * Float(pl.active)),
                                        misc: Vec4(Float(fs.time.truncatingRemainder(dividingBy: 1000)), fs.wind.x, fs.wind.z, impW.y))
+                gpar.band = Vec4(0, 0, half * 0.55, half * 0.95)
+                // the sparse far layer: 4× the cell, wider tufts, handing over across the near layer's outer band
+                let farCell = cell * 4
+                let farN = Int(Float(n) * 0.9)
+                let fc = (camXZ / farCell).rounded(.toNearestOrAwayFromZero) * farCell
+                let farHalf = Float(farN) * farCell * 0.5
+                var gfar = gpar
+                gfar.grid = Vec4(fc.x, fc.y, farCell, Float(farN))
+                gfar.band = Vec4(half * 0.55, half * 0.95, farHalf * 0.6, farHalf * 0.96)
+                gfar.style = Vec4(2.4, 0, 0, 0)
                 enc.setRenderPipelineState(gp)
                 enc.setCullMode(.none)
                 enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
@@ -645,10 +680,12 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentTexture(shadowMap, index: 0)
                 enc.setFragmentTexture(envSpec, index: 1)          // image-based irradiance, as on the ground
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 25, instanceCount: n * n)   // 3-blade tufts
+                enc.setVertexBytes(&gfar, length: MemoryLayout<GrassParams>.stride, index: 2)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 25, instanceCount: farN * farN)
                 enc.setCullMode(.back)
             }
             // South-Texas scrub trees: near instanced meshes + far impostors around the camera (skipped high up)
-            if outdoor && camHeight < 2500 && fs.siteFade > 0.99, let tm = treeMesh, let tp = treePipeline(samples: msaa),
+            if outdoor && camHeight < 2500 && fs.siteFade > 0.99, treeTextures.count == 3, let tm = treeMesh, let tp = treePipeline(samples: msaa),
                let ip = treeImpostorPipeline(samples: msaa) {
                 let cell: Float = 16
                 let camXZ = SIMD2<Float>(Float(fs.cameraWorld.x), Float(fs.cameraWorld.z))
@@ -680,6 +717,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
                 enc.setFragmentTexture(shadowMap, index: 0)
                 enc.setFragmentTexture(envSpec, index: 1)
+                for (i, t) in treeTextures.prefix(3).enumerated() { enc.setFragmentTexture(t, index: 2 + i) }
                 enc.drawIndexedPrimitives(type: .triangle, indexCount: tm.indexCount, indexType: .uint32, indexBuffer: tm.indexBuffer,
                                           indexBufferOffset: 0, instanceCount: q.treeNear * q.treeNear)
                 enc.setRenderPipelineState(ip)
@@ -731,6 +769,11 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setDepthStencilState(depthLine)
                 enc.setCullMode(.none)
                 enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                // the volumetric clouds' site cover and wind drift (Clouds.metal), so the shell shows the same cumulus
+                let tmS = Float(fs.time.truncatingRemainder(dividingBy: 100_000))
+                var shellP = Vec4(0.42, tmS * 9, tmS * 3, 0)
+                enc.setFragmentBytes(&shellP, length: MemoryLayout<Vec4>.stride, index: 0)
+                enc.setFragmentTexture(noiseBaseTex, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             }
             // Pot's helmet glass and jetpack exhaust (blended, after the sky so the sky never paints over them)

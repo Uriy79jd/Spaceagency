@@ -40,7 +40,7 @@ inline float3 hangarEnv(float3 d, float4 sky, float3 sunDir) {
 }
 
 kernel void envGenerate(texturecube<float, access::write> dst [[texture(0)]],
-                        constant float4* envP [[buffer(0)]],    // [0] sky (alt km, vacuum, time, mode), [1] sun dir (xyz)
+                        constant float4* envP [[buffer(0)]],    // [0] sky (alt km, vacuum, time, mode), [1] sun dir (xyz), [2] key light (xyz, w intensity)
                         uint3 gid [[thread_position_in_grid]]) {
     float4 sky = envP[0];
     float3 sunDir = envP[1].xyz;
@@ -50,9 +50,16 @@ kernel void envGenerate(texturecube<float, access::write> dst [[texture(0)]],
     float3 d = cubeDir(gid.z, uv);
     float3 c;
     if (sky.w > 1.5) {
-        // outdoors: sky above, sunlit ploughed field below
+        // outdoors: sky above; below, the ground lit by what actually lights it — the key light (the Sun, or the Moon
+        // at night) and the sky dome (no fixed floor: a moonless night leaves the ground near black)
         if (d.y > -0.02) c = skyRadiance(d, sky.x, sky.y, sky.z, sunDir);
-        else c = float3(0.30, 0.215, 0.15) * (3.5 * max(sunDir.y, 0.0) / 3.14159 + 0.35) * smoothstep(-1.0, -0.02, d.y) + float3(0.05);
+        else {
+            float3 key = envP[2].xyz;
+            float3 zen = skyRadiance(float3(0.0, 1.0, 0.0), sky.x, sky.y, sky.z, sunDir);
+            float3 hz = skyRadiance(normalize(float3(0.6, 0.12, 0.79)), sky.x, sky.y, sky.z, sunDir);
+            float3 E = envP[2].w * max(key.y, 0.0) * float3(1.0, 0.96, 0.9) + (zen * 0.6 + hz * 0.4) * 3.14159;
+            c = float3(0.30, 0.215, 0.15) * E / 3.14159 * (0.55 + 0.45 * smoothstep(-1.0, -0.02, d.y));
+        }
         c = min(c, float3(60.0));
     } else {
         c = hangarEnv(d, sky, sunDir);

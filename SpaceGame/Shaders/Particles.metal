@@ -245,7 +245,7 @@ fragment TransOut particleFragment(ParticleVOut in [[stage_in]],
         float wrap = clamp((dot(N, L) + 0.6) / 1.6, 0.0, 1.0);
         float dens = 0.55 + 0.9 * n;
         float3 sun = f.lightColor.rgb * f.lightDir.w * (0.18 + 0.42 * wrap) * mix(1.0, 0.75, dens - 0.55);
-        float3 amb = mix(float3(0.22, 0.21, 0.20), float3(0.48, 0.52, 0.58), N.y * 0.5 + 0.5) * f.sky.w;
+        float3 amb = mix(float3(0.22, 0.21, 0.20), float3(0.48, 0.52, 0.58), N.y * 0.5 + 0.5) * f.sky.w * f.ambient.rgb;
         float3 lit = sun + amb;
         for (int li = 0; li < 2; li++) {
             float4 pl = li == 0 ? f.plumeLight0 : f.plumeLight1;

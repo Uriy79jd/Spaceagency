@@ -36,3 +36,7 @@ targets:
       ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       ENABLE_PREVIEWS: NO
       MTL_FAST_MATH: YES
+      # keep the tree leaf PNG as authored (straight alpha, colour bled into the cut-out) — Xcode's iPhone PNG
+      # optimisation would premultiply it and bring back dark fringes in the mip levels
+      COMPRESS_PNG_FILES: NO
+      STRIP_PNG_TEXT: NO

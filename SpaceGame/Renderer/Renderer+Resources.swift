@@ -60,7 +60,57 @@ extension Renderer {
         bayPlatform = gpu(MegaBayMesh.platform())
         weldRing = GPUMesh(device: device, data: MeshBuilder.torus(major: 1, minor: 0.018, majorSegments: 96, minorSegments: 6),
                            material: Material(baseColor: Vec3(1, 0.7, 0.4), metallic: 0, roughness: 0.5, kind: .emissive), castsShadow: false)
-        treeMesh = GPUMesh(device: device, data: TreeMesh.build(), material: .darkSteel, castsShadow: false)
+        if let tree = Renderer.loadTreeModel("tree_small_02") {
+            treeMesh = GPUMesh(device: device, data: tree, material: .darkSteel, castsShadow: false)
+        } else {
+            logOnce("tree.model", "tree_small_02.bin missing: no trees")
+        }
+        treeTextures = loadTreeTextures()
+    }
+
+    // MARK: trees
+
+    /// The scanned tree (Resources/Models/<name>.bin, "TRE1": u32 vertexCount, u32 indexCount, Vertex records,
+    /// u32 indices — written by tools/tree/convert_tree.py).
+    static func loadTreeModel(_ name: String) -> MeshData? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "bin"),
+              let data = try? Data(contentsOf: url), data.count >= 12 else { return nil }
+        return data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> MeshData? in
+            guard raw[0] == 0x54, raw[1] == 0x52, raw[2] == 0x45, raw[3] == 0x31 else { return nil }   // "TRE1"
+            let nv = Int(raw.loadUnaligned(fromByteOffset: 4, as: UInt32.self).littleEndian)
+            let ni = Int(raw.loadUnaligned(fromByteOffset: 8, as: UInt32.self).littleEndian)
+            let vb = nv * 48
+            guard nv > 0, ni > 0, 12 + vb + ni * 4 <= raw.count else { return nil }
+            var md = MeshData()
+            md.vertices.reserveCapacity(nv)
+            func f(_ o: Int) -> Float { Float(bitPattern: raw.loadUnaligned(fromByteOffset: o, as: UInt32.self).littleEndian) }
+            for i in 0..<nv {
+                let o = 12 + i * 48
+                md.vertices.append(Vertex(position: Vec4(f(o), f(o + 4), f(o + 8), f(o + 12)),
+                                          normal: Vec4(f(o + 16), f(o + 20), f(o + 24), f(o + 28)),
+                                          uv: Vec4(f(o + 32), f(o + 36), f(o + 40), f(o + 44))))
+            }
+            md.indices.reserveCapacity(ni)
+            for i in 0..<ni { md.indices.append(raw.loadUnaligned(fromByteOffset: 12 + vb + i * 4, as: UInt32.self).littleEndian) }
+            return md
+        }
+    }
+
+    /// Bark (trunk, branches) and leaf-cluster textures, sRGB with mip maps; empty if any is missing.
+    func loadTreeTextures() -> [MTLTexture] {
+        let loader = MTKTextureLoader(device: device)
+        var out: [MTLTexture] = []
+        for (name, ext) in [("tree_small_02_trunk", "jpg"), ("tree_small_02_branches", "jpg"), ("tree_small_02_leaves", "png")] {
+            guard let url = Bundle.main.url(forResource: name, withExtension: ext),
+                  let t = try? loader.newTexture(URL: url, options: [.SRGB: true, .generateMipmaps: true,
+                                                                     .textureUsage: MTLTextureUsage.shaderRead.rawValue,
+                                                                     .textureStorageMode: MTLStorageMode.private.rawValue]) else {
+                logOnce("treetex." + name, "tree texture \(name).\(ext) missing: no trees")
+                return []
+            }
+            out.append(t)
+        }
+        return out
     }
 
     // MARK: targets
@@ -180,7 +230,8 @@ extension Renderer {
         }
     }
 
-    func ensureEnv(_ cb: MTLCommandBuffer, altitude: Double, vacuum: Bool, time: Double, outdoor: Bool) {
+    func ensureEnv(_ cb: MTLCommandBuffer, altitude: Double, vacuum: Bool, time: Double, outdoor: Bool,
+                   key: Vec3, keyIntensity: Float) {
         if envBase == nil {
             let d = MTLTextureDescriptor.textureCubeDescriptor(pixelFormat: Renderer.hdrFormat, size: envSize, mipmapped: true)
             d.usage = [.shaderRead, .shaderWrite]
@@ -207,11 +258,13 @@ extension Renderer {
         lastEnvAltitude = altKm
         lastEnvVacuum = vacuum
         lastEnvOutdoor = outdoor
-        var envP: [Vec4] = [Vec4(Float(altKm), vacuum ? 1 : 0, Float(time), outdoor ? 2 : 1), Vec4(Renderer.sunDirection, 0)]
+        // [2]: the key light (the Sun by day, the Moon by night) that lights the ground seen in the lower hemisphere
+        var envP: [Vec4] = [Vec4(Float(altKm), vacuum ? 1 : 0, Float(time), outdoor ? 2 : 1), Vec4(Renderer.sunDirection, 0),
+                            Vec4(key, keyIntensity)]
         if let enc = cb.makeComputeCommandEncoder() {
             enc.setComputePipelineState(gen)
             enc.setTexture(base, index: 0)
-            enc.setBytes(&envP, length: MemoryLayout<Vec4>.stride * 2, index: 0)
+            enc.setBytes(&envP, length: MemoryLayout<Vec4>.stride * 3, index: 0)
             enc.dispatchThreads(MTLSize(width: envSize, height: envSize, depth: 6), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
             enc.endEncoding()
         }

@@ -1,7 +1,8 @@
 #include "ShaderCommon.h"
 
-// South-Texas scrub: honey mesquite (wide, flat, airy, olive / grey-green) and live-oak mottes (dense, rounded,
-// dark green) scattered in clumps around the sites. No instance buffer: like the grass, every instance id maps
+// Trees scattered in clumps around the sites: the scanned tree model (Poly Haven tree_small_02, CC0, converted by
+// tools/tree/convert_tree.py — bark and leaf-cluster textures, leaves alpha-cut), varied per instance in size, shape,
+// yaw and tint (an olive mesquite-like look ↔ the deeper green of live-oak mottes). No instance buffer: like the grass, every instance id maps
 // to a cell of a camera-centred grid snapped to WORLD cells (trees never swim), and a hash of the world cell
 // decides presence, species, size, yaw. Two LODs:
 //   near  instanced TreeMesh (stems + lumpy canopy), wind sway, shrinks out between lod.x and lod.y
@@ -100,9 +101,9 @@ struct TreeOut {
 };
 
 inline float3 leafColor(float oak, float v) {
-    float3 mesq = mix(float3(0.30, 0.34, 0.17), float3(0.40, 0.42, 0.25), v);   // olive / grey-green, sun-bleached
-    float3 live = mix(float3(0.13, 0.20, 0.09), float3(0.19, 0.26, 0.12), v);   // dark live-oak green
-    return mix(mesq, live, oak);
+    // the scanned leaf texture's average (linear) with the same per-tree tints the near trees get
+    float3 tex = float3(0.092, 0.153, 0.046);
+    return tex * mix(float3(1.08, 1.04, 0.82), float3(0.82, 0.92, 0.78), oak) * (0.9 + 0.2 * v);
 }
 
 vertex TreeOut treeVertex(VertexIn in [[stage_in]], uint iid [[instance_id]],
@@ -110,6 +111,9 @@ vertex TreeOut treeVertex(VertexIn in [[stage_in]], uint iid [[instance_id]],
                           constant TreeParams& g [[buffer(2)]],
                           const device float4* gl [[buffer(3)]],
                           constant NatureGround& ng [[buffer(4)]]) {
+    // the scanned tree (Resources/Models/tree_small_02.bin, tools/tree/convert_tree.py): position.w = ambient
+    // occlusion, normal.w = wind sway weight, uv.xy = texture coordinates, uv.z = material (0 trunk, 1 branches,
+    // 2 leaves), uv.w = how far out in the crown a leaf card sits
     TreeOut o;
     TreeInst t = treeInstance(iid, g, gl, ng);
     float dist = length(t.root - f.cameraWorld.xz);
@@ -122,37 +126,40 @@ vertex TreeOut treeVertex(VertexIn in [[stage_in]], uint iid [[instance_id]],
     }
     float3 p = in.position.xyz;
     float3 nrm = in.normal.xyz;
-    bool canopy = in.uv.y > 0.5;
-    if (canopy) {
-        // mesquite: wide, flat, open crown; live oak: rounder and denser, lower
-        float3 cs = mix(float3(1.35, 0.62, 1.35), float3(1.15, 0.9, 1.15), t.oak);
-        float3 c0 = float3(0.0, 4.0, 0.0);
-        p = c0 + (p - c0) * cs;
-        p.y -= t.oak * 0.5;
-        nrm = normalize(nrm / cs);
-    }
-    // yaw + size (+ the LOD shrink)
-    float cy = cos(t.yaw), sy = sin(t.yaw);
-    p = float3(p.x * cy - p.z * sy, p.y, p.x * sy + p.z * cy) * t.scale * lodK;
-    nrm = float3(nrm.x * cy - nrm.z * sy, nrm.y, nrm.x * sy + nrm.z * cy);
-    // wind sway: whole crown leans with the gusts, leaves flutter
+    float mat = in.uv.z;
+    bool leaf = mat > 1.5;
+    // a little shape variety between instances: broader, lower crowns for the oaks, taller and lighter for the rest
+    float sxz = mix(0.92, 1.18, t.oak) * (0.9 + 0.2 * t.seed);
+    float sy = mix(1.06, 0.9, t.oak);
+    p = float3(p.x * sxz, p.y * sy, p.z * sxz);
+    nrm = normalize(nrm / float3(sxz, sy, sxz));
+    // yaw + size (+ the LOD shrink as the impostor takes over)
+    float cy = cos(t.yaw), sy2 = sin(t.yaw);
+    p = float3(p.x * cy - p.z * sy2, p.y, p.x * sy2 + p.z * cy) * t.scale * lodK;
+    nrm = float3(nrm.x * cy - nrm.z * sy2, nrm.y, nrm.x * sy2 + nrm.z * cy);
+    // wind: the whole crown leans with the gusts, the branch tips and leaves flutter
     float time = g.misc.x;
     float2 wind = g.misc.yz;
     float gust = 0.55 + 0.45 * sin(dot(t.root, float2(0.05, 0.031)) - time * 0.9) + 0.2 * sin(time * 2.3 + t.seed * 20.0);
-    float sw = in.uv.x;
-    float2 lean = wind * 0.035 * gust * sw * t.scale * 6.0 / (1.0 + t.oak);
-    float flutter = canopy ? 0.06 * sin(time * 7.0 + dot(p.xz, float2(1.3, 0.7)) + t.seed * 30.0) * sw : 0.0;
-    p.xz += lean + flutter;
+    float sw = in.normal.w;
+    float2 lean = wind * 0.03 * gust * sw * t.scale * 5.0;
+    float3 fl = leaf ? float3(sin(time * 6.5 + dot(p, float3(1.3, 0.9, 0.7)) + t.seed * 30.0),
+                              0.6 * sin(time * 8.1 + dot(p, float3(0.7, 1.7, 1.1))),
+                              sin(time * 5.7 + dot(p, float3(0.8, 1.1, 1.9)) + t.seed * 11.0)) * 0.025 * sw : float3(0.0);
+    p.xz += lean;
+    p += fl;
     float3 wp = float3(t.root.x + p.x, t.groundY - t.sink * t.scale + p.y, t.root.y + p.z);   // seated on the terrain
     float3 rel = wp - f.cameraWorld.xyz;
     o.position = f.viewProj * float4(rel, 1.0);
     o.worldPos = rel;
     o.normal = nrm;
-    o.color = canopy ? leafColor(t.oak, in.uv.z * 0.7 + t.seed * 0.3) : mix(float3(0.22, 0.19, 0.16), float3(0.16, 0.14, 0.12), t.oak);
+    // per-tree tint: olive mesquite-like ↔ deeper oak green, a little random; bark slightly per tree
+    o.color = leaf ? mix(float3(1.08, 1.04, 0.82), float3(0.82, 0.92, 0.78), t.oak) * (0.9 + 0.2 * t.seed)
+                   : float3(0.95 + 0.1 * t.seed);
     o.ao = in.position.w;
-    o.quad = float2(0.0);
-    o.leaf = canopy ? 1.0 : 0.0;
-    o.shell = canopy ? in.uv.w : 0.0;
+    o.quad = in.uv.xy;
+    o.leaf = leaf ? 1.0 : (mat > 0.5 ? 0.3 : 0.0);
+    o.shell = in.uv.w;
     o.shadowPos = f.lightViewProj * float4(rel, 1.0);
     return o;
 }
@@ -174,8 +181,8 @@ vertex TreeOut treeImpostorVertex(uint vid [[vertex_id]], uint iid [[instance_id
         return o;
     }
     float2 c = float2(float(vid & 1u), float((vid >> 1u) & 1u));      // 0..1
-    float w = mix(8.6, 7.4, t.oak) * t.scale * k;
-    float h = mix(6.0, 5.8, t.oak) * t.scale * k;
+    float w = mix(3.6, 4.2, t.oak) * t.scale * k;
+    float h = mix(4.9, 4.3, t.oak) * t.scale * k;
     float3 base = float3(t.root.x, t.groundY - t.sink * 0.6, t.root.y);
     float3 toCam = f.cameraWorld.xyz - base;
     float2 side = normalize(float2(toCam.z, -toCam.x) + float2(1e-4, 0.0));
@@ -226,8 +233,13 @@ inline float3 treeFog(float3 col, float3 worldPos, constant FrameUniforms& f) {
 fragment float4 treeFragment(TreeOut in [[stage_in]],
                              constant FrameUniforms& f [[buffer(1)]],
                              depth2d<float> shadowMap [[texture(0)]],
-                             texturecube<float> envMap [[texture(1)]]) {
+                             texturecube<float> envMap [[texture(1)]],
+                             texture2d<float> trunkTex [[texture(2)]],
+                             texture2d<float> branchTex [[texture(3)]],
+                             texture2d<float> leafTex [[texture(4)]]) {
     constexpr sampler cmp(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less_equal);
+    constexpr sampler barkS(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
+    constexpr sampler leafS(filter::linear, mip_filter::linear, address::clamp_to_edge);
     float3 V = normalize(-in.worldPos + float3(0.0, 1e-4, 0.0));
     float3 N = normalize(in.normal + float3(0.0, 1e-4, 0.0));
     if (dot(N, V) < 0.0) N = -N;                                         // two-sided
@@ -235,35 +247,28 @@ fragment float4 treeFragment(TreeOut in [[stage_in]],
     float2 suv = float2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5);
     float sh = 1.0;
     if (suv.x > 0.0 && suv.x < 1.0 && suv.y > 0.0 && suv.y < 1.0 && sp.z < 1.0) sh = shadowMap.sample_compare(cmp, suv, sp.z - 0.002);
-    float3 wpW = in.worldPos + f.cameraWorld.xyz;
-    float3 albedo = in.color;
+    float3 albedo;
     float ao = in.ao;
     float cov = 1.0;
+    float leafFlag = 0.0;
     if (in.leaf > 0.5) {
-        // leaf clumps at three scales (world space, stable): the outer shell of the crown is ragged and airy, with
-        // holes that show the darker inner foliage and the sky; clumps of lighter new growth and darker old leaves
-        float n1 = vnoise3(wpW * 1.3);
-        float n2 = vnoise3(wpW * 4.1 + 7.0);
-        float n3 = vnoise3(wpW * 11.0 + 3.0);
-        float cluster = 0.5 * n1 + 0.32 * n2 + 0.18 * n3;
-        float outer = smoothstep(0.45, 1.0, in.shell);
-        float thr = mix(0.10, 0.44, outer);
-        cov = smoothstep(thr - 0.06, thr + 0.06, cluster);
-        if (cov < 0.08) discard_fragment();
-        // leaves face every which way: jitter the smooth crown normal so the foliage sparkles in the sun
-        float3 jit = float3(vnoise3(wpW * 3.1), vnoise3(wpW * 3.1 + 13.7), vnoise3(wpW * 3.1 + 27.3)) - 0.5;
-        N = normalize(N + jit);
-        albedo = in.color * (0.55 + 0.9 * cluster);
-        float tip = smoothstep(0.55, 0.9, n2);
-        albedo = mix(albedo, albedo * float3(1.45, 1.35, 0.6), tip * 0.35);
-        // inside of the crown is shaded by the leaves above it
-        ao *= mix(0.5, 1.0, smoothstep(0.30, 0.95, in.shell));
+        // leaf cards: the scanned leaf clusters, cut out by their alpha. The edge is sharpened to about a pixel and the
+        // coverage the mip levels lose far away is given back, so distant crowns stay full instead of thinning out
+        float4 tx = leafTex.sample(leafS, in.quad);
+        float a = tx.a;
+        float lod = leafTex.calculate_unclamped_lod(leafS, in.quad);
+        a *= 1.0 + max(lod, 0.0) * 0.28;
+        a = clamp((a - 0.5) / max(fwidth(a), 1e-4) + 0.5, 0.0, 1.0);
+        if (a < 0.02) discard_fragment();
+        cov = a;
+        albedo = tx.rgb * in.color;
+        ao *= mix(0.55, 1.0, smoothstep(0.2, 0.9, in.shell));             // the inside of the crown is shaded by it
+        leafFlag = 1.0;
     } else {
-        // bark: vertical fissures
-        float bark = 0.5 + 0.5 * vnoise2(float2((wpW.x + wpW.z) * 16.0, wpW.y * 1.7));
-        albedo *= 0.55 + 0.7 * bark;
+        float3 tx = (in.leaf > 0.2 ? branchTex.sample(barkS, in.quad) : trunkTex.sample(barkS, in.quad)).rgb;
+        albedo = tx * in.color;
     }
-    float3 col = treeLight(albedo, N, V, in.worldPos, ao, sh, in.leaf, f, envMap);
+    float3 col = treeLight(albedo, N, V, in.worldPos, ao, sh, leafFlag, f, envMap);
     return float4(treeFog(col, in.worldPos, f), cov);
 }
 
@@ -275,8 +280,8 @@ fragment float4 treeImpostorFragment(TreeOut in [[stage_in]],
     oak = clamp(oak, 0.0, 1.0);
     float seed = floor(in.leaf * 0.25) / 64.0;
     float2 q = in.quad;                                        // x −1…1 across, y 0…1 up
-    float crownY = mix(0.62, 0.58, oak);
-    float2 cq = float2(q.x / mix(0.98, 0.92, oak), (q.y - crownY) / mix(0.36, 0.42, oak));
+    float crownY = mix(0.64, 0.6, oak);
+    float2 cq = float2(q.x / mix(0.95, 0.98, oak), (q.y - crownY) / mix(0.36, 0.4, oak));
     float ang = atan2(cq.y, cq.x);
     // lobed crown: a few big lobes round the rim, finer ragged leaf clumps on top of them
     float lobes = vnoise2(float2(ang * 2.2 + seed * 40.0, seed * 13.0)) * 0.35 + vnoise2(float2(ang * 5.1 - seed * 23.0, seed * 7.0)) * 0.12;
@@ -291,7 +296,7 @@ fragment float4 treeImpostorFragment(TreeOut in [[stage_in]],
     float3 N = normalize(in.normal * 0.6 + side * cq.x * 0.5 + float3(0.0, 1.0, 0.0) * (0.35 + 0.6 * cq.y));
     // clumped leaf colour: lighter new growth, darker hollows
     float clump = vnoise2(q * 6.0 + seed * 9.0) * 0.6 + vnoise2(q * 15.0 + seed * 3.0) * 0.4;
-    float3 albedo = trunk > 0.5 && crown < 0.0 ? float3(0.2, 0.17, 0.14) : in.color * (0.62 + 0.8 * clump);
+    float3 albedo = trunk > 0.5 && crown < 0.0 ? float3(0.14, 0.107, 0.081) : in.color * (0.62 + 0.8 * clump);
     float ao = 0.45 + 0.55 * clamp(cq.y * 0.5 + 0.6, 0.0, 1.0);
     ao *= 0.8 + 0.2 * clump;
     float3 col = treeLight(albedo, N, V, in.worldPos, ao, 1.0, 1.0, f, envMap);
@@ -326,9 +331,9 @@ vertex TreeShadowOut treeShadowVertex(uint vid [[vertex_id]], uint iid [[instanc
     float2 away = -L.xz / max(L.y, 0.2);                          // ground offset of the crown's shadow per metre of height
     float2 aDir = normalize(away + float2(1e-4, 0.0));
     float2 bDir = float2(-aDir.y, aDir.x);
-    float across = 3.7 * t.scale;
+    float across = 1.9 * t.scale * mix(0.95, 1.15, t.oak);
     float along = across * sqrt(1.0 + dot(away, away));           // a sphere's shadow stretches by 1 / sin(sun elevation)
-    float2 centre = t.root + away * (4.0 * t.scale) * 0.9;
+    float2 centre = t.root + away * (3.1 * t.scale) * 0.9;
     float2 c = float2(float(vid & 1u), float((vid >> 1u) & 1u)) * 2.0 - 1.0;
     float2 corner = centre + aDir * (c.x * along * 1.25) + bDir * (c.y * across * 1.25);
     NatureSample gs = natureSample(corner, gl, ng);

@@ -84,7 +84,7 @@ inline float3 crashLitGas(float3 albedo, float2 corner, float r, float n, float3
     float3 L = normalize(f.lightDir.xyz);
     float wrap = clamp((dot(N, L) + 0.6) / 1.6, 0.0, 1.0);
     float3 sun = f.lightColor.rgb * f.lightDir.w * (0.16 + 0.44 * wrap) * (1.1 - 0.35 * n);
-    float3 amb = mix(float3(0.20, 0.19, 0.18), float3(0.46, 0.50, 0.56), N.y * 0.5 + 0.5) * f.sky.w;
+    float3 amb = mix(float3(0.20, 0.19, 0.18), float3(0.46, 0.50, 0.56), N.y * 0.5 + 0.5) * f.sky.w * f.ambient.rgb;
     float3 lit = sun + amb;
     for (int li = 0; li < 2; li++) {
         float4 pl = li == 0 ? f.plumeLight0 : f.plumeLight1;
@@ -296,7 +296,7 @@ fragment CrashTransOut crashDecalFragment(CrashDecalOut in [[stage_in]],
         float inner = smoothstep(rr, 0.0, r) * 0.45 * (1.0 - t);
         float foam = smoothstep(0.35, 0.75, n + 0.25 * (1.0 - t));
         alpha = clamp((ring + inner) * foam, 0.0, 1.0) * 0.7 * (1.0 - t) * strength * hfade;
-        float3 lit = f.lightColor.rgb * f.lightDir.w * 0.35 + float3(0.4, 0.45, 0.5) * f.sky.w;
+        float3 lit = f.lightColor.rgb * f.lightDir.w * 0.35 + float3(0.4, 0.45, 0.5) * f.sky.w * f.ambient.rgb;
         col = float3(0.92, 0.95, 0.97) * lit * alpha;
     }
     o.color = float4(col, alpha);

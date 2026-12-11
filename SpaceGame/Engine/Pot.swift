@@ -36,7 +36,7 @@ final class PotWalker {
     var air = 0.0                       // seconds off the ground (legs tuck while falling)
 
     static let radius = 0.30
-    static let height = 1.28
+    static let height = 1.44                // to the top of his helmet bubble
     static let stepUp = 0.5
     static let walkSpeed = 1.5
     static let runSpeed = 4.8
@@ -320,15 +320,21 @@ final class PotWalker {
                 onGround = r - support < 0.03 && vV <= 0.01
             }
         } else if realm == .moon, let m = moon {
-            let rel = p - m
-            let r = simd_length(rel)
-            n = rel / max(r, 1)
-            if r <= mR {
-                p = m + n * mR
+            // the Moon's ground (Engine/MoonTerrain: craters, boulders), in its body frame so he turns with it
+            let fr = MoonTerrain.frame(moon: m, earth: ec)
+            let local = fr.toBody(p - m)
+            let r = simd_length(local)
+            let nl = local / max(r, 1)
+            n = fr.toWorld(nl)
+            let support = r < mR + 3_000 ? MoonTerrain.supportRadius(local) : mR
+            if r <= support + 0.002 {
+                let rise = support - r
+                let newR = rise > 0.06 ? r + min(rise, dt * 3.0) : support
+                p = m + n * newR
                 if vV < 0 { velocity -= n * simd_dot(velocity, n) }
                 onGround = true
             } else {
-                onGround = r - mR < 0.03 && vV <= 0.01
+                onGround = r - support < 0.03 && vV <= 0.01
             }
         } else {
             onGround = false
@@ -394,84 +400,93 @@ final class PotWalker {
     // MARK: pose
 
     /// Mesh id (Parts/PotMesh.swift) → model matrix (Pot's frame: x right, y up, z forward, origin between the feet).
-    func pose(firstPerson: Bool) -> [(Int, float4x4)] {
+    /// Pot's pose in his own frame (x right, y up, z forward, feet at the origin): the rigid parts (mesh id, matrix)
+    /// and the suit's skin matrices (bone pose × inverse bind, Parts/PotModel.swift PotSkeleton).
+    func pose(firstPerson: Bool) -> (parts: [(Int, float4x4)], bones: [float4x4]) {
         var out: [(Int, float4x4)] = []
+        var pose = [float4x4](repeating: matrix_identity_float4x4, count: PotSkeleton.boneCount)
         let walk = Float(min(stride, 1))
         let run = Float(max(min(stride - 1, 1), 0))
         let ph = Float(gait)
-        let s = sinf(ph)
         let swing: Float = 0.42 * walk + 0.38 * run
         let tuck: Float = onGround ? 0 : Float(min(air * 2.5, 1))
-        let breathe: Float = 1 + 0.012 * sinf(Float(time) * 1.9)
-        let bob: Float = (0.025 * walk + 0.05 * run) * abs(cosf(ph)) - 0.02 * run
+        let breathe: Float = 1 + 0.014 * sinf(Float(time) * 1.9)
+        // a soft, bouncy waddle: the body bobs twice per stride, rocks side to side with each step, leans into a run
+        let bob: Float = (0.028 * walk + 0.05 * run) * abs(cosf(ph)) - 0.02 * run
         let lean: Float = 0.06 * walk + 0.16 * run + 0.25 * Float(jet) * (onGround ? 0 : 1)
-        let body = float4x4(translation: Vec3(0, bob, 0)) * float4x4(rotationAxis: Vec3(1, 0, 0), angle: lean)
-        let I = matrix_identity_float4x4
+        let rock: Float = 0.05 * walk * sinf(ph) * (1 - run * 0.6)
+        let body = float4x4(translation: Vec3(0, bob, 0)) * float4x4(rotationAxis: Vec3(0, 0, 1), angle: rock)
+            * float4x4(rotationAxis: Vec3(1, 0, 0), angle: lean)
         func T(_ x: Float, _ y: Float, _ z: Float) -> float4x4 { float4x4(translation: Vec3(x, y, z)) }
         func Rx(_ a: Float) -> float4x4 { float4x4(rotationAxis: Vec3(1, 0, 0), angle: a) }
         func Ry(_ a: Float) -> float4x4 { float4x4(rotationAxis: Vec3(0, 1, 0), angle: a) }
         func Rz(_ a: Float) -> float4x4 { float4x4(rotationAxis: Vec3(0, 0, 1), angle: a) }
         func S(_ x: Float, _ y: Float, _ z: Float) -> float4x4 { float4x4(scaling: Vec3(x, y, z)) }
-        _ = I
-        // legs: hip swing (forward = −angle about x), knee bends back while the leg swings through, tuck in the air
-        for (side, phase) in [(Float(-1), Float(0)), (Float(1), Float.pi)] {
+        pose[0] = body * T(0, 0.5, 0) * S(1, breathe, 1) * T(0, -0.5, 0)        // torso breathes about the hips
+        // legs: hip swing (forward = −angle about x), knee bends back while the leg swings through, tuck in the air;
+        // a slightly wide stance
+        for (side, phase, ids) in [(Float(-1), Float(0), (1, 2)), (Float(1), Float.pi, (4, 5))] {
             let a = sinf(ph + phase)
             let hip: Float = -swing * a - 0.9 * tuck
             let knee: Float = (0.25 * walk + 0.75 * run) * max(0, sinf(ph + phase + 1.2)) + 0.05 + 1.3 * tuck
-            let thigh = body * T(side * 0.115, 0.58, 0) * Rx(hip)
+            let thigh = body * T(side * 0.115, 0.58, 0) * Rz(side * 0.05) * Rx(hip)
             let shin = thigh * T(0, -0.24, 0) * Rx(knee)
             let foot = shin * T(0, -0.24, 0) * Rx(-knee * 0.6 - hip * 0.4)
-            out.append((PotMesh.thigh, thigh))
-            out.append((PotMesh.shin, shin))
-            out.append((PotMesh.cuff, shin * T(0, -0.2, 0) * S(0.9, 1, 0.9)))
+            pose[ids.0] = thigh
+            pose[ids.1] = shin
+            out.append((PotMesh.cuff, shin * T(0, -0.195, 0)))
             out.append((PotMesh.boot, foot))
         }
-        // torso (breathing), shell + jetpack, chest unit, tail
-        let torso = body * S(1, breathe, 1)
-        out.append((PotMesh.torso, torso))
-        out.append((PotMesh.shell, body * T(0, 0.76, -0.11)))
+        // jetpack on the back hump, chest unit
         out.append((PotMesh.jetpack, body))
         out.append((PotMesh.chestBox, body * T(0, 0.80, 0.205)))
         out.append((PotMesh.chestLights, body * T(0, 0.80, 0.205)))
-        out.append((PotMesh.tail, body * T(0, 0.50, -0.20) * Rx(0.9 + 0.1 * sinf(Float(time) * 2.3)) ))
         if jet > 0.02 {
             let fl = Float(jet) * (0.85 + 0.15 * sinf(Float(time) * 63) * sinf(Float(time) * 41))
             for side in [Float(-1), 1] {
-                out.append((PotMesh.flame, body * T(side * 0.12, 0.47, -0.30) * S(fl, fl * (0.9 + 0.3 * sinf(Float(time) * 37 + side)), fl)))
+                out.append((PotMesh.flame, body * T(side * 0.12, 0.47, -0.31) * S(fl, fl * (0.9 + 0.3 * sinf(Float(time) * 37 + side)), fl)))
             }
         }
-        // arms: swing opposite to the legs, elbows bent a little more when running, out to the sides while flying
-        for (side, phase) in [(Float(-1), Float.pi), (Float(1), Float(0))] {
+        // arms: held a little out from the round suit, swing opposite to the legs, elbows bend more when running,
+        // spread while flying
+        for (side, phase, ids) in [(Float(-1), Float.pi, (7, 8)), (Float(1), Float(0), (10, 11))] {
             let a = sinf(ph + phase)
             let sh: Float = -swing * 0.8 * a
-            let out_: Float = 0.12 + 0.55 * Float(jet) * (onGround ? 0 : 1)
+            let out_: Float = 0.30 + 0.45 * Float(jet) * (onGround ? 0 : 1) + 0.02 * sinf(Float(time) * 1.9)
             let elbow: Float = -(0.25 + 0.9 * run + 0.15 * walk)
             let upper = body * T(side * 0.265, 0.9, 0) * Rz(side * out_) * Rx(sh)
             let fore = upper * T(0, -0.22, 0) * Rx(elbow)
-            out.append((PotMesh.upperArm, upper))
-            out.append((PotMesh.forearm, fore))
-            out.append((PotMesh.cuff, fore * T(0, -0.18, 0)))
+            pose[ids.0] = upper
+            pose[ids.1] = fore
+            out.append((PotMesh.cuff, fore * T(0, -0.185, 0)))
             out.append((PotMesh.glove, fore * T(0, -0.215, 0)))
         }
-        // head inside the helmet (hidden in first person: the camera sits there)
+        // head inside the helmet (hidden in first person: the camera sits there); a little nod with the steps
         if !firstPerson {
             out.append((PotMesh.collar, body * T(0, 0.99, 0)))
-            let head = body * T(0, 1.13, 0.03) * Ry(Float(headYaw)) * Rx(-0.05 * sinf(Float(time) * 0.53))
+            let nod: Float = -0.05 * sinf(Float(time) * 0.53) + 0.04 * walk * cosf(ph * 2)
+            let head = body * T(0, 1.15, 0.03) * Ry(Float(headYaw)) * Rx(nod)
             out.append((PotMesh.head, head))
-            out.append((PotMesh.beak, head))
             for side in [Float(-1), 1] {
-                let eye = head * T(side * 0.068, 0.035, 0.095)
-                out.append((PotMesh.eyeWhite, eye))
-                out.append((PotMesh.pupil, eye * T(0, 0.002, 0.022)))
+                let eye = head * T(side * PotMesh.eyeOffset.x, PotMesh.eyeOffset.y, PotMesh.eyeOffset.z)
+                out.append((PotMesh.eye, eye))
                 // eyelid: a skin cap round the eye, rotated down over it to blink (rests up and back when open)
                 let lid: Float = -0.95 + 2.6 * Float(blink)
                 out.append((PotMesh.eyelid, eye * Rx(lid)))
             }
-            let helmet = body * T(0, 1.15, 0.02)
+            let helmet = body * T(0, 1.17, 0.02)
             out.append((PotMesh.visor, helmet))
             out.append((PotMesh.glass, helmet))
         }
-        return out
+        out.append((PotMesh.suit, matrix_identity_float4x4))
+        if firstPerson {
+            // the camera sits in his helmet: his own body would fill the bottom of the view as a white blur, so in
+            // first person only the jetpack's exhaust is drawn
+            out = out.filter { $0.0 == PotMesh.flame }
+        }
+        let inv = PotSkeleton.inverseBind
+        let bones = (0..<PotSkeleton.boneCount).map { pose[$0] * inv[$0] }
+        return (out, bones)
     }
 
     /// Pot's frame (right, up, forward) as a rotation matrix.
@@ -483,5 +498,5 @@ final class PotWalker {
     }
 
     /// World position of the eyes (first-person camera).
-    var eyeWorld: DVec3 { position + up * 1.16 + heading * 0.10 }
+    var eyeWorld: DVec3 { position + up * 1.18 + heading * 0.13 }
 }

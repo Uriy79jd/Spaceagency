@@ -301,7 +301,7 @@ fragment PlasmaOut trailFragment(TrailVOut in [[stage_in]],
     // ---- faint smoke / hot-air haze, lit by the sun + sky ----
     float dens = smoke * puff * (0.45 + 0.9 * nA) * (0.8 + 0.4 * nB);
     float alpha = clamp(dens * 0.32, 0.0, 0.45);
-    float3 lit = f.lightColor.rgb * f.lightDir.w * 0.30 + float3(0.40, 0.43, 0.48) * f.sky.w * 0.35;
+    float3 lit = f.lightColor.rgb * f.lightDir.w * 0.30 + float3(0.40, 0.43, 0.48) * f.sky.w * 0.35 * f.ambient.rgb;
     float3 smokeCol = float3(0.62, 0.60, 0.62) * lit;
 
     float k = soft * head * in.bright;
