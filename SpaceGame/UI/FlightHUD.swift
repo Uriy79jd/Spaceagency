@@ -9,9 +9,10 @@ import SwiftUI
 // bar (any control input hands off), a control pod (steering rings, RCS, translate, fine detents, roll), optional
 // joysticks (Settings, off by default), RCS translate pad; the steering rings themselves are drawn in 3-D (renderer)
 // with their knobs in SteeringMarkersLayer and are dragged straight in the 3-D view (GameEngine+Manual).
-// Cartoony mobile pass (Camren 2026-12-11): chunky outlined faces everywhere (Theme.swift), a big round STAGE button,
-// a bigger telemetry strip, a steering pad (tap = 1° nudge, hold = slow turn) beside the throttle while flying
-// manually, and hold-to-roll arrows (release = the controller stops the roll and holds it, FlightSim+Manual).
+// Compact pass (Camren 2026-12-11: "too big, distracting, looks cheap"): see-through glass panels (Theme.swift),
+// small controls, a slim telemetry strip, a round STAGE button, a small steering pad (tap = 1° nudge, hold = slow
+// turn) beside the throttle while flying manually, and hold-to-roll arrows (release = the controller stops the roll
+// and holds it, FlightSim+Manual).
 
 struct FlightHUD: View {
     @ObservedObject var ui: GameUIModel
@@ -31,8 +32,8 @@ struct FlightHUD: View {
     private var flying: Bool { !t.idle && t.phase != "PAYLOAD DEPLOYED" }
     /// Manual-flight controls on screen (after liftoff).
     private var controls: Bool { t.flying }
-    private var leftW: CGFloat { controls ? (showPad ? 210 * s : 66 * s) : 0 }
-    private var rightW: CGFloat { controls ? 120 * s : 0 }
+    private var leftW: CGFloat { controls ? (showPad ? 160 * s : 52 * s) : 0 }
+    private var rightW: CGFloat { controls ? 96 * s : 0 }
     /// Steering pad beside the throttle: manual flight, not translating, no optional joystick.
     private var showPad: Bool { t.manual && !ui.tsrTranslate && !joysticks }
 
@@ -124,8 +125,8 @@ struct FlightHUD: View {
 
     /// Right edge: control pod (2 × 3 tiles) over the big round STAGE button.
     private var rightControls: some View {
-        VStack(alignment: .trailing, spacing: 8 * s) {
-            Card(padding: 5) {
+        VStack(alignment: .trailing, spacing: 6 * s) {
+            Card(padding: 3) {
                 VStack(spacing: 3 * s) {
                     HStack(spacing: 3 * s) {
                         ControlTile(symbol: t.ringsShown ? "eye.fill" : "eye", label: "Rings", active: t.ringsShown, toggles: true) {
@@ -148,8 +149,8 @@ struct FlightHUD: View {
                 }
             }
             if let st = t.nextStage, st != "LAUNCH" {
-                BigRoundButton(title: st, symbol: "chevron.up.2", size: 76) { engine.tsrStage() }
-                    .padding(.trailing, 14 * s)
+                BigRoundButton(title: st, symbol: "chevron.up.2", size: 54) { engine.tsrStage() }
+                    .padding(.trailing, 12 * s)
             }
         }
     }
@@ -158,19 +159,18 @@ struct FlightHUD: View {
     private var attitudeReadout: some View {
         HStack(spacing: 6 * s) {
             if !t.lock.isEmpty {
-                Text("HOLD " + t.lock).font(Theme.label(8.5 * s)).tracking(0.8).foregroundColor(Theme.onAccent)
-                    .padding(.horizontal, 8 * s).frame(height: 19 * s)
-                    .background(Capsule().fill(t.lock == "PROGRADE" ? Theme.good : Theme.danger)
-                        .overlay(Capsule().stroke(Theme.cardStroke, lineWidth: 2)))
+                Text("HOLD " + t.lock).font(Theme.label(7 * s)).tracking(0.8).foregroundColor(Theme.onAccent)
+                    .padding(.horizontal, 6 * s).frame(height: 14 * s)
+                    .background(Capsule().fill(t.lock == "PROGRADE" ? Theme.good : Theme.danger))
             }
             Text(String(format: "PITCH %.0f°", t.targetPitchDeg)).foregroundColor(Theme.accentBright)
             Text(String(format: "HDG %03.0f°", t.targetHeadingDeg)).foregroundColor(Theme.warn)
             Text(String(format: "ROLL %.0f°", t.targetRollDeg)).foregroundColor(Theme.inkSoft)
             if t.fine { Text("FINE").foregroundColor(Theme.inkSoft) }
         }
-        .font(Theme.number(11 * s)).monospacedDigit()
-        .padding(.horizontal, 12 * s).frame(height: 30 * s)
-        .background(Theme.panel(15 * s))
+        .font(Theme.number(8.5 * s)).monospacedDigit()
+        .padding(.horizontal, 9 * s).frame(height: 20 * s)
+        .background(Theme.panel(10 * s))
         .allowsHitTesting(false)
     }
 
@@ -197,11 +197,11 @@ struct FlightHUD: View {
                             Haptics.tap()
                             engine.tsrSetWarp(w)
                         } label: {
-                            Text(w >= 1000 ? String(format: "%.0fk×", w / 1000) : String(format: "%.0f×", w)).font(Theme.number(10.5 * s))
+                            Text(w >= 1000 ? String(format: "%.0fk×", w / 1000) : String(format: "%.0f×", w)).font(Theme.number(8.5 * s))
                                 .foregroundColor(ui.tsrWarp == w ? Theme.onAccent : Theme.ink)
-                                .frame(width: 32 * s, height: 26 * s)
+                                .frame(width: 26 * s, height: 20 * s)
                                 .background(Group {
-                                    if ui.tsrWarp == w { ChunkyFace(fill: Theme.accent, radius: 9 * s) }
+                                    if ui.tsrWarp == w { ChunkyFace(fill: Theme.accent, radius: 6 * s) }
                                 })
                                 .frame(minHeight: Theme.minTap)
                                 .contentShape(Rectangle())
@@ -210,8 +210,8 @@ struct FlightHUD: View {
                         .opacity(ok ? 1 : Theme.dimmed)
                     }
                 }
-                .padding(.horizontal, 4 * s)
-                .background(Theme.panel(Theme.tileRadius * s).frame(height: 36 * s))
+                .padding(.horizontal, 3 * s)
+                .background(Theme.panel(Theme.tileRadius * s).frame(height: 26 * s))
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 0) {
@@ -228,8 +228,8 @@ struct FlightHUD: View {
 
     // MARK: gauges
 
-    /// Chunky bottom-centre strip: speed · throttle · altitude (+ apoapsis / periapsis); tap for Q, Mach,
-    /// acceleration. Big rounded digits, coloured value chips.
+    /// Slim bottom-centre strip: speed · throttle · altitude (+ apoapsis / periapsis); tap for Q, Mach,
+    /// acceleration. Rounded monospaced digits, hairline dividers.
     private var telemetryStrip: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
@@ -253,7 +253,7 @@ struct FlightHUD: View {
                     Text("ORBIT").font(Theme.label(8 * s)).tracking(1.2).foregroundColor(Theme.good).padding(.horizontal, 8 * s)
                 }
             }
-            .frame(height: 42 * s)
+            .frame(height: 28 * s)
             if stripDetail {
                 Rectangle().fill(Theme.divider).frame(height: 1)
                 HStack(spacing: 0) {
@@ -278,18 +278,18 @@ struct FlightHUD: View {
                         Text(f.replacingOccurrences(of: "_", with: " ")).font(Theme.label(7 * s)).foregroundColor(Theme.warn).padding(.horizontal, 6 * s)
                     }
                 }
-                .frame(height: 36 * s)
+                .frame(height: 24 * s)
                 .transition(.opacity)
             }
         }
-        .padding(.horizontal, 6 * s)
+        .padding(.horizontal, 4 * s)
         .background(Theme.panel(Theme.cardRadius * s))
         .contentShape(Rectangle())
         .onTapGesture {
             Haptics.toggle(!stripDetail)
             withAnimation(Theme.spring) { stripDetail.toggle() }
         }
-        .padding(.bottom, 4 * s)
+        .padding(.bottom, 2 * s)
     }
 
     /// Entry-heating colour: orange past the hottest part's warning temperature, red near its failure temperature.
@@ -322,24 +322,24 @@ struct FlightHUD: View {
         .frame(minWidth: 58 * s)
     }
 
-    private var stripDivider: some View { Capsule().fill(Theme.cardStroke.opacity(0.7)).frame(width: 2.5 * s, height: 24 * s) }
+    private var stripDivider: some View { Rectangle().fill(Theme.divider).frame(width: 1, height: 16 * s) }
 
     private func cell(_ k: String, _ v: String, _ unit: String, _ tint: Color) -> some View {
         VStack(spacing: 0) {
-            Text(k.uppercased()).font(Theme.label(7 * s)).tracking(0.9).foregroundColor(Theme.inkSoft).lineLimit(1)
+            Text(k.uppercased()).font(Theme.label(5.6 * s)).tracking(0.9).foregroundColor(Theme.inkSoft).lineLimit(1)
             HStack(alignment: .firstTextBaseline, spacing: 2 * s) {
-                Text(v).font(Theme.number(15 * s)).monospacedDigit().foregroundColor(tint).lineLimit(1).minimumScaleFactor(0.6)
-                if !unit.isEmpty { Text(unit).font(Theme.label(7.5 * s)).foregroundColor(Theme.inkSoft) }
+                Text(v).font(Theme.number(11 * s)).monospacedDigit().foregroundColor(tint).lineLimit(1).minimumScaleFactor(0.6)
+                if !unit.isEmpty { Text(unit).font(Theme.label(6.2 * s)).foregroundColor(Theme.inkSoft) }
             }
         }
-        .padding(.horizontal, 10 * s)
-        .frame(minWidth: 66 * s)
+        .padding(.horizontal, 8 * s)
+        .frame(minWidth: 56 * s)
     }
 
     /// Throttle readout in the strip: a thin bar + percent (the control itself is the slider on the left edge).
     private var throttleCell: some View {
         VStack(spacing: 2 * s) {
-            Text("THROTTLE").font(Theme.label(7 * s)).tracking(0.9).foregroundColor(Theme.inkSoft)
+            Text("THROTTLE").font(Theme.label(5.6 * s)).tracking(0.9).foregroundColor(Theme.inkSoft)
             HStack(spacing: 4 * s) {
                 GeometryReader { g in
                     ZStack(alignment: .leading) {
@@ -347,11 +347,10 @@ struct FlightHUD: View {
                         Capsule().fill(Theme.sunny)
                             .frame(width: g.size.width * CGFloat(min(max(t.throttleCmd, 0), 1)))
                             .animation(.easeOut(duration: 0.2), value: t.throttleCmd)
-                        Capsule().stroke(Theme.cardStroke, lineWidth: 2)
                     }
                 }
-                .frame(width: 52 * s, height: 10 * s)
-                Text(String(format: "%3.0f%%", t.throttleCmd * 100)).font(Theme.number(12 * s)).monospacedDigit().foregroundColor(Theme.ink)
+                .frame(width: 44 * s, height: 4 * s)
+                Text(String(format: "%3.0f%%", t.throttleCmd * 100)).font(Theme.number(9 * s)).monospacedDigit().foregroundColor(Theme.ink)
             }
         }
         .padding(.horizontal, 8 * s)
@@ -449,20 +448,20 @@ struct FlightHUD: View {
         } label: {
             HStack(spacing: 5 * s) {
                 if let n = number {
-                    NumberBadge(number: n, tint: on ? Theme.onAccent.opacity(0.85) : Theme.accent, size: 15)
+                    NumberBadge(number: n, tint: on ? Theme.onAccent.opacity(0.85) : Theme.accent, size: 12)
                 } else if let sy = symbol {
-                    Image(systemName: sy).font(Theme.icon(12 * s, .bold))
+                    Image(systemName: sy).font(Theme.icon(10 * s))
                 }
-                Text(name).font(Theme.label(10.5 * s)).lineLimit(1)
+                Text(name).font(Theme.label(9 * s)).lineLimit(1)
                 if toggle {
-                    Text(on ? "ON" : "OFF").font(Theme.number(7.5 * s))
-                        .padding(.horizontal, 5 * s).frame(height: 14 * s)
+                    Text(on ? "ON" : "OFF").font(Theme.number(6.5 * s))
+                        .padding(.horizontal, 4 * s).frame(height: 12 * s)
                         .background(Capsule().fill(on ? Theme.onAccentWash : Theme.inkFaint))
                 }
             }
             .foregroundColor(on ? Theme.onAccent : Theme.ink)
-            .padding(.horizontal, 11 * s)
-            .frame(height: 34 * s)
+            .padding(.horizontal, 9 * s)
+            .frame(height: 26 * s)
             .background(ChunkyFace(fill: on ? Theme.accent : Theme.cardStrong, radius: Theme.buttonRadius * s))
             .padding(.bottom, Theme.lipDepth * s)
             .frame(minHeight: Theme.minTap)

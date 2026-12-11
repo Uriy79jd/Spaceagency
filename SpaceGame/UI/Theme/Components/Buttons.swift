@@ -34,9 +34,11 @@ struct ChunkyFace: View {
     var body: some View {
         let d: CGFloat = Theme.lipDepth * s
         ZStack {
-            shape.fill(fill).overlay(shape.fill(Theme.lipShade))
-                .overlay(shape.stroke(Theme.cardStroke, lineWidth: Theme.outline))
-                .offset(y: d)
+            if d > 0 {
+                shape.fill(fill).overlay(shape.fill(Theme.lipShade))
+                    .overlay(shape.stroke(Theme.cardStroke, lineWidth: Theme.outline))
+                    .offset(y: d)
+            }
             shape.fill(fill)
                 .overlay(shape.fill(Theme.gloss))
                 .overlay(shape.stroke(Theme.cardStroke, lineWidth: Theme.outline))
@@ -68,14 +70,13 @@ struct IconButton: View {
         } label: {
             VStack(spacing: 2 * s) {
                 Image(systemName: symbol)
-                    .font(Theme.icon(16 * s, .bold))
+                    .font(Theme.icon(14 * s))
                     .foregroundColor(active ? Theme.onAccent : Theme.ink)
                     .frame(width: Theme.railButton * s, height: Theme.railButton * s)
                     .background(ChunkyFace(fill: active ? Theme.accent : Theme.cardStrong, radius: Theme.buttonRadius * s))
                     .padding(.bottom, Theme.lipDepth * s)
                 if let l = label {
-                    Text(l.uppercased()).font(Theme.label(6.8 * s)).tracking(0.4).foregroundColor(Theme.onScene)
-                        .shadow(color: Theme.sceneShadow, radius: 0, x: 0, y: 1.2)
+                    Text(l.uppercased()).font(Theme.label(6.2 * s)).tracking(0.5).foregroundColor(Theme.onSceneSoft)
                         .shadow(color: Theme.sceneShadow, radius: 1.5)
                         .lineLimit(1).fixedSize()
                 }
@@ -93,8 +94,7 @@ struct IconButton: View {
 struct BouncyStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.92 : 1)
-            .offset(y: configuration.isPressed ? 2 : 0)
+            .scaleEffect(configuration.isPressed ? 0.95 : 1)
             .brightness(configuration.isPressed ? 0.08 : 0)
             .animation(Theme.spring, value: configuration.isPressed)
     }
@@ -115,12 +115,12 @@ struct GlowButton: View {
             action()
         } label: {
             HStack(spacing: 6 * s) {
-                if let sy = symbol { Image(systemName: sy).font(Theme.icon(14 * s, .bold)).foregroundColor(Theme.onAccent) }
-                Text(title.uppercased()).font(Theme.display(14 * s)).tracking(0.6).foregroundColor(Theme.onAccent)
+                if let sy = symbol { Image(systemName: sy).font(Theme.icon(12 * s, .bold)).foregroundColor(Theme.onAccent) }
+                Text(title.uppercased()).font(Theme.display(12 * s)).tracking(0.8).foregroundColor(Theme.onAccent)
                     .lineLimit(1).fixedSize()
             }
-            .padding(.horizontal, 18 * s)
-            .frame(height: min(max(height, 40), 50) * s)
+            .padding(.horizontal, 16 * s)
+            .frame(height: min(max(height, 30), 40) * s)
             .background(ChunkyFace(fill: Theme.sunny, radius: Theme.buttonRadius * 1.2 * s))
             .padding(.bottom, Theme.lipDepth * s)
             .frame(minHeight: Theme.minTap)
@@ -138,7 +138,7 @@ struct BigRoundButton: View {
     @Environment(\.uiScale) private var s
     let title: String
     var symbol: String = "chevron.up.2"
-    var size: CGFloat = 78
+    var size: CGFloat = 56
     let action: () -> Void
     var body: some View {
         Button {
@@ -146,8 +146,8 @@ struct BigRoundButton: View {
             action()
         } label: {
             VStack(spacing: 0) {
-                Image(systemName: symbol).font(Theme.icon(20 * s, .bold))
-                Text(title.uppercased()).font(Theme.display(12 * s)).lineLimit(1).minimumScaleFactor(0.6)
+                Image(systemName: symbol).font(Theme.icon(size * 0.24 * s, .bold))
+                Text(title.uppercased()).font(Theme.display(size * 0.17 * s)).tracking(0.5).lineLimit(1).minimumScaleFactor(0.6)
             }
             .foregroundColor(Theme.onAccent)
             .frame(width: size * s, height: size * s)
@@ -179,7 +179,7 @@ struct SoftButton: View {
             .foregroundColor(filled ? Theme.onAccent : Theme.ink)
             .padding(.horizontal, 8 * s)
             .frame(maxWidth: .infinity)
-            .frame(height: 32 * s)
+            .frame(height: 30 * s)
             .background(ChunkyFace(fill: filled ? tint : Theme.cardStrong, radius: Theme.buttonRadius * s))
             .padding(.bottom, Theme.lipDepth * s)
             .frame(minHeight: Theme.minTap)

@@ -59,11 +59,11 @@ struct HoldTile: View {
 
 private func tileFace(symbol: String, label: String, active: Bool, s: CGFloat) -> some View {
     VStack(spacing: 1) {
-        Image(systemName: symbol).font(Theme.icon(14 * s, .bold))
-        Text(label.uppercased()).font(Theme.label(6.4 * s)).tracking(0.3).lineLimit(1).minimumScaleFactor(0.6)
+        Image(systemName: symbol).font(Theme.icon(12 * s))
+        Text(label.uppercased()).font(Theme.label(5.4 * s)).tracking(0.4).lineLimit(1).minimumScaleFactor(0.6)
     }
     .foregroundColor(active ? Theme.onAccent : Theme.ink)
-    .frame(width: 46 * s, height: 42 * s)
+    .frame(width: 36 * s, height: 32 * s)
     .background(ChunkyFace(fill: active ? Theme.accent : Theme.cardStrong, radius: Theme.buttonRadius * s))
     .padding(.bottom, Theme.lipDepth * s)
 }
@@ -80,15 +80,14 @@ struct NudgeButton: View {
     @State private var holding = false
     @State private var token = 0
     var body: some View {
-        Image(systemName: symbol).font(Theme.icon(17 * s, .bold))
+        Image(systemName: symbol).font(Theme.icon(12 * s, .bold))
             .foregroundColor(Theme.ink)
-            .frame(width: 44 * s, height: 40 * s)
+            .frame(width: 34 * s, height: 30 * s)
             .background(ChunkyFace(fill: pressed ? Theme.accent : tint, radius: Theme.buttonRadius * s))
             .padding(.bottom, Theme.lipDepth * s)
-            .scaleEffect(pressed ? 0.92 : 1)
-            .offset(y: pressed ? 2 : 0)
+            .scaleEffect(pressed ? 0.95 : 1)
             .animation(Theme.spring, value: pressed)
-            .frame(minWidth: Theme.minTap, minHeight: Theme.minTap)
+            .frame(minWidth: 38 * s, minHeight: 36 * s)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { _ in
@@ -119,26 +118,26 @@ struct SteeringPad: View {
     var body: some View {
         let holdK: Double = 0.35                               // squared in GameEngine.tsrSetStick: ≈ 3°/s
         VStack(spacing: 0) {
-            NudgeButton(symbol: "chevron.up", tint: Theme.accent.opacity(0.85), tap: { nudge(1, 0) }) { on in hold(on ? SIMD2(0, holdK) : .zero) }
+            NudgeButton(symbol: "chevron.up", tint: Theme.accent.opacity(0.55), tap: { nudge(1, 0) }) { on in hold(on ? SIMD2(0, holdK) : .zero) }
             HStack(spacing: 2 * s) {
-                NudgeButton(symbol: "chevron.left", tint: Theme.warn.opacity(0.9), tap: { nudge(0, -1) }) { on in hold(on ? SIMD2(-holdK, 0) : .zero) }
+                NudgeButton(symbol: "chevron.left", tint: Theme.warn.opacity(0.55), tap: { nudge(0, -1) }) { on in hold(on ? SIMD2(-holdK, 0) : .zero) }
                 VStack(spacing: 0) {
-                    Text(String(format: "%.0f°", pitchDeg)).font(Theme.number(10 * s)).foregroundColor(Theme.accentBright)
-                    Text(String(format: "%03.0f°", headingDeg)).font(Theme.number(9 * s)).foregroundColor(Theme.warn)
+                    Text(String(format: "%.0f°", pitchDeg)).font(Theme.number(8.5 * s)).foregroundColor(Theme.accentBright)
+                    Text(String(format: "%03.0f°", headingDeg)).font(Theme.number(7.5 * s)).foregroundColor(Theme.warn)
                 }
                 .lineLimit(1).minimumScaleFactor(0.6)
-                .frame(width: 40 * s, height: 40 * s)
+                .frame(width: 32 * s, height: 32 * s)
                 .background(Circle().fill(Theme.inkFaint).overlay(Circle().stroke(Theme.cardStroke, lineWidth: Theme.outline)))
-                NudgeButton(symbol: "chevron.right", tint: Theme.warn.opacity(0.9), tap: { nudge(0, 1) }) { on in hold(on ? SIMD2(holdK, 0) : .zero) }
+                NudgeButton(symbol: "chevron.right", tint: Theme.warn.opacity(0.55), tap: { nudge(0, 1) }) { on in hold(on ? SIMD2(holdK, 0) : .zero) }
             }
-            NudgeButton(symbol: "chevron.down", tint: Theme.accent.opacity(0.85), tap: { nudge(-1, 0) }) { on in hold(on ? SIMD2(0, -holdK) : .zero) }
+            NudgeButton(symbol: "chevron.down", tint: Theme.accent.opacity(0.55), tap: { nudge(-1, 0) }) { on in hold(on ? SIMD2(0, -holdK) : .zero) }
         }
-        .padding(4 * s)
+        .padding(3 * s)
         .background(Theme.panel(Theme.cardRadius * s))
     }
 }
 
-/// Marker on the steering rings (GameEngine projects them): chunky outlined triangles / chevrons.
+/// Marker on the steering rings (GameEngine projects them): small triangles / chevrons with a thin dark edge.
 /// "pitch" / "heading" = the draggable target handles (cyan / orange triangles pointing at the ring), "nose" = where
 /// the craft points (small open diamond), "pro" = prograde (green chevron), "retro" = retrograde (pink chevron).
 struct SteeringMarker: View {
@@ -147,25 +146,25 @@ struct SteeringMarker: View {
     var body: some View {
         switch kind {
         case "pitch", "heading":
-            // chunky knobs: a big rounded triangle with an ink outline (easy to find under a thumb)
+            // knobs: a solid triangle with a thin dark edge (the ring drag grabs within 44 pt, so the knob can stay small)
             let tint: Color = kind == "pitch" ? Theme.accentBright : Theme.warn
             MarkerTriangle()
                 .fill(tint)
-                .overlay(MarkerTriangle().stroke(Theme.cardStroke, style: StrokeStyle(lineWidth: 2.2, lineJoin: .round)))
-                .frame(width: 20 * s, height: 18 * s)
-                .shadow(color: Theme.sceneShadow, radius: 0, x: 0, y: 1.5)
+                .overlay(MarkerTriangle().stroke(Theme.sceneShadow, style: StrokeStyle(lineWidth: 1.2, lineJoin: .round)))
+                .frame(width: 15 * s, height: 13 * s)
+                .shadow(color: Theme.sceneShadow, radius: 2)
         case "nose":
-            Rectangle().stroke(Theme.cardStroke, lineWidth: 4)
-                .overlay(Rectangle().stroke(Theme.onScene, lineWidth: 1.8))
+            Rectangle().stroke(Theme.sceneShadow, lineWidth: 3)
+                .overlay(Rectangle().stroke(Theme.onScene, lineWidth: 1.4))
                 .frame(width: 9 * s, height: 9 * s).rotationEffect(.degrees(45))
         case "pro":
-            MarkerChevron().stroke(Theme.cardStroke, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
-                .overlay(MarkerChevron().stroke(Theme.good, style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round)))
-                .frame(width: 15 * s, height: 10 * s)
+            MarkerChevron().stroke(Theme.sceneShadow, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+                .overlay(MarkerChevron().stroke(Theme.good, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)))
+                .frame(width: 13 * s, height: 9 * s)
         default:
-            MarkerChevron().stroke(Theme.cardStroke, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
-                .overlay(MarkerChevron().stroke(Theme.danger, style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round)))
-                .frame(width: 15 * s, height: 10 * s).rotationEffect(.degrees(180))
+            MarkerChevron().stroke(Theme.sceneShadow, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+                .overlay(MarkerChevron().stroke(Theme.danger, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)))
+                .frame(width: 13 * s, height: 9 * s).rotationEffect(.degrees(180))
         }
     }
 }

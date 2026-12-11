@@ -17,15 +17,19 @@ import UIKit
 // (sky cyan, sunny yellow for the main action, orange, lime, coral); bigger thumb-sized targets. The tokens and the
 // shared widgets (ChunkyFace, Buttons.swift) carry the look, so every screen follows; the steering-ring colours are
 // still shared with the renderer (StyleTokens).
+// Compact pass (Camren 2026-12-11 19:12: "the UI is too distracting, too big, it takes up the screen and looks
+// cheap"): kept the friendly rounded shapes and colours, dropped the chunk — see-through dark glass panels with a
+// hairline edge, no lips or thick outlines, a faint gloss, medium-weight rounded type and smaller controls, so the
+// rocket keeps the screen.
 enum Theme {
     // MARK: colours — cartoony mobile (Camren 2026-12-11): navy panels, ink outlines, glossy chunky buttons
     /// Panel fill (deep navy, ~94 % opaque), its lighter top (panel gradient) and the raised fill (rows, tiles, idle
     /// buttons).
-    static let card = Color(red: 0.098, green: 0.161, blue: 0.302).opacity(0.94)
-    static let cardTop = Color(red: 0.153, green: 0.239, blue: 0.424)
-    static let cardStrong = Color(red: 0.169, green: 0.267, blue: 0.467)
-    /// Ink outline round panels and buttons (thick, dark navy) and dividers inside panels.
-    static let cardStroke = Color(red: 0.020, green: 0.039, blue: 0.098)
+    static let card = Color(red: 0.055, green: 0.085, blue: 0.150).opacity(0.62)
+    static let cardTop = Color(red: 0.110, green: 0.150, blue: 0.240).opacity(0.70)
+    static let cardStrong = Color(red: 0.150, green: 0.200, blue: 0.310).opacity(0.80)
+    /// Hairline edge round panels and buttons (a faint light line, glass-like) and dividers inside panels.
+    static let cardStroke = Color.white.opacity(0.16)
     static let divider = Color.white.opacity(0.14)
     /// Text: white, soft periwinkle secondary, dark wells (tracks, empty bars).
     static let ink = Color(red: 0.98, green: 0.99, blue: 1.0)
@@ -39,7 +43,7 @@ enum Theme {
     static let danger = rgb(StyleTokens.danger)            // = retrograde
     static let good = rgb(StyleTokens.good)                // = prograde
     /// Sunny yellow: the one big main action (LAUNCH, STAGE, PLAY).
-    static let sunny = Color(red: 1.0, green: 0.780, blue: 0.180)
+    static let sunny = Color(red: 1.0, green: 0.800, blue: 0.300)
     static let shadow = Color.black.opacity(0.35)
     static let scrim = Color.black.opacity(0.45)
     /// "Gradient" primary (kept as a ShapeStyle so every screen that fills with it follows).
@@ -64,11 +68,11 @@ enum Theme {
     static let markerFocused = accent
     static let markerOther = warn
     /// Glossy top half on chunky faces, and the hairline highlight on the primary button (top edge).
-    static let gloss = LinearGradient(colors: [Color.white.opacity(0.34), Color.white.opacity(0.0)], startPoint: .top, endPoint: .center)
+    static let gloss = LinearGradient(colors: [Color.white.opacity(0.10), Color.white.opacity(0.0)], startPoint: .top, endPoint: .center)
     static let bevel = LinearGradient(colors: [Color.white.opacity(0.45), Color.white.opacity(0.0)], startPoint: .top, endPoint: .bottom)
     /// Chunky faces: ink outline width, depth of the darker lip under a button, the lip's shade.
-    static let outline: CGFloat = 2.5
-    static let lipDepth: CGFloat = 3.5
+    static let outline: CGFloat = 1
+    static let lipDepth: CGFloat = 0
     static let lipShade = Color.black.opacity(0.40)
     /// Stainless part thumbnails (PartGlyph) — light on dark like the part icons.
     static let steel = LinearGradient(colors: [Color(white: 0.92), Color(white: 0.62), Color(white: 0.84)],
@@ -93,27 +97,27 @@ enum Theme {
     }
 
     // MARK: type — SF Pro Rounded, heavy weights (cartoony), digits monospaced
-    static func display(_ s: CGFloat) -> Font { .system(size: s * 1.05, weight: .black, design: .rounded) }
-    static func title(_ s: CGFloat) -> Font { .system(size: s * 1.05, weight: .heavy, design: .rounded) }
-    static func label(_ s: CGFloat) -> Font { .system(size: s * 1.12, weight: .bold, design: .rounded) }
-    static func body(_ s: CGFloat) -> Font { .system(size: s * 1.05, weight: .semibold, design: .rounded) }
-    static func number(_ s: CGFloat) -> Font { .system(size: s * 1.08, weight: .heavy, design: .rounded).monospacedDigit() }
-    /// SF Symbol glyphs: chunky (bold / semibold for the light ones), rounded.
+    static func display(_ s: CGFloat) -> Font { .system(size: s, weight: .bold, design: .rounded) }
+    static func title(_ s: CGFloat) -> Font { .system(size: s, weight: .semibold, design: .rounded) }
+    static func label(_ s: CGFloat) -> Font { .system(size: s, weight: .semibold, design: .rounded) }
+    static func body(_ s: CGFloat) -> Font { .system(size: s, weight: .medium, design: .rounded) }
+    static func number(_ s: CGFloat) -> Font { .system(size: s, weight: .semibold, design: .rounded).monospacedDigit() }
+    /// SF Symbol glyphs: medium weight (regular for the light ones), rounded.
     static func icon(_ s: CGFloat, _ w: Font.Weight = .regular) -> Font {
-        let weight: Font.Weight = (w == .light || w == .ultraLight || w == .thin) ? .semibold : .bold
-        return .system(size: s * 1.08, weight: weight, design: .rounded)
+        let weight: Font.Weight = (w == .light || w == .ultraLight || w == .thin) ? .regular : .medium
+        return .system(size: s, weight: weight, design: .rounded)
     }
     /// Small-caps caption tracking.
     static let tracking: CGFloat = 0.8
 
     // MARK: metrics (multiplied by the UI scale)
-    static let cardRadius: CGFloat = 14
-    static let tileRadius: CGFloat = 11
-    static let buttonRadius: CGFloat = 12
-    static let minTap: CGFloat = 46
+    static let cardRadius: CGFloat = 12
+    static let tileRadius: CGFloat = 9
+    static let buttonRadius: CGFloat = 9
+    static let minTap: CGFloat = 44
     /// Edge rails (builder tools / flight edge controls): width and button size.
-    static let railWidth: CGFloat = 48
-    static let railButton: CGFloat = 40
+    static let railWidth: CGFloat = 44
+    static let railButton: CGFloat = 32
     static let spring = Animation.spring(response: 0.28, dampingFraction: 0.68)
 
     /// UI scale from the screen height (375 pt small phones … 440 pt big ones) and the Settings size.
@@ -123,16 +127,14 @@ enum Theme {
         return base * CGFloat(GameSettings.uiScale)
     }
 
-    /// Panel background (one place for every panel): navy gradient, thick ink outline, a thin inner rim light and a
-    /// dark lip below, like a chunky game card.
+    /// Panel background (one place for every panel): dark frosted glass (the scene blurred behind it), a faint navy
+    /// tint and a hairline edge.
     static func panel(_ r: CGFloat) -> some View {
         ZStack {
-            RoundedRectangle(cornerRadius: r, style: .continuous).fill(cardStroke.opacity(0.6)).offset(y: lipDepth)
+            RoundedRectangle(cornerRadius: r, style: .continuous).fill(.ultraThinMaterial)
+                .environment(\.colorScheme, .dark)
             RoundedRectangle(cornerRadius: r, style: .continuous)
-                .fill(LinearGradient(colors: [cardTop.opacity(0.96), card], startPoint: .top, endPoint: .bottom))
-            RoundedRectangle(cornerRadius: max(r - outline, 1), style: .continuous)
-                .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
-                .padding(outline)
+                .fill(LinearGradient(colors: [cardTop, card], startPoint: .top, endPoint: .bottom))
             RoundedRectangle(cornerRadius: r, style: .continuous).strokeBorder(cardStroke, lineWidth: outline)
         }
     }

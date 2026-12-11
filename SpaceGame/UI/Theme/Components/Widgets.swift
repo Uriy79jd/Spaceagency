@@ -137,7 +137,7 @@ struct SliderRow: View {
             HStack {
                 Text(title).font(Theme.label(9 * s)).foregroundColor(Theme.ink)
                 Spacer()
-                Text(valueText).font(Theme.number(12 * s)).monospacedDigit().foregroundColor(Theme.accent)
+                Text(valueText).font(Theme.number(10 * s)).monospacedDigit().foregroundColor(Theme.accent)
             }
             Slider(value: Binding(get: { value }, set: { v in
                 let span: Double = max(range.upperBound - range.lowerBound, 1e-9)
@@ -182,20 +182,18 @@ struct VerticalSlider: View {
     var body: some View {
         VStack(spacing: 3 * s) {
             SectionLabel(text: title)
-            Text(valueText).font(Theme.number(12 * s)).monospacedDigit().foregroundColor(Theme.ink).lineLimit(1).minimumScaleFactor(0.6)
+            Text(valueText).font(Theme.number(10 * s)).monospacedDigit().foregroundColor(Theme.ink).lineLimit(1).minimumScaleFactor(0.6)
             quick(topLabel, 1)
             GeometryReader { g in
                 let h = g.size.height
                 let f = CGFloat(min(max(value, 0), 1))
                 ZStack(alignment: .bottom) {
-                    // chunky track: outlined well, sunny fill, a fat rounded thumb (Camren 2026-12-11 cartoony UI)
-                    Capsule().fill(Theme.inkFaint).frame(width: 14 * s)
-                        .overlay(Capsule().stroke(Theme.cardStroke, lineWidth: Theme.outline))
-                    Capsule().fill(Theme.sunny).frame(width: 9 * s, height: max(9 * s, h * f - 2.5 * s))
-                        .padding(.bottom, 2.5 * s)
-                    ChunkyFace(fill: Theme.sunny, radius: 7 * s)
-                        .frame(width: 32 * s, height: 16 * s)
-                        .offset(y: -(h * f - 8 * s))
+                    // slim track, warm fill, a small rounded thumb (Camren 2026-12-11)
+                    Capsule().fill(Theme.inkFaint).frame(width: 6 * s)
+                    Capsule().fill(Theme.sunny).frame(width: 6 * s, height: max(6 * s, h * f))
+                    ChunkyFace(fill: Theme.ink, radius: 4 * s)
+                        .frame(width: 22 * s, height: 8 * s)
+                        .offset(y: -(h * f - 4 * s))
                 }
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
@@ -210,7 +208,7 @@ struct VerticalSlider: View {
                     }
                 }.onEnded { _ in lastTick = -1; startValue = nil })
             }
-            .frame(width: 40 * s)
+            .frame(width: 30 * s)
             .frame(height: height * s)
             quick(bottomLabel, 0)
         }
@@ -222,7 +220,7 @@ struct VerticalSlider: View {
             Haptics.lock()
             value = v
         } label: {
-            Text(t).font(Theme.number(9 * s)).foregroundColor(Theme.accentBright)
+            Text(t).font(Theme.number(7.5 * s)).foregroundColor(Theme.inkSoft)
                 .frame(minWidth: 36, minHeight: 24).contentShape(Rectangle())
         }
         .buttonStyle(BouncyStyle())
@@ -245,7 +243,7 @@ struct Joystick: View {
                 p.move(to: CGPoint(x: 8 * s, y: radius)); p.addLine(to: CGPoint(x: radius * 2 - 8 * s, y: radius))
             }
             .stroke(Theme.divider, lineWidth: 1)
-            ChunkyFace(fill: Theme.accent, radius: 13 * s, circle: true).frame(width: 26 * s, height: 26 * s)
+            ChunkyFace(fill: Theme.accent, radius: 10 * s, circle: true).frame(width: 20 * s, height: 20 * s)
                 .offset(knob)
             VStack { Spacer(); SectionLabel(text: title).padding(.bottom, 2 * s) }
         }
