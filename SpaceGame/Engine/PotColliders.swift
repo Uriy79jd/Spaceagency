@@ -200,7 +200,7 @@ extension PotWalker {
                 var trunk: SIMD4<Double>? = nil
                 if r3 < prob && !treeExcluded(root) && treeGroundOK(root) {
                     let oak = smoothf(0.6, 0.75, clump) * (r4 >= 0.45 ? 1 : 0)
-                    let scale = (0.65 + 0.6 * r4) * (1 + 0.15 * oak)
+                    let scale = (0.85 + 0.75 * r4) * (1 + 0.15 * oak)          // = treeInstance (Trees.metal)
                     let sxz = (0.92 + 0.26 * oak) * (0.9 + 0.2 * r2)
                     // the scanned trunk is ~0.1 m in radius at the base; crown from ~1.6 m
                     trunk = SIMD4(Double(root.x), Double(root.y), Double(0.1 * scale * sxz), Double(4.4 * scale))

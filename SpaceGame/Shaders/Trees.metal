@@ -6,9 +6,11 @@
 // yaw and tint (an olive mesquite-like look ↔ the deeper green of live-oak mottes). No instance buffer: like the grass, every instance id maps
 // to a cell of a camera-centred grid snapped to WORLD cells (trees never swim), and a hash of the world cell
 // decides presence, species, size, yaw. Two LODs:
-//   near  instanced TreeMesh (stems + lumpy canopy), wind sway, shrinks out between lod.x and lod.y
-//   far   camera-facing impostor quad with a procedural canopy silhouette (alpha-to-coverage), grows in
-//         over the same band, out to the grid edge
+//   near  instanced TreeMesh (stems + lumpy canopy), wind sway
+//   far   camera-facing impostor quad showing a picture of the SAME tree, baked from the mesh by
+//         tools/tree/bake_impostor.py (16 views round the tree, colour + normal + AO), at the same size
+// Between lod.x and lod.y the two swap with a screen-space dither cross-fade (no size change, so a tree never
+// "grows" out of a blob as you walk up to it); the impostors dither out again at the far edge of the grid.
 // Trees are kept back from the stand apron, the TV-1 pad + flame trench and the landing zone.
 
 struct TreeParams {
@@ -83,7 +85,7 @@ inline TreeInst treeInstance(uint iid, constant TreeParams& g, const device floa
     t.sink = 0.25 + 2.2 * gs.slope;
     t.valid = r3 < p && !treeExcluded(t.root) && treeGroundOK(gs);
     t.oak = smoothstep(0.6, 0.75, clump) * step(0.45, r4);          // oaks in the dense heart of a motte
-    t.scale = mix(0.65, 1.25, r4) * mix(1.0, 1.15, t.oak);
+    t.scale = mix(0.85, 1.6, r4) * mix(1.0, 1.15, t.oak);           // 3.9…8.5 m tall (PotColliders keeps in step)
     t.yaw = r1 * 6.2831853;
     t.seed = r2;
     return t;
@@ -99,7 +101,18 @@ struct TreeOut {
     float leaf;                // 1 canopy, 0 wood
     float shell;               // canopy: 0 inner … 1 outer surface of the crown (breaks up the silhouette)
     float4 shadowPos;
+    float4 imp;                // x near↔impostor dither fade (0 near … 1 impostor); impostor: y view 0…16, z yaw, w bark tint
 };
+
+// impostor atlas layout (tools/tree/bake_impostor.py): 16 views in a 4 × 4 grid, each cell u ∈ ±HALF_W, v from V0
+constant float kImpHalfW = 2.95;
+constant float kImpV0 = -0.25;
+constant float kImpViews = 16.0;
+
+/// Per-tree crown shape: broader, lower crowns for the oaks, taller and lighter for the rest (near mesh and impostor).
+inline float2 treeShape(TreeInst t) {
+    return float2(mix(0.92, 1.18, t.oak) * (0.9 + 0.2 * t.seed), mix(1.06, 0.9, t.oak));
+}
 
 inline float3 leafColor(float oak, float v) {
     // the scanned leaf texture's average (linear) with the same per-tree tints the near trees get
@@ -118,11 +131,11 @@ vertex TreeOut treeVertex(VertexIn in [[stage_in]], uint iid [[instance_id]],
     TreeOut o;
     TreeInst t = treeInstance(iid, g, gl, ng);
     float dist = length(t.root - f.cameraWorld.xz);
-    float lodK = 1.0 - smoothstep(g.lod.x, g.lod.y, dist);
-    if (!t.valid || lodK < 0.01) {
+    float xf = smoothstep(g.lod.x, g.lod.y, dist);                   // 0 mesh … 1 impostor (dithered, same size)
+    if (!t.valid || xf > 0.99) {
         o.position = float4(0.0, 0.0, -2.0, 1.0);
         o.worldPos = float3(0.0); o.normal = float3(0.0, 1.0, 0.0); o.color = float3(0.0); o.ao = 1.0;
-        o.quad = float2(0.0); o.leaf = 0.0; o.shell = 0.0; o.shadowPos = float4(0.0);
+        o.quad = float2(0.0); o.leaf = 0.0; o.shell = 0.0; o.shadowPos = float4(0.0); o.imp = float4(0.0);
         return o;
     }
     float3 p = in.position.xyz;
@@ -130,13 +143,13 @@ vertex TreeOut treeVertex(VertexIn in [[stage_in]], uint iid [[instance_id]],
     float mat = in.uv.z;
     bool leaf = mat > 1.5;
     // a little shape variety between instances: broader, lower crowns for the oaks, taller and lighter for the rest
-    float sxz = mix(0.92, 1.18, t.oak) * (0.9 + 0.2 * t.seed);
-    float sy = mix(1.06, 0.9, t.oak);
+    float2 shp = treeShape(t);
+    float sxz = shp.x, sy = shp.y;
     p = float3(p.x * sxz, p.y * sy, p.z * sxz);
     nrm = normalize(nrm / float3(sxz, sy, sxz));
-    // yaw + size (+ the LOD shrink as the impostor takes over)
+    // yaw + size
     float cy = cos(t.yaw), sy2 = sin(t.yaw);
-    p = float3(p.x * cy - p.z * sy2, p.y, p.x * sy2 + p.z * cy) * t.scale * lodK;
+    p = float3(p.x * cy - p.z * sy2, p.y, p.x * sy2 + p.z * cy) * t.scale;
     nrm = float3(nrm.x * cy - nrm.z * sy2, nrm.y, nrm.x * sy2 + nrm.z * cy);
     // wind: the whole crown leans with the gusts, the branch tips and leaves flutter
     float time = g.misc.x;
@@ -162,10 +175,12 @@ vertex TreeOut treeVertex(VertexIn in [[stage_in]], uint iid [[instance_id]],
     o.leaf = leaf ? 1.0 : (mat > 0.5 ? 0.3 : 0.0);
     o.shell = in.uv.w;
     o.shadowPos = f.lightViewProj * float4(rel, 1.0);
+    o.imp = float4(xf, 0.0, 0.0, 0.0);
     return o;
 }
 
-// Far impostor: cylindrical billboard (stays upright), 4 vertices per instance.
+// Far impostor: cylindrical billboard (stays upright), 4 vertices per instance, sized exactly like the near tree
+// (the baked views are orthographic pictures of the mesh, so the silhouettes line up during the cross-fade).
 vertex TreeOut treeImpostorVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
                                   constant FrameUniforms& f [[buffer(1)]],
                                   constant TreeParams& g [[buffer(2)]],
@@ -178,26 +193,33 @@ vertex TreeOut treeImpostorVertex(uint vid [[vertex_id]], uint iid [[instance_id
     if (!t.valid || k < 0.01) {
         o.position = float4(0.0, 0.0, -2.0, 1.0);
         o.worldPos = float3(0.0); o.normal = float3(0.0, 1.0, 0.0); o.color = float3(0.0); o.ao = 1.0;
-        o.quad = float2(0.0); o.leaf = 0.0; o.shell = 0.0; o.shadowPos = float4(0.0);
+        o.quad = float2(0.0); o.leaf = 0.0; o.shell = 0.0; o.shadowPos = float4(0.0); o.imp = float4(0.0);
         return o;
     }
     float2 c = float2(float(vid & 1u), float((vid >> 1u) & 1u));      // 0..1
-    float w = mix(3.6, 4.2, t.oak) * t.scale * k;
-    float h = mix(4.9, 4.3, t.oak) * t.scale * k;
-    float3 base = float3(t.root.x, t.groundY - t.sink * 0.6, t.root.y);
+    float2 shp = treeShape(t);
+    float w = 2.0 * kImpHalfW * shp.x * t.scale;
+    float h = 2.0 * kImpHalfW * shp.y * t.scale;
+    float3 base = float3(t.root.x, t.groundY - t.sink * t.scale, t.root.y);   // where the near mesh's trunk base sits
     float3 toCam = f.cameraWorld.xyz - base;
-    float2 side = normalize(float2(toCam.z, -toCam.x) + float2(1e-4, 0.0));
-    float3 wp = base + float3(side.x, 0.0, side.y) * (c.x - 0.5) * w + float3(0.0, c.y * (h + t.sink * 0.6) - 0.15, 0.0);
+    float2 tc = normalize(toCam.xz + float2(1e-4, 0.0));
+    float2 side = float2(tc.y, -tc.x);                              // = the baked view's u axis for this camera direction
+    float3 wp = base + float3(side.x, 0.0, side.y) * (c.x - 0.5) * w + float3(0.0, kImpV0 * shp.y * t.scale + c.y * h, 0.0);
     float3 rel = wp - f.cameraWorld.xyz;
     o.position = f.viewProj * float4(rel, 1.0);
     o.worldPos = rel;
-    o.normal = normalize(float3(toCam.x, 0.0, toCam.z) + float3(0.0, 1e-3, 0.0));
-    o.color = leafColor(t.oak, t.seed);
+    o.normal = float3(tc.x, 0.0, tc.y);
+    // camera direction in the tree's own frame (undo the instance yaw) → which baked view
+    float cy = cos(t.yaw), sy = sin(t.yaw);
+    float2 lc = float2(tc.x * cy + tc.y * sy, -tc.x * sy + tc.y * cy);
+    float az = atan2(lc.x, lc.y);                                    // view i was baked from azimuth i · 2π / 16
+    o.imp = float4(k, fract(az / (2.0 * M_PI_F) + 1.0) * kImpViews, t.yaw, 0.95 + 0.1 * t.seed);
+    o.color = mix(float3(1.08, 1.04, 0.82), float3(0.82, 0.92, 0.78), t.oak) * (0.9 + 0.2 * t.seed);   // = the near leaf tint
     o.ao = 1.0;
-    o.quad = float2(c.x * 2.0 - 1.0, c.y);
-    o.leaf = 2.0 + t.oak + floor(t.seed * 64.0) * 4.0;            // impostor marker + species + a stable seed
+    o.quad = c;
+    o.leaf = 1.0;
     o.shell = 0.0;
-    o.shadowPos = float4(0.0);
+    o.shadowPos = f.lightViewProj * float4(rel, 1.0);
     return o;
 }
 
@@ -242,6 +264,7 @@ fragment float4 treeFragment(TreeOut in [[stage_in]],
     constexpr sampler cmp(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less_equal);
     constexpr sampler barkS(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
     constexpr sampler leafS(filter::linear, mip_filter::linear, address::clamp_to_edge);
+    if (ign(in.position.xy) < in.imp.x) discard_fragment();            // cross-fade: these pixels belong to the impostor
     float3 V = normalize(-in.worldPos + float3(0.0, 1e-4, 0.0));
     float3 N = normalize(in.normal + float3(0.0, 1e-4, 0.0));
     if (dot(N, V) < 0.0) N = -N;                                         // two-sided
@@ -274,34 +297,53 @@ fragment float4 treeFragment(TreeOut in [[stage_in]],
     return float4(treeFog(col, in.worldPos, f), cov);
 }
 
-// Impostor silhouette: irregular crown (blob + noise edge) on a short dark trunk; alpha-to-coverage edge.
+// Impostor: the baked pictures of the real tree. The two views either side of the camera's direction are blended,
+// the baked normals are turned by the tree's yaw and lit like the near mesh, coverage goes to alpha-to-coverage.
+inline float2 treeImpUV(float view, float2 c) {
+    float v = fmod(view, kImpViews);
+    float2 cell = float2(fmod(v, 4.0), floor(v / 4.0));
+    return (cell + float2(c.x, 1.0 - c.y)) * 0.25;
+}
+
 fragment float4 treeImpostorFragment(TreeOut in [[stage_in]],
                                      constant FrameUniforms& f [[buffer(1)]],
-                                     texturecube<float> envMap [[texture(1)]]) {
-    float oak = fract(in.leaf * 0.25) * 4.0 - 2.0;            // decode species (0…1)
-    oak = clamp(oak, 0.0, 1.0);
-    float seed = floor(in.leaf * 0.25) / 64.0;
-    float2 q = in.quad;                                        // x −1…1 across, y 0…1 up
-    float crownY = mix(0.64, 0.6, oak);
-    float2 cq = float2(q.x / mix(0.95, 0.98, oak), (q.y - crownY) / mix(0.36, 0.4, oak));
-    float ang = atan2(cq.y, cq.x);
-    // lobed crown: a few big lobes round the rim, finer ragged leaf clumps on top of them
-    float lobes = vnoise2(float2(ang * 2.2 + seed * 40.0, seed * 13.0)) * 0.35 + vnoise2(float2(ang * 5.1 - seed * 23.0, seed * 7.0)) * 0.12;
-    float edge = lobes + vnoise2(q * 9.0 + seed * 21.0) * 0.14 + vnoise2(q * 23.0 + seed * 5.0) * 0.07;
-    float crown = 1.0 - length(cq) + edge - 0.22;
-    float trunk = (abs(q.x) < 0.06 && q.y < crownY) ? 1.0 : 0.0;
-    float cov = max(smoothstep(-0.04, 0.04, crown), trunk);
+                                     depth2d<float> shadowMap [[texture(0)]],
+                                     texturecube<float> envMap [[texture(1)]],
+                                     texture2d<float> impAlb [[texture(5)]],
+                                     texture2d<float> impNrm [[texture(6)]]) {
+    if (ign(in.position.xy) >= in.imp.x) discard_fragment();           // cross-fade: these pixels belong to the mesh
+    constexpr sampler impS(filter::linear, mip_filter::linear, address::clamp_to_edge, lod_clamp(0.0f, 4.0f));
+    constexpr sampler cmp(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less_equal);
+    float2 c = float2(clamp(in.quad.x, 0.004, 0.996), clamp(in.quad.y, 0.004, 0.996));
+    float v0 = floor(in.imp.y), fv = in.imp.y - v0;
+    float2 uv0 = treeImpUV(v0, c), uv1 = treeImpUV(v0 + 1.0, c);
+    float4 a0 = impAlb.sample(impS, uv0), a1 = impAlb.sample(impS, uv1);
+    float4 n0 = impNrm.sample(impS, uv0), n1 = impNrm.sample(impS, uv1);
+    float cov = mix(a0.a, a1.a, fv);
+    // close up the edge is sharpened to about a pixel (like the near leaves); far away the mip levels' coverage is
+    // kept as it is, so alpha-to-coverage shows a crown as full as the mesh's
+    float lod = impAlb.calculate_unclamped_lod(impS, uv0);
+    float sharp = clamp((cov - 0.5) / max(fwidth(cov), 1e-4) + 0.5, 0.0, 1.0);
+    cov = mix(sharp, min(cov * 1.25, 1.0), clamp(lod, 0.0, 1.0));
     if (cov < 0.02) discard_fragment();
+    // colour where each view actually has the tree (no bleed of one view's empty texels into the other's)
+    float w0 = a0.a * (1.0 - fv), w1 = a1.a * fv;
+    float ws = max(w0 + w1, 1e-4);
+    float3 albedo = (a0.rgb * w0 + a1.rgb * w1) / ws;
+    float4 nb = (n0 * w0 + n1 * w1) / ws;
+    float leaf = smoothstep(0.55, 0.7, nb.a);
+    float ao = leaf > 0.5 ? (nb.a - 0.5) * 2.0 : nb.a * 2.0;
+    albedo *= mix(float3(in.imp.w), in.color, leaf);
+    float3 nl = nb.rgb * 2.0 - 1.0;
+    float cy = cos(in.imp.z), sy = sin(in.imp.z);
+    float3 N = normalize(float3(nl.x * cy - nl.z * sy, nl.y, nl.x * sy + nl.z * cy) + float3(0.0, 1e-4, 0.0));
     float3 V = normalize(-in.worldPos + float3(0.0, 1e-4, 0.0));
-    // fake crown normal from the silhouette (lit top, darker underside)
-    float3 side = normalize(float3(in.normal.z, 0.0, -in.normal.x) + float3(1e-4, 0.0, 0.0));
-    float3 N = normalize(in.normal * 0.6 + side * cq.x * 0.5 + float3(0.0, 1.0, 0.0) * (0.35 + 0.6 * cq.y));
-    // clumped leaf colour: lighter new growth, darker hollows
-    float clump = vnoise2(q * 6.0 + seed * 9.0) * 0.6 + vnoise2(q * 15.0 + seed * 3.0) * 0.4;
-    float3 albedo = trunk > 0.5 && crown < 0.0 ? float3(0.14, 0.107, 0.081) : in.color * (0.62 + 0.8 * clump);
-    float ao = 0.45 + 0.55 * clamp(cq.y * 0.5 + 0.6, 0.0, 1.0);
-    ao *= 0.8 + 0.2 * clump;
-    float3 col = treeLight(albedo, N, V, in.worldPos, ao, 1.0, 1.0, f, envMap);
+    if (dot(N, V) < 0.0) N = normalize(N - 1.6 * dot(N, V) * V);         // baked for a slightly different view
+    float3 sp = in.shadowPos.xyz / max(in.shadowPos.w, 1e-4);
+    float2 suv = float2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5);
+    float sh = 1.0;
+    if (suv.x > 0.0 && suv.x < 1.0 && suv.y > 0.0 && suv.y < 1.0 && sp.z < 1.0) sh = shadowMap.sample_compare(cmp, suv, sp.z - 0.004);
+    float3 col = treeLight(albedo, N, V, in.worldPos, ao, sh, leaf, f, envMap);
     return float4(treeFog(col, in.worldPos, f), cov);
 }
 

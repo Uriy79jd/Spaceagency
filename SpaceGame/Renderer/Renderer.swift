@@ -705,7 +705,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setCullMode(.back)
             }
             // South-Texas scrub trees: near instanced meshes + far impostors around the camera (skipped high up)
-            if outdoor && camHeight < 2500 && fs.siteFade > 0.99, treeTextures.count == 3, let tm = treeMesh, let tp = treePipeline(samples: msaa),
+            if outdoor && camHeight < 2500 && fs.siteFade > 0.99, treeTextures.count == 5, let tm = treeMesh, let tp = treePipeline(samples: msaa),
                let ip = treeImpostorPipeline(samples: msaa) {
                 let cell: Float = 16
                 let camXZ = SIMD2<Float>(Float(fs.cameraWorld.x), Float(fs.cameraWorld.z))
@@ -742,6 +742,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.drawIndexedPrimitives(type: .triangle, indexCount: tm.indexCount, indexType: .uint32, indexBuffer: tm.indexBuffer,
                                           indexBufferOffset: 0, instanceCount: q.treeNear * q.treeNear)
                 enc.setRenderPipelineState(ip)
+                enc.setFragmentTexture(treeTextures[3], index: 5)    // impostor atlas: pictures of the same tree
+                enc.setFragmentTexture(treeTextures[4], index: 6)
                 enc.setVertexBytes(&far, length: MemoryLayout<TreeParams>.stride, index: 2)
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: q.treeFar * q.treeFar)
                 enc.setCullMode(.back)
