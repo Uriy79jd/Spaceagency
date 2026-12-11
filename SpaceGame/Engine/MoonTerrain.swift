@@ -218,8 +218,49 @@ enum MoonTerrain {
         SIMD4(18.0, -57.0, 520, 0.8), SIMD4(32.0, -60.0, 420, 0.8), SIMD4(-2.0, -48.0, 420, 0.8), SIMD4(5.0, -68.0, 260, 0.7),
         SIMD4(56.0, -18.0, 190, 0.1), SIMD4(57.0, 8.0, 180, 0.1), SIMD4(55.0, 30.0, 150, 0.1)]
     static let named: [SIMD4<Float>] = [
-        SIMD4(-43.3, -11.2, 43, 1), SIMD4(9.6, -20.1, 47, 0.6), SIMD4(8.1, -38.0, 16, 0.3), SIMD4(23.7, -47.4, 20, 0.15),
+        SIMD4(-43.3, -11.2, 43, 1), SIMD4(9.6, -20.1, 47, 0.6), SIMD4(8.1, -38.0, 16, 0.3), SIMD4(23.7, -47.4, 20, 0.25),
         SIMD4(51.6, -9.4, 51, -1), SIMD4(-5.2, -68.6, 86, -1)]
+
+    /// A young crater's ray system at q (Space.h moonRays, the same function): long narrow broken streaks and a
+    /// shorter feathery set over a bright blanket past the rim. 0…~1.
+    static func rays(_ q: SIMD3<Float>, _ c: SIMD3<Float>, _ rr: Float, _ reach: Float, _ salt: Int32) -> Float {
+        let a = acos(min(max(simd_dot(q, c), -1), 1))
+        if a > reach || a < rr * 0.9 { return 0 }
+        let t1 = simd_normalize(simd_cross(c, SIMD3<Float>(0, 1, 0)))
+        let t2 = simd_cross(c, t1)
+        let tq = q - c * simd_dot(q, c)
+        let az = atan2(simd_dot(tq, t2), simd_dot(tq, t1))
+        let km = a * 1737.4
+        let sa = max(sin(a), 1e-4)
+        var sum: Float = 0
+        for o in 0..<2 {
+            let K = o == 0 ? 30 : 76
+            let x = (az + Float.pi) / (2 * Float.pi) * Float(K)
+            let ci = Int(x.rounded(.down))
+            let wKm: Float = (o == 0 ? 9 : 5) + 0.022 * km
+            let wC = wKm / 1737.4 / sa * Float(K) / (2 * Float.pi)
+            for dc in -1...1 {
+                let cell = ((ci + dc) % K + K) % K
+                var h = hash(Int32(cell), Int32(o), salt)
+                let u1 = Float(unit(h)); h = next(h)
+                let u2 = Float(unit(h)); h = next(h)
+                let u3 = Float(unit(h))
+                if u3 > (o == 0 ? 0.78 : 0.62) { continue }
+                let L = reach * (o == 0 ? 0.3 + 0.7 * u2.squareRoot() : 0.12 + 0.38 * u2)
+                if a > L { continue }
+                let xc = Float(ci + dc) + 0.15 + 0.7 * u1
+                let dx = (x - xc) / wC
+                let across = exp(-dx * dx)
+                if across < 0.01 { continue }
+                let seg = sstep(0.28, 0.72, vnoise2(SIMD2(km / (o == 0 ? 45 : 25), Float(cell) * 1.71 + Float(salt))))
+                let fade = (1 - sstep(0.5 * L, L, a)) * (0.45 + 0.55 * (1 - a / L))
+                sum = max(sum, across * (0.35 + 0.65 * seg) * fade * (o == 0 ? 1 : 0.65))
+            }
+        }
+        let streaks = vnoise2(SIMD2((az + Float.pi) * 26, km / 30 + Float(salt)))
+        let blanket = (1 - sstep(rr * 1.15, rr * 3.0, a)) * (0.5 + 0.5 * streaks)
+        return max(sum, blanket) * sstep(rr * 0.9, rr * 1.2, a)
+    }
 
     /// Albedo (grey, ~0.07 mare … 0.15 highland … 0.2 young crater) at body-frame direction q: the very map the sky pass
     /// paints the Moon with from orbit (Space.h moonAlbedo), so the ground round Pot has the tone of the place he sees
@@ -245,15 +286,9 @@ enum MoonTerrain {
             let rr = cr.z / 1737.4
             if cr.w < 0 { alb = mixf(alb, 0.052, 1 - sstep(rr * 0.75, rr * 0.95, a)); continue }
             alb = mixf(alb, 0.19, 1 - sstep(rr * 0.9, rr * 1.6, a))
-            if cr.w > 0.2 {
-                let t1 = simd_normalize(simd_cross(c, SIMD3<Float>(0, 1, 0)))
-                let t2 = simd_cross(c, t1)
-                let tq = q - c * simd_dot(q, c)
-                let az = atan2(simd_dot(tq, t2), simd_dot(tq, t1))
-                let streak = sstep(0.62, 0.92, vnoise2(SIMD2(az * 9 + Float(i) * 7, 1.5))) * (0.6 + 0.4 * vnoise2(SIMD2(az * 31, a * 40)))
-                let reach = cr.w * 0.9
-                alb += 0.068 * streak * exp(-a / max(reach * 0.45, 1e-3)) * sstep(rr * 1.2, rr * 2.2, a)
-            }
+            if i == 0 { let z = (a - rr * 1.25) / (rr * 0.18); alb *= 1 - 0.22 * exp(-z * z) }        // Tycho's collar
+            if cr.w > 0.2 { alb += 0.073 * rays(q, c, rr, cr.w * 0.9, Int32(7100 + i)) }
+            if i == 3 { alb = mixf(alb, 0.29, 1 - sstep(rr * 0.6, rr * 1.3, a)) }                   // Aristarchus
         }
         return alb
     }

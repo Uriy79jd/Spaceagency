@@ -407,6 +407,53 @@ inline float3 selenoDir(float latDeg, float lonDeg) {
     return float3(cos(la) * sin(lo), sin(la), cos(la) * cos(lo));   // x east, y north, z toward the Earth
 }
 
+/// Ray system of a young crater (Tycho, Copernicus, Kepler, Aristarchus) at q: long, narrow, broken bright streaks
+/// of fresh ejecta flung out along great circles, as in the full-Moon photos (Tycho's run ~1,500 km, some across whole
+/// maria). Two sets: long main rays and shorter feathery secondaries, each a few tens of km wide (wider the farther
+/// out), broken into segments along their length, over a bright streaky blanket just outside the rim. c = crater
+/// centre, rr its radius and reach the longest ray (radians), salt per crater. 0…~1.
+/// MoonTerrain.rays (Swift) is the same function, so the ground under Pot sits in or out of a ray as seen from orbit.
+inline float moonRays(float3 q, float3 c, float rr, float reach, int salt) {
+    float a = acos(clamp(dot(q, c), -1.0, 1.0));
+    if (a > reach || a < rr * 0.9) return 0.0;
+    float3 t1 = normalize(cross(c, float3(0.0, 1.0, 0.0)));
+    float3 t2 = cross(c, t1);
+    float3 tq = q - c * dot(q, c);
+    float az = atan2(dot(tq, t2), dot(tq, t1));
+    float km = a * 1737.4;
+    float sa = max(sin(a), 1e-4);
+    float sum = 0.0;
+    for (int o = 0; o < 2; o++) {
+        int K = o == 0 ? 30 : 76;
+        float x = (az + M_PI_F) / (2.0 * M_PI_F) * float(K);
+        int ci = int(floor(x));
+        float wKm = (o == 0 ? 9.0 : 5.0) + 0.022 * km;
+        float wC = wKm / 1737.4 / sa * float(K) / (2.0 * M_PI_F);
+        for (int dc = -1; dc <= 1; dc++) {
+            int cell = ((ci + dc) % K + K) % K;
+            uint h = moonHash(cell, o, salt);
+            float u1 = moonUnit(h); h = moonNext(h);
+            float u2 = moonUnit(h); h = moonNext(h);
+            float u3 = moonUnit(h);
+            if (u3 > (o == 0 ? 0.78 : 0.62)) continue;
+            float L = reach * (o == 0 ? 0.3 + 0.7 * sqrt(u2) : 0.12 + 0.38 * u2);
+            if (a > L) continue;
+            float xc = float(ci + dc) + 0.15 + 0.7 * u1;
+            float dx = (x - xc) / wC;
+            float across = exp(-dx * dx);
+            if (across < 0.01) continue;
+            // broken along its length: bright knots and gaps every few tens of km, never a clean painted line
+            float seg = smoothstep(0.28, 0.72, vnoise2(float2(km / (o == 0 ? 45.0 : 25.0), float(cell) * 1.71 + float(salt))));
+            float fade = (1.0 - smoothstep(0.5 * L, L, a)) * (0.45 + 0.55 * (1.0 - a / L));
+            sum = max(sum, across * (0.35 + 0.65 * seg) * fade * (o == 0 ? 1.0 : 0.65));
+        }
+    }
+    // the continuous bright ejecta blanket just past the rim, itself streaky
+    float streaks = vnoise2(float2((az + M_PI_F) * 26.0, km / 30.0 + float(salt)));
+    float blanket = (1.0 - smoothstep(rr * 1.15, rr * 3.0, a)) * (0.5 + 0.5 * streaks);
+    return max(sum, blanket) * smoothstep(rr * 0.9, rr * 1.2, a);
+}
+
 /// Albedo of the Moon at q (selenographic unit vector): maria, highlands, named craters and rays. MoonTerrain.albedo
 /// (Swift) is the same map, so the ground round Pot has the tone of the place seen from orbit.
 inline float3 moonAlbedo(float3 q) {
@@ -455,7 +502,7 @@ inline float3 moonAlbedo(float3 q) {
         float4(-43.3, -11.2, 43.0, 1.0),   // Tycho (rays up to ~1,500 km)
         float4(9.6, -20.1, 47.0, 0.6),     // Copernicus
         float4(8.1, -38.0, 16.0, 0.3),     // Kepler
-        float4(23.7, -47.4, 20.0, 0.15),   // Aristarchus (brightest spot on the Moon)
+        float4(23.7, -47.4, 20.0, 0.25),   // Aristarchus (brightest spot on the Moon)
         float4(51.6, -9.4, 51.0, -1.0),    // Plato (dark lava floor)
         float4(-5.2, -68.6, 86.0, -1.0)    // Grimaldi (dark floor)
     };
@@ -469,18 +516,9 @@ inline float3 moonAlbedo(float3 q) {
             continue;
         }
         alb = mix(alb, float3(0.20, 0.19, 0.18), 1.0 - smoothstep(rr * 0.9, rr * 1.6, a));
-        if (cr.w > 0.2) {
-            // ray system: streaks radiating out, brightness by azimuth only, fading with distance
-            float3 t1 = normalize(cross(c, float3(0.0, 1.0, 0.0)));
-            float3 t2 = cross(c, t1);
-            float3 tq = q - c * dot(q, c);
-            float az = atan2(dot(tq, t2), dot(tq, t1));
-            float streak = smoothstep(0.62, 0.92, vnoise2(float2(az * 9.0 + float(i) * 7.0, 1.5)))
-                         * (0.6 + 0.4 * vnoise2(float2(az * 31.0, a * 40.0)));
-            float reach = cr.w * 0.9;
-            float rays = streak * exp(-a / max(reach * 0.45, 1e-3)) * smoothstep(rr * 1.2, rr * 2.2, a);
-            alb += float3(0.07, 0.068, 0.065) * rays;
-        }
+        if (i == 0) { float z = (a - rr * 1.25) / (rr * 0.18); alb *= 1.0 - 0.22 * exp(-z * z); }   // Tycho's dark collar
+        if (cr.w > 0.2) alb += float3(0.075, 0.073, 0.070) * moonRays(q, c, rr, cr.w * 0.9, 7100 + i);
+        if (i == 3) alb = mix(alb, float3(0.30, 0.29, 0.28), 1.0 - smoothstep(rr * 0.6, rr * 1.3, a));  // Aristarchus
     }
     return alb;
 }

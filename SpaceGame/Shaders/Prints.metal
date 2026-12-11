@@ -80,7 +80,8 @@ inline float printH(float2 q, float side, float D, float kind) {
     float lug = smoothstep(0.35, 0.65, abs(fract(q.y * 38.0 + abs(q.x) * 22.0) - 0.5) * 2.0);
     float h = -D * inside * ends * (1.0 - 0.22 * lug * smoothstep(-0.004, -0.012, d));
     // the displaced sand heaped up just outside the edge
-    float rim = exp(-pow((d - 0.6 * wall - 0.006) / (0.35 * wall + 0.005), 2.0));
+    float zr = (d - 0.6 * wall - 0.006) / (0.35 * wall + 0.005);
+    float rim = exp(-zr * zr);
     h += D * 0.28 * rim;
     return h;
 }
@@ -95,7 +96,8 @@ inline float scourH(float2 q, float D, float seed) {
     bowl = bowl * bowl * (3.0 - 2.0 * bowl);
     float streak = 0.5 + 0.5 * sin(a * 23.0 + seed * 11.0 + 3.0 * sin(a * 5.0 + seed));
     float h = -D * bowl * (1.0 - 0.25 * streak * smoothstep(0.1, 0.4, r));
-    h += D * 0.22 * exp(-pow((r - 1.08 * R) / 0.09, 2.0));
+    float zl = (r - 1.08 * R) / 0.09;
+    h += D * 0.22 * exp(-zl * zl);
     return h;
 }
 
