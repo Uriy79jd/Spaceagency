@@ -349,14 +349,22 @@ extension GameEngine {
                     pr.life = h < 0.55 ? 14 : 900                                            // the swash wipes them
                 } else {
                     pr.kind = 0; pr.depth = Float(0.022 * hard); pr.life = 1800
-                    if pot.stride > 1.1 || hard > 1.2 {
-                        // running (or landing) in dry sand flicks a little spray of it up behind the boot
+                    if pot.stride > 0.8 || hard > 1.1 {
+                        // running (or landing) in dry sand kicks a spray of it up behind the boot, more the faster he
+                        // goes, and leaves a low puff that hangs and drifts for a moment
                         let c = (p + nrm * 0.03).float, back = (-hd).float, upF = nrm.float
-                        particles.emit(.dust, rate: 600 * Float(hard), dt: 0.01) { r in
+                        let k = Float(min(max(pot.stride - 0.6, 0.3), 1.6) * hard)
+                        particles.emit(.dust, rate: 1500 * k, dt: 0.01) { r in
                             let jit = Vec3(r.signed(), r.signed(), r.signed())
-                            let vel = back * (0.6 + 1.2 * r.unit()) + upF * (0.8 + 1.0 * r.unit()) + jit * 0.35
-                            return Particle(pos: c + jit * 0.05, vel: vel, age: 0, life: 0.5 + 0.5 * r.unit(),
-                                            size0: 0.04, size1: 0.22 + 0.15 * r.unit(), kind: .dust, rot: r.unit() * 6.28, seed: r.unit())
+                            let vel = back * (0.9 + 1.8 * r.unit()) + upF * (1.0 + 1.4 * r.unit()) + jit * 0.5
+                            return Particle(pos: c + jit * 0.06, vel: vel, age: 0, life: 0.7 + 0.6 * r.unit(),
+                                            size0: 0.05, size1: 0.3 + 0.25 * r.unit(), kind: .dust, rot: r.unit() * 6.28, seed: r.unit())
+                        }
+                        particles.emit(.dust, rate: 500 * k, dt: 0.01) { r in
+                            let jit = Vec3(r.signed(), r.signed() * 0.3, r.signed())
+                            let vel = back * (0.2 + 0.4 * r.unit()) + upF * (0.15 + 0.25 * r.unit()) + jit * 0.35
+                            return Particle(pos: c + jit * 0.12, vel: vel, age: 0, life: 1.4 + 1.0 * r.unit(),
+                                            size0: 0.15, size1: 0.7 + 0.4 * r.unit(), kind: .dust, rot: r.unit() * 6.28, seed: r.unit())
                         }
                     }
                 }
