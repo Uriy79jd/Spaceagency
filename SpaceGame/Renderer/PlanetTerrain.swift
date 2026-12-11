@@ -138,9 +138,9 @@ final class PlanetTerrain {
         // the ground "glitching" while the view spins). Only far patches are culled to the view; out-of-view near
         // patches are kept (and built) but not drawn.
         let nearAll = max(3_000, (camR - R) * 3)
-        func inFrustum(_ g: Geo) -> Bool {
+        func inFrustum(_ g: Geo, slack: Double = 0) -> Bool {
             let cf = (g.centre - camE).float
-            for p in planes where simd_dot(SIMD3<Float>(p.x, p.y, p.z), cf) + p.w < -Float(g.bound) { return false }
+            for p in planes where simd_dot(SIMD3<Float>(p.x, p.y, p.z), cf) + p.w < -Float(g.bound + slack) { return false }
             return true
         }
         func visible(_ n: Node) -> (Bool, Double) {
@@ -150,8 +150,14 @@ final class PlanetTerrain {
             if camR > R, simd_dot(c, camE) / camR < (R * R) / camR - g.bound * 1.05 - 2_000 { return (false, 0) }
             let rel = (c - camE)
             let dist = max(simd_length(rel) - g.bound, 1.0)
-            if dist > nearAll && !inFrustum(g) { return (false, 0) }
-            return (true, g.spacing * K / dist)
+            let sse = g.spacing * K / dist
+            // far ground just outside the view (up to ~30° past its edges) is still refined, one level coarser than
+            // in view: turning then brings it in nearly finished instead of as big coarse tiles that rebuild level by
+            // level while the view swings (the land and mountains glitching as the camera turns, anywhere on Earth)
+            if dist > nearAll && !inFrustum(g) {
+                return inFrustum(g, slack: dist * 0.5) ? (true, sse * 0.5) : (false, 0)
+            }
+            return (true, sse)
         }
 
         for f in 0..<6 {
