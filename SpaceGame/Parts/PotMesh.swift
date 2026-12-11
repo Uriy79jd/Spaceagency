@@ -16,10 +16,14 @@ enum PotMesh {
     static let suit = 0, jetpack = 1, head = 2, eye = 3, eyelid = 4, collar = 5, visor = 6, glass = 7
     static let glove = 8, cuff = 9, boot = 10, chestBox = 11, chestLights = 12, flame = 13, lamp = 14
     static let gloveR = 15, bootR = 16          // glove / boot = the left ones (fingers and toes are handed)
-    static let jetTanks = 17, nozzle = 18
-    static let count = 19
-    /// The jet nozzles' exit centres in Pot's frame (on the jetpack, which rides on `body`), pointing down.
-    static let nozzleExits: [Vec3] = [Vec3(-0.12, 0.44, -0.345), Vec3(0.12, 0.44, -0.345)]
+    static let jetTanks = 17, nozzle = 18, harness = 19
+    static let count = 20
+    /// Jetpack tanks (tools/pot/gen_jetpack.py prints these: the frame mesh is welded to tanks exactly here).
+    static let jetTankX: [Float] = [-0.12, 0, 0.12]
+    static let jetTankZ: [Float] = [-0.33374, -0.34898, -0.33374]
+    static let jetTankY0: Float = 0.6, jetTankY1: Float = 0.955, jetTankR: Float = 0.054
+    /// The jet nozzles' exit centres in Pot's frame (the jetpack rides on the torso), pointing down.
+    static let nozzleExits: [Vec3] = [Vec3(-0.12, 0.415, -0.33374), Vec3(0.12, 0.415, -0.33374)]
 
     // head layout (head pivot frame: x right, y up, z forward), as sculpted (tools/pot/gen_pot.py × 1.30)
     static let eyeOffset = Vec3(0.0676, 0.0286, 0.1001)
@@ -37,6 +41,7 @@ enum PotMesh {
     static let eyeMat = Material(baseColor: Vec3(0.94, 0.94, 0.92), metallic: 0, roughness: 0.06, kind: .potEye)
     static let panel = Material(baseColor: Vec3(0.30, 0.34, 0.40), metallic: 0.2, roughness: 0.4)
     static let lights = Material(baseColor: Vec3(0.2, 1.0, 0.4), metallic: 0, roughness: 0.4, kind: .emissive, emissive: Vec3(0.4, 4.0, 1.2))
+    static let harnessMat = Material(baseColor: Vec3(0.07, 0.075, 0.085), metallic: 0, roughness: 0.82)   // webbing
     static let tankMat = Material(baseColor: Vec3(0.9, 0.9, 0.88), metallic: 0.1, roughness: 0.35)
     static let nozzleMat = Material(baseColor: Vec3(0.30, 0.25, 0.24), metallic: 1, roughness: 0.38)   // heat-tinted steel
     static let lampMat = Material(baseColor: Vec3(1, 1, 1), metallic: 0, roughness: 0.3, kind: .emissive, emissive: Vec3(6.0, 5.8, 5.2))
@@ -93,38 +98,30 @@ enum PotMesh {
             parts[suit] = (tagged(ellipsoid(Vec3(0.24, 0.33, 0.2), at: Vec3(0, 0.7, 0)), 2), suitMat, false)
         }
 
-        // jetpack, rocket-belt style, strapped over the shell hump: three upright propellant / pressurant tanks with
-        // domed ends and stiffener bands, a manifold across their tops, and under the outer two a gas generator with a
-        // real convergent–divergent rocket nozzle pointing down (exit Ø 7 cm, heat-tinted) — Renderer draws a true
-        // engine plume from each (Mach diamonds in air)
-        var jp = MeshData()
+        // jetpack, rocket-belt style (tools/pot/gen_jetpack.py): a back plate moulded to the suit's hump and pressed
+        // into it, the frame welded together and onto the tanks (bands, webs, mounting rails, manifold and valve block,
+        // the gas generators — smooth weld fillets wherever metal meets metal), a webbing harness (shoulder straps under
+        // the collar, hip belt and buckle); the three painted tanks are lathed here at the same centres, and a real
+        // convergent–divergent nozzle hangs from each generator (Renderer draws a true engine plume from each)
+        var plateFallback = MeshData()
+        plateFallback.append(MeshBuilder.box(size: Vec3(0.34, 0.38, 0.03)), transform: float4x4(translation: Vec3(0, 0.79, -0.3)))
+        parts[jetpack] = (PotModelData.load("pot_jetpack_frame")?.meshData(tag: 0) ?? plateFallback, alu, false)
+        parts[harness] = (PotModelData.load("pot_jetpack_harness")?.meshData(tag: 0) ?? MeshBuilder.box(size: Vec3(repeating: 0.001)),
+                          harnessMat, false)
         var tanks = MeshData()
-        for sx in [Float(-1), 0, 1] {
-            let x = sx * 0.12, z: Float = -0.345
+        for (k, x) in jetTankX.enumerated() {
             var prof: [SIMD2<Float>] = []
-            for i in 0...6 { let a = Float(i) / 6 * .pi / 2; prof.append(SIMD2(0.054 * sinf(a), 0.98 + 0.04 * cosf(a))) }
-            for i in 0...6 { let a = Float(i) / 6 * .pi / 2; prof.append(SIMD2(0.054 * cosf(a), 0.56 - 0.04 * sinf(a))) }
-            tanks.append(MeshBuilder.lathe(prof, segments: 28, creaseDegrees: 40), transform: float4x4(translation: Vec3(x, 0, z)))
-            for y in [Float(0.66), 0.88] {
-                jp.append(MeshBuilder.torus(major: 0.056, minor: 0.006, majorSegments: 28, minorSegments: 6), transform: float4x4(translation: Vec3(x, y, z)))
-            }
+            for i in 0...8 { let a = Float(i) / 8 * .pi / 2; prof.append(SIMD2(jetTankR * sinf(a), jetTankY1 + jetTankR * cosf(a))) }
+            for i in 0...8 { let a = Float(i) / 8 * .pi / 2; prof.append(SIMD2(jetTankR * cosf(a), jetTankY0 - jetTankR * sinf(a))) }
+            tanks.append(MeshBuilder.lathe(prof, segments: 40, creaseDegrees: 40), transform: float4x4(translation: Vec3(x, 0, jetTankZ[k])))
         }
-        // manifold, valve block and the belt the tanks hang from
-        jp.append(MeshBuilder.cylinder(radius: 0.016, height: 0.3, segments: 12),
-                  transform: float4x4(translation: Vec3(0, 1.04, -0.345)) * float4x4(rotationAxis: Vec3(0, 0, 1), angle: -.pi / 2))
-        jp.append(MeshBuilder.box(size: Vec3(0.11, 0.05, 0.05)), transform: float4x4(translation: Vec3(0, 1.045, -0.34)))
-        jp.append(MeshBuilder.box(size: Vec3(0.36, 0.05, 0.03)), transform: float4x4(translation: Vec3(0, 0.6, -0.3)))
-        jp.append(MeshBuilder.box(size: Vec3(0.34, 0.36, 0.02)), transform: float4x4(translation: Vec3(0, 0.79, -0.293)))   // back plate
-        // gas generators + nozzles (outer tanks), throat at y 0.49, exit plane at y 0.44
         var noz = MeshData()
-        for sx in [Float(-1), 1] {
-            let x = sx * 0.12, z: Float = -0.345
-            jp.append(MeshBuilder.cylinder(radius: 0.03, height: 0.05, segments: 18), transform: float4x4(translation: Vec3(x, 0.505, z)))
-            let bell: [SIMD2<Float>] = [SIMD2(0.026, 0.52), SIMD2(0.016, 0.49), SIMD2(0.022, 0.47), SIMD2(0.035, 0.44),
-                                        SIMD2(0.032, 0.44), SIMD2(0.019, 0.47), SIMD2(0.013, 0.49)]
-            noz.append(MeshBuilder.lathe(bell, segments: 24, creaseDegrees: 25), transform: float4x4(translation: Vec3(x, 0, z)))
+        for e in nozzleExits {
+            // throat at y 0.475 inside the generator, exit plane (Ø 7 cm) at y 0.415
+            let bell: [SIMD2<Float>] = [SIMD2(0.022, 0.50), SIMD2(0.015, 0.475), SIMD2(0.02, 0.455), SIMD2(0.035, 0.415),
+                                        SIMD2(0.032, 0.415), SIMD2(0.018, 0.455), SIMD2(0.012, 0.475)]
+            noz.append(MeshBuilder.lathe(bell, segments: 24, creaseDegrees: 25), transform: float4x4(translation: Vec3(e.x, 0, e.z)))
         }
-        parts[jetpack] = (jp, alu, false)
         parts[jetTanks] = (tanks, tankMat, false)
         parts[nozzle] = (noz, nozzleMat, true)
         // jet exhaust (drawn additive, PBR kind 23): a white cold-gas jet with Mach diamonds along it

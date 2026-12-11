@@ -547,12 +547,13 @@ final class PotWalker {
             out.append((PotMesh.cuff, shin * T(0, -0.195, 0)))
             out.append((side < 0 ? PotMesh.boot : PotMesh.bootR, foot))
         }
-        // jetpack on the back hump, chest unit
-        out.append((PotMesh.jetpack, body))
+        // jetpack moulded onto the back hump (it rides the torso, breathing with it), chest unit
+        out.append((PotMesh.jetpack, pose[0]))
+        out.append((PotMesh.harness, pose[0]))
         out.append((PotMesh.chestBox, body * T(0, 0.80, 0.205)))
         out.append((PotMesh.chestLights, body * T(0, 0.80, 0.205)))
-        out.append((PotMesh.jetTanks, body))
-        out.append((PotMesh.nozzle, body))
+        out.append((PotMesh.jetTanks, pose[0]))
+        out.append((PotMesh.nozzle, pose[0]))
         // the exhaust itself is a real engine plume (Renderer plume path, GameEngine.potPlumes) from the nozzle exits
         // arms: held a little out from the round suit, swing opposite to the legs, elbows bend more when running,
         // spread while flying

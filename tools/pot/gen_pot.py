@@ -7,7 +7,6 @@
 import numpy as np, struct, sys
 from skimage.measure import marching_cubes
 
-OUT = sys.argv[1]
 
 def smin(a, b, k):
     h = np.clip(0.5 + 0.5 * (b - a) / k, 0.0, 1.0)
@@ -172,22 +171,24 @@ def boot_sdf(p):
 def mirror_x(v, n, f):
     return v * np.array([-1, 1, 1], np.float32), n * np.array([-1, 1, 1], np.float32), f[:, [0, 2, 1]]
 
-gv, gn, gf = mesh_from_sdf(glove_sdf, (-0.06, -0.14, -0.06), (0.06, 0.03, 0.1), 0.0032)
-print('glove', len(gv), 'verts', len(gf), 'tris')
-write(OUT + '/pot_glove_r.bin', gv, gn, gf)
-write(OUT + '/pot_glove_l.bin', *mirror_x(gv, gn, gf))
-bv, bn, bf = mesh_from_sdf(boot_sdf, (-0.1, -0.12, -0.1), (0.1, 0.03, 0.21), 0.0042)
-print('boot', len(bv), 'verts', len(bf), 'tris')
-write(OUT + '/pot_boot_r.bin', bv, bn, bf)
-write(OUT + '/pot_boot_l.bin', *mirror_x(bv, bn, bf))
+if __name__ == '__main__':
+    OUT = sys.argv[1]
+    gv, gn, gf = mesh_from_sdf(glove_sdf, (-0.06, -0.14, -0.06), (0.06, 0.03, 0.1), 0.0032)
+    print('glove', len(gv), 'verts', len(gf), 'tris')
+    write(OUT + '/pot_glove_r.bin', gv, gn, gf)
+    write(OUT + '/pot_glove_l.bin', *mirror_x(gv, gn, gf))
+    bv, bn, bf = mesh_from_sdf(boot_sdf, (-0.1, -0.12, -0.1), (0.1, 0.03, 0.21), 0.0042)
+    print('boot', len(bv), 'verts', len(bf), 'tris')
+    write(OUT + '/pot_boot_r.bin', bv, bn, bf)
+    write(OUT + '/pot_boot_l.bin', *mirror_x(bv, bn, bf))
 
-v, n, f = mesh_from_sdf(suit_sdf, (-0.62, 0.0, -0.34), (0.62, 1.10, 0.30), 0.0115)
-bi, w = weights_for(v)
-# keep only the suit above the cuffs (the boots / gloves are separate rigid parts)
-print('suit', len(v), 'verts', len(f), 'tris', 'bounds', v.min(0), v.max(0))
-write(OUT + '/pot_suit.bin', v, n, f, bi, w)
-HS = 1.30   # a big cartoon head (body : head ≈ 3 : 1)
-hv, hn, hf = mesh_from_sdf(head_sdf, (-0.15, -0.13, -0.16), (0.15, 0.18, 0.18), 0.0055)
-hv = hv * HS
-print('head', len(hv), 'verts', len(hf), 'tris', 'bounds', hv.min(0), hv.max(0))
-write(OUT + '/pot_head.bin', hv, hn, hf)
+    v, n, f = mesh_from_sdf(suit_sdf, (-0.62, 0.0, -0.34), (0.62, 1.10, 0.30), 0.0115)
+    bi, w = weights_for(v)
+    # keep only the suit above the cuffs (the boots / gloves are separate rigid parts)
+    print('suit', len(v), 'verts', len(f), 'tris', 'bounds', v.min(0), v.max(0))
+    write(OUT + '/pot_suit.bin', v, n, f, bi, w)
+    HS = 1.30   # a big cartoon head (body : head ≈ 3 : 1)
+    hv, hn, hf = mesh_from_sdf(head_sdf, (-0.15, -0.13, -0.16), (0.15, 0.18, 0.18), 0.0055)
+    hv = hv * HS
+    print('head', len(hv), 'verts', len(hf), 'tris', 'bounds', hv.min(0), hv.max(0))
+    write(OUT + '/pot_head.bin', hv, hn, hf)
