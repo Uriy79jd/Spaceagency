@@ -45,6 +45,18 @@ final class PotWalker {
     var time = 0.0
     var headYaw = 0.0                   // idle glances (rad)
     var air = 0.0                       // seconds off the ground (legs tuck while falling)
+    // flight and free-fall posture (smoothed): spread-arm skydive while falling fast without thrust, the jetpack
+    // flight lean (more speed, more lean), banking into turns
+    var skydive = 0.0
+    var flyLean = 0.0
+    var bank = 0.0
+    var lastAGL = 0.0                   // height above the ground under him (m), from the last step
+    // sun visor: tap the helmet and he lowers it over his face with both hands (tap again: lifts it)
+    var visorDown = false
+    var visorT = 1.0                    // 0 … 1 through the hand-and-visor move (1 = still)
+    var visorFrom = PotGear.visorUpAngle, visorTo = PotGear.visorUpAngle
+    /// His suit lights (helmet EVA lights and shoulder floodlights) are on: set by the engine at night / under water.
+    var lightsOn = false
 
     static let radius = 0.30
     static let height = 1.44                // to the top of his helmet bubble
@@ -388,6 +400,7 @@ final class PotWalker {
             let r = simd_length(rel)
             n = rel / max(r, 1)
             let support = supportRadius(p, ec: ec, feetR: r)
+            lastAGL = max(r - support, 0)
             if r <= support + 0.002 {
                 // step up smoothly (kerbs, slabs, stair treads: no jump needed), land on anything lower
                 let rise = support - r
@@ -415,6 +428,7 @@ final class PotWalker {
             }
             let nl = local / max(r, 1)
             n = fr.toWorld(nl)
+            lastAGL = max(r - support, 0)
             if r <= support + 0.002 {
                 let rise = support - r
                 let newR = rise > 0.06 ? r + min(rise, dt * 3.0) : support
@@ -426,6 +440,7 @@ final class PotWalker {
             }
         } else {
             onGround = false
+            lastAGL = .infinity
             // the Sun: too hot to come closer than ~1.3 solar radii
             let rs = p - sun
             let dS = simd_length(rs)
@@ -437,6 +452,7 @@ final class PotWalker {
         air = onGround ? 0 : air + dt
         position = p
         up = n
+        let h0 = heading
         // facing: toward the motion (third person), or the camera's way (first person)
         let horiz: DVec3 = vH - n * simd_dot(vH, n)
         var face: DVec3? = faceDir
@@ -450,6 +466,22 @@ final class PotWalker {
         }
         let ht = heading - n * simd_dot(heading, n)
         if simd_length(ht) > 1e-6 { heading = simd_normalize(ht) } else { heading = simd_normalize(simd_cross(n, DVec3(1, 0, 0)) + DVec3(0, 0, 1e-3)) }
+        // posture in the air. Free fall (on the Earth, no thrust, falling fast, well above the ground): the skydiver's
+        // spread-arm pose; back to upright before the landing. Jetpack flight: he leans into the way he flies — a little
+        // when hovering or climbing, nearly flat at speed; turning, he banks into the turn (the lean a turn at this
+        // speed needs: tan(bank) = speed × turn rate / g, gentle turns a little, sharp turns a lot), a touch on foot too.
+        let vUp = simd_dot(velocity, n)
+        let falling = realm == .earth && !onGround && !inWater && jet < 0.3 && vUp < -5 && lastAGL > 3 + 0.6 * max(-vUp, 0)
+        skydive += ((falling ? 1 : 0) - skydive) * min(1, dt * (falling ? 2.2 : 6))
+        let airborneJet = !onGround && !inWater ? jet : 0
+        let spAll = simd_length(horiz)
+        flyLean += (airborneJet * (0.15 + 0.95 * min(spAll / 10, 1)) - flyLean) * min(1, dt * 3)
+        let yawRate = dt > 1e-6 ? simd_dot(simd_cross(h0, heading), n) / dt : 0
+        let turnBank = atan(spAll * yawRate / 9.81)
+        let bankTarget = -min(max(turnBank, -0.9), 0.9) * (airborneJet > 0.2 || skydive > 0.2 ? 1 : (onGround ? 0.3 : 0.5))
+        bank += (bankTarget - bank) * min(1, dt * 4)
+        // the visor move: reach up (0 … 0.3), hold the visor while it slides (0.35 … 0.8), hands back down (… 1)
+        if visorT < 1 { visorT = min(visorT + dt / 1.8, 1) }
         // gait: phase advances with the ground speed (longer strides when running, bounding on the Moon)
         let sp = simd_length(horiz)
         let st: Double = onGround ? min(sp / PotWalker.walkSpeed, 1) + max(0, (sp - PotWalker.walkSpeed) / (PotWalker.runSpeed - PotWalker.walkSpeed)) : 0
@@ -489,6 +521,28 @@ final class PotWalker {
         headYaw += (idle * 0.45 * sin(time * 0.37) * sin(time * 0.11 + 1.3) - headYaw) * min(1, dt * 2)
     }
 
+    static func smooth(_ a: Float, _ b: Float, _ x: Float) -> Float {
+        let t = min(max((x - a) / (b - a), 0), 1)
+        return t * t * (3 - 2 * t)
+    }
+
+    /// The visor's angle now (rotation about the helmet's x axis; PotGear.visorDownAngle … visorUpAngle).
+    var visorAngle: Float {
+        let t = Float(visorT)
+        let k = PotWalker.smooth(0.35, 0.8, t)
+        return visorFrom + (visorTo - visorFrom) * k
+    }
+
+    /// Tap on his helmet: lower the sun visor (or lift it). A tap in the middle of the move turns it round.
+    func toggleVisor() {
+        let now = visorAngle
+        visorDown.toggle()
+        visorFrom = now
+        visorTo = visorDown ? PotGear.visorDownAngle : PotGear.visorUpAngle
+        // already holding it (mid-move): carry on from the hold, no new reach
+        visorT = visorT < 1 && visorT > 0.3 ? 0.3 : 0
+    }
+
     /// Put Pot floating in space at `p` (world), upright to `upDir`, facing `face`.
     func float(at p: DVec3, up upDir: DVec3, face: DVec3) {
         position = p
@@ -509,39 +563,61 @@ final class PotWalker {
     func pose(firstPerson: Bool) -> (parts: [(Int, float4x4)], bones: [float4x4], body: float4x4) {
         var out: [(Int, float4x4)] = []
         var pose = [float4x4](repeating: matrix_identity_float4x4, count: PotSkeleton.boneCount)
-        let walk = Float(min(stride, 1))
-        let run = Float(max(min(stride - 1, 1), 0))
-        let ph = Float(gait)
-        let swing: Float = 0.42 * walk + 0.38 * run
-        let tuck: Float = onGround ? 0 : Float(min(air * 2.5, 1))
-        let breathe: Float = 1 + 0.014 * sinf(Float(time) * 1.9)
-        // a soft, bouncy waddle: the body bobs twice per stride, rocks side to side with each step, leans into a run
-        let bob: Float = (0.028 * walk + 0.05 * run) * abs(cosf(ph)) - 0.02 * run
-        // swimming: tipped forward into the water when moving (upright, treading water, when still)
-        let sw = Float(swim)
-        let tS = Float(time)
-        let hSpeed = Float(min(simd_length(velocity - up * simd_dot(velocity, up)) / 1.2, 1))
-        let lean: Float = (0.06 * walk + 0.16 * run + 0.25 * Float(jet) * (onGround ? 0 : 1)) * (1 - sw)
-            + sw * (0.2 + 1.05 * hSpeed)
-        let rock: Float = 0.05 * walk * sinf(ph) * (1 - run * 0.6)
-        let body = float4x4(translation: Vec3(0, bob, 0)) * float4x4(rotationAxis: Vec3(0, 0, 1), angle: rock)
-            * float4x4(rotationAxis: Vec3(1, 0, 0), angle: lean)
         func T(_ x: Float, _ y: Float, _ z: Float) -> float4x4 { float4x4(translation: Vec3(x, y, z)) }
         func Rx(_ a: Float) -> float4x4 { float4x4(rotationAxis: Vec3(1, 0, 0), angle: a) }
         func Ry(_ a: Float) -> float4x4 { float4x4(rotationAxis: Vec3(0, 1, 0), angle: a) }
         func Rz(_ a: Float) -> float4x4 { float4x4(rotationAxis: Vec3(0, 0, 1), angle: a) }
         func S(_ x: Float, _ y: Float, _ z: Float) -> float4x4 { float4x4(scaling: Vec3(x, y, z)) }
+        func rot3(_ m: float4x4) -> float3x3 {
+            float3x3(columns: (Vec3(m.columns.0.x, m.columns.0.y, m.columns.0.z), Vec3(m.columns.1.x, m.columns.1.y, m.columns.1.z),
+                               Vec3(m.columns.2.x, m.columns.2.y, m.columns.2.z)))
+        }
+        let walk = Float(min(stride, 1))
+        let run = Float(max(min(stride - 1, 1), 0))
+        let ph = Float(gait)
+        let swing: Float = 0.42 * walk + 0.38 * run
+        let sw = Float(swim)
+        let sd = Float(skydive) * (1 - sw)                              // free fall (spread-arm skydive)
+        let fly = Float(onGround || inWater ? 0 : jet)                 // jetpack flight
+        let flyN = min(fly * 1.4, 1) * (1 - sd)
+        let tuck: Float = onGround ? 0 : Float(min(air * 2.5, 1)) * (1 - sd) * (1 - flyN)   // a hop only: knees up
+        let breathe: Float = 1 + 0.014 * sinf(Float(time) * 1.9)
+        /// How far a point of the breathing torso at height y rises with the breath (the torso scales about the hips).
+        func L(_ y: Float) -> Float { (y - 0.5) * (breathe - 1) }
+        // a soft, bouncy waddle: the body bobs twice per stride, rocks side to side with each step, leans into a run
+        let bob: Float = (0.028 * walk + 0.05 * run) * abs(cosf(ph)) - 0.02 * run
+        // swimming: tipped forward into the water when moving (upright, treading water, when still)
+        let tS = Float(time)
+        let hSpeed = Float(min(simd_length(velocity - up * simd_dot(velocity, up)) / 1.2, 1))
+        let lean: Float = (0.06 * walk + 0.16 * run) * (1 - sw) + sw * (0.2 + 1.05 * hSpeed)
+        let rock: Float = 0.05 * walk * sinf(ph) * (1 - run * 0.6)
+        // in the air he pitches and banks about his middle (~0.7 m up): belly-down in free fall, leaning into jetpack
+        // flight (more speed, more lean), rolled into turns
+        let pitchAir: Float = (sd * 1.35 + Float(flyLean) * (1 - sd)) * (1 - sw)
+        let bankA: Float = Float(bank) * (1 - sw)
+        let body = T(0, bob, 0) * T(0, 0.7, 0) * Rz(bankA) * Rx(pitchAir) * T(0, -0.7, 0)
+            * Rz(rock) * Rx(lean)
         pose[0] = body * T(0, 0.5, 0) * S(1, breathe, 1) * T(0, -0.5, 0)        // torso breathes about the hips
-        // legs: hip swing (forward = −angle about x), knee bends back while the leg swings through, tuck in the air;
-        // a slightly wide stance
+        // the hard gear on his back and chest (jetpack, tanks, nozzles, harness, life-support pack, hoses) is rigid: it
+        // rises and falls a few millimetres with the breathing torso but never stretches
+        let rigid = body * T(0, 0.28 * (breathe - 1), 0)
+        // legs: hip swing (forward = −angle about x), knee bends back while the leg swings through, knees up for a
+        // hop; flying with the jetpack they hang loose and trail behind him (never a sitting pose); in free fall they
+        // spread with the knees bent, as a skydiver's
         for (side, phase, ids) in [(Float(-1), Float(0), (1, 2)), (Float(1), Float.pi, (4, 5))] {
             let a = sinf(ph + phase)
             // swimming: a flutter kick (treading water: slower, wider)
             let kick = sinf(tS * (3.5 + 3.0 * hSpeed) + phase)
-            let hip: Float = (-swing * a - 0.9 * tuck) * (1 - sw) + sw * (0.32 * kick - 0.15)
-            let knee: Float = ((0.25 * walk + 0.75 * run) * max(0, sinf(ph + phase + 1.2)) + 0.05 + 1.3 * tuck) * (1 - sw)
+            var hip: Float = (-swing * a - 0.9 * tuck) * (1 - sw) + sw * (0.32 * kick - 0.15)
+            var knee: Float = ((0.25 * walk + 0.75 * run) * max(0, sinf(ph + phase + 1.2)) + 0.05 + 1.3 * tuck) * (1 - sw)
                 + sw * (0.45 + 0.3 * sinf(tS * (3.5 + 3.0 * hSpeed) + phase + 1.0))
-            let thigh = body * T(side * 0.115, 0.58, 0) * Rz(side * 0.05) * Rx(hip)
+            let dangle = sinf(tS * 1.7 + phase * 0.7)
+            hip += (0.12 + 0.05 * dangle - hip) * flyN * (1 - sw)
+            knee += (0.2 + 0.07 * sinf(tS * 1.7 + phase * 0.7 + 0.8) - knee) * flyN * (1 - sw)
+            hip += (0.25 + 0.07 * sinf(tS * 2.3 + phase) - hip) * sd
+            knee += (0.95 + 0.12 * sinf(tS * 2.9 + phase) - knee) * sd
+            let spread: Float = 0.05 + 0.3 * sd + 0.05 * flyN
+            let thigh = body * T(side * 0.115, 0.58, 0) * Rz(side * spread) * Rx(hip)
             let shin = thigh * T(0, -0.24, 0) * Rx(knee)
             let foot = shin * T(0, -0.24, 0) * Rx(-knee * 0.6 - hip * 0.4)
             pose[ids.0] = thigh
@@ -549,36 +625,91 @@ final class PotWalker {
             out.append((PotMesh.cuff, shin * T(0, -0.195, 0)))
             out.append((side < 0 ? PotMesh.boot : PotMesh.bootR, foot))
         }
-        // jetpack moulded onto the back hump (it rides the torso, breathing with it), chest unit
-        out.append((PotMesh.jetpack, pose[0]))
-        out.append((PotMesh.harness, pose[0]))
-        out.append((PotMesh.chestBox, body * T(0, 0.80, 0.205)))
-        out.append((PotMesh.chestLights, body * T(0, 0.80, 0.205)))
-        out.append((PotMesh.jetTanks, pose[0]))
-        out.append((PotMesh.nozzle, pose[0]))
+        // jetpack on the back hump and the life support (NASA-style): the backpack on the jetpack, the cooling-water
+        // and oxygen hoses round his waist to the chest control unit; floodlights on the shoulder straps
+        out.append((PotMesh.jetpack, rigid))
+        out.append((PotMesh.harness, rigid))
+        out.append((PotMesh.jetTanks, rigid))
+        out.append((PotMesh.nozzle, rigid))
+        out.append((PotMesh.plss, rigid))
+        out.append((PotMesh.plssDetail, rigid))
+        out.append((PotMesh.hoseBlue, rigid))
+        out.append((PotMesh.hoseRed, rigid))
+        out.append((PotMesh.hoseFittings, rigid))
+        let chest = body * T(0, 0.80 + L(0.80), 0.205)
+        out.append((PotMesh.chestBox, chest))
+        out.append((PotMesh.chestLights, chest))
+        let straps = body * T(0, L(0.9), 0)
+        out.append((PotMesh.floodHousing, straps))
+        if lightsOn { out.append((PotMesh.floodLens, straps)) }
         // the exhaust itself is a real engine plume (Renderer plume path, GameEngine.potPlumes) from the nozzle exits
-        // arms: held a little out from the round suit, swing opposite to the legs, elbows bend more when running,
-        // spread while flying
+        // arms: held a little out from the round suit, swing opposite to the legs, elbows bend more when running;
+        // flying they ride out and sweep back with speed, the arm on the high side of a bank lifts for balance; in free
+        // fall they spread at shoulder height with the forearms bent up toward his head, fluttering in the wind.
+        // Lowering or lifting the visor, both hands reach up and hold its lower edge either side of the pull tab (two-bone
+        // IK to the grip, elbows out to the sides: the arms stay clear of the helmet, the neck ring and the chest)
+        let hb: Float = visorT < 1 ? PotWalker.smooth(0, 0.3, Float(visorT)) * (1 - PotWalker.smooth(0.85, 1, Float(visorT))) : 0
+        let vAng = visorAngle
         for (side, phase, ids) in [(Float(-1), Float.pi, (7, 8)), (Float(1), Float(0), (10, 11))] {
             let a = sinf(ph + phase)
             // swimming: a crawl stroke when moving (arms reaching forward over the head in turn), sculling when still
             let stroke = sinf(tS * (1.6 + 1.4 * hSpeed) + phase)
-            let sh: Float = (-swing * 0.8 * a) * (1 - sw) + sw * (hSpeed * (-1.6 + 1.5 * stroke) + (1 - hSpeed) * (-0.5 + 0.35 * stroke))
-            let out_: Float = (0.30 + 0.45 * Float(jet) * (onGround ? 0 : 1) + 0.02 * sinf(Float(time) * 1.9)) * (1 - sw)
+            var sh: Float = (-swing * 0.8 * a) * (1 - sw) + sw * (hSpeed * (-1.6 + 1.5 * stroke) + (1 - hSpeed) * (-0.5 + 0.35 * stroke))
+            var out_: Float = (0.30 + 0.45 * fly + 0.02 * sinf(Float(time) * 1.9)) * (1 - sw)
                 + sw * (0.55 + 0.25 * (1 - hSpeed) * stroke)
-            let elbow: Float = -(0.25 + 0.9 * run + 0.15 * walk) * (1 - sw) + sw * (-0.5 - 0.35 * max(0, stroke))
-            let upper = body * T(side * 0.265, 0.9, 0) * Rz(side * out_) * Rx(sh)
-            let fore = upper * T(0, -0.22, 0) * Rx(elbow)
+            var elbow: Float = -(0.25 + 0.9 * run + 0.15 * walk) * (1 - sw) + sw * (-0.5 - 0.35 * max(0, stroke))
+            sh += 0.35 * Float(flyLean) * (1 - sw) * (1 - sd)
+            out_ += (0.7 * max(0, side * bankA) + 0.15 * abs(bankA)) * (1 - sw)
+            let flutter = sinf(tS * 2.7 + phase * 1.3)
+            out_ += (1.5 + 0.12 * flutter - out_) * sd
+            sh += (0.08 * sinf(tS * 2.1 + phase) - sh) * sd
+            elbow += (-0.15 - elbow) * sd
+            var foreZ: Float = side * sd * (1.25 + 0.25 * sinf(tS * 3.3 + phase))
+            let shoulder = Vec3(side * 0.265, 0.9 + L(0.9), 0)
+            var upperL = float4x4(translation: shoulder) * Rz(side * out_) * Rx(sh)
+            // raising, the hands push the visor up as far as they reach and let go; lowering, they wait at that height
+            // for the visor's edge and pull it down
+            let reachFade: Float = visorDown ? 1 : 1 - PotWalker.smooth(PotGear.reachAngle, PotGear.reachAngle - 0.25, vAng)
+            let hbS = hb * reachFade
+            if hbS > 0.001 {
+                // two-bone IK (upper arm 0.22 m, forearm to the wrist 0.215 m) in his body frame, elbows out to the side
+                let l1: Float = 0.22, l2: Float = 0.215
+                let w = PotGear.visorGrip(angle: max(vAng, PotGear.reachAngle), side: side, lift: L(1.17))
+                var dv = w - shoulder
+                var d = simd_length(dv)
+                dv /= max(d, 1e-4)
+                d = min(max(d, abs(l1 - l2) + 0.01), l1 + l2 - 0.002)
+                let along = (l1 * l1 - l2 * l2 + d * d) / (2 * d)
+                let hgt = (max(l1 * l1 - along * along, 0)).squareRoot()
+                let pv = simd_normalize(PotGear.elbowPole * Vec3(side, 1, 1))
+                let pp = simd_normalize(pv - dv * simd_dot(pv, dv))
+                let e = shoulder + dv * along + pp * hgt
+                let wrist = shoulder + dv * d
+                let yL = -(e - shoulder) / l1
+                let fdir = simd_normalize(wrist - e)
+                var zL = fdir - yL * simd_dot(fdir, yL)
+                zL = simd_length(zL) > 1e-4 ? simd_normalize(zL) : Vec3(0, 0, 1)
+                let xL = simd_cross(yL, zL)
+                let ik = float3x3(columns: (xL, yL, zL))
+                let elbowIK = atan2f(-simd_dot(fdir, zL), simd_dot(fdir, -yL))
+                let q = simd_slerp(simd_quatf(rot3(upperL)), simd_quatf(ik), hbS)
+                upperL = float4x4(translation: shoulder) * float4x4(q)
+                elbow += (elbowIK - elbow) * hbS
+                foreZ *= 1 - hbS
+            }
+            let upper = body * upperL
+            let fore = upper * T(0, -0.22, 0) * Rz(foreZ) * Rx(elbow)
             pose[ids.0] = upper
             pose[ids.1] = fore
             out.append((PotMesh.cuff, fore * T(0, -0.185, 0)))
             out.append((side < 0 ? PotMesh.glove : PotMesh.gloveR, fore * T(0, -0.215, 0)))
         }
-        // head inside the helmet (hidden in first person: the camera sits there); a little nod with the steps
+        // head inside the helmet (hidden in first person: the camera sits there); a little nod with the steps, looking
+        // ahead (up from the belly-down pose) in free fall
         if !firstPerson {
-            out.append((PotMesh.collar, body * T(0, 0.99, 0)))
-            let nod: Float = -0.05 * sinf(Float(time) * 0.53) + 0.04 * walk * cosf(ph * 2)
-            let head = body * T(0, 1.15, 0.03) * Ry(Float(headYaw)) * Rx(nod)
+            out.append((PotMesh.collar, body * T(0, 0.99 + L(0.99), 0)))
+            let nod: Float = -0.05 * sinf(Float(time) * 0.53) + 0.04 * walk * cosf(ph * 2) - 0.5 * sd - 0.25 * Float(flyLean) * (1 - sd)
+            let head = body * T(0, 1.15 + L(1.15), 0.03) * Ry(Float(headYaw) * (1 - sd)) * Rx(nod)
             out.append((PotMesh.head, head))
             for side in [Float(-1), 1] {
                 let eye = head * T(side * PotMesh.eyeOffset.x, PotMesh.eyeOffset.y, PotMesh.eyeOffset.z)
@@ -587,10 +718,11 @@ final class PotWalker {
                 let lid: Float = -0.95 + 2.6 * Float(blink)
                 out.append((PotMesh.eyelid, eye * Rx(lid)))
             }
-            let helmet = body * T(0, 1.17, 0.02)
-            // helmet lamps on the neck ring, either side of his face (always-on LEDs, the lamp light in the dark)
-            for side in [Float(-1), 1] { out.append((PotMesh.lamp, body * T(side * 0.165, 1.03, 0.095) * Ry(side * 0.35))) }
-            out.append((PotMesh.visor, helmet))
+            // the helmet: hard shell with its EVA lights over the bubble, the gold visor between them
+            let helmet = body * T(PotGear.helmetCentre.x, PotGear.helmetCentre.y + L(1.17), PotGear.helmetCentre.z)
+            out.append((PotMesh.helmetShell, helmet))
+            if lightsOn { out.append((PotMesh.helmetLens, helmet)) }
+            out.append((PotMesh.visor, helmet * Rx(vAng)))
             out.append((PotMesh.glass, helmet))
         }
         out.append((PotMesh.suit, matrix_identity_float4x4))

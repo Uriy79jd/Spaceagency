@@ -195,6 +195,7 @@ struct FrameState {
     var potPrints: [PrintInstance] = []    // his boot prints near the camera (Shaders/Prints.metal), ≤ 60
     var potTrample: [Vec4] = []            // GrassParams.trample: [0] where he stands, then his recent steps
     var potHelmet = Vec4.zero              // his helmet, camera-relative; w = 1 under water (breathing bubbles)
+    var potFlood: (pos: Vec4, dir: Vec4)? = nil   // his suit floodlights as one spot light: camera-relative position, w intensity; aim, w cos(cone)
     var potLamp: Vec4? = nil               // his helmet lamp as a point light: camera-relative position, w intensity
 }
 

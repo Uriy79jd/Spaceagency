@@ -1,4 +1,5 @@
 #include "ShaderCommon.h"
+#include "PotLight.h"
 
 // Trees scattered in clumps around the sites: the scanned tree model (Poly Haven tree_small_02, CC0, converted by
 // tools/tree/convert_tree.py — bark and leaf-cluster textures, leaves alpha-cut), varied per instance in size, shape,
@@ -223,6 +224,7 @@ inline float3 treeLight(float3 albedo, float3 N, float3 V, float3 pos, float ao,
         float d2 = max(dot(Lv, Lv), 1.0);
         col += albedo * pc * (pl.w / d2) * 0.5 / M_PI_F;
     }
+    col += potFloodDiffuse(f, pos, N, albedo) * ao;             // Pot's suit floodlights
     return col;
 }
 

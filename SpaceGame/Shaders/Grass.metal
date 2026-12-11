@@ -1,4 +1,5 @@
 #include "ShaderCommon.h"
+#include "PotLight.h"
 
 // GPU-instanced coastal grass. No instance buffer: every instance id maps to a cell of a grid CENTRED ON THE CAMERA
 // (snapped to the cell size so blades never swim, and the same whichever way the camera looks — turning the view
@@ -223,6 +224,7 @@ fragment float4 grassFragment(GrassOut in [[stage_in]],
         float d2 = max(dot(Lv, Lv), 0.25);
         col += in.color * pc * (pl.w / d2) * (0.4 + 0.6 * abs(dot(N, Lv * rsqrt(d2)))) / M_PI_F;
     }
+    col += potFloodDiffuse(f, in.worldPos, N, in.color);       // Pot's suit floodlights
     // aerial perspective as on the terrain
     col = aerialPerspective(col, in.worldPos, 0.0, f);
     return float4(col, 1.0);

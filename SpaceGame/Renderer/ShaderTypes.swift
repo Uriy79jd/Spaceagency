@@ -30,7 +30,9 @@ struct FrameUniforms {
     var sunCentre = Vec4.zero    // xyz Sun centre camera-relative (m), w radius (m); mirrors ShaderCommon.h (same order)
     var moonCentre = Vec4.zero   // xyz Moon centre camera-relative (m), w radius (m, 0 = not drawn)
     var space = Vec4.zero        // x pixel angle (rad / px), y Sun close-up (solar filter) 0…1, z Milky Way strength, w star gain
-    var ambient = Vec4(1, 1, 1, 0) // rgb sky light on things lit without the environment map (smoke, vapour, spray, water), 1 = day. Keep LAST
+    var ambient = Vec4(1, 1, 1, 0) // rgb sky light on things lit without the environment map (smoke, vapour, spray, water), 1 = day
+    var potFlood = Vec4.zero       // Pot's suit floodlights: xyz camera-relative position, w intensity (0 = off); mirrors ShaderCommon.h
+    var potFloodDir = Vec4(0, -1, 0, 0.82) // xyz aim, w cos of the cone's outer half-angle. Keep LAST (same order as ShaderCommon.h)
 }
 
 struct DrawUniforms {

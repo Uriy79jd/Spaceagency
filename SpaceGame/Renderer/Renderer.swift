@@ -414,6 +414,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.plumeLight1 = Vec4(fs.impingement + Vec3(0, 0.8, 0), 260 * bright * Float(pl.groundFactor))
         fu.plumeLight1Color = Vec4(1.0, 0.60, 0.62, 1)
         applyCrashLight(&fu, fs)                // a crash fire outshining the ground light takes its slot (Renderer+Crash)
+        if let fl = fs.potFlood { fu.potFlood = fl.pos; fu.potFloodDir = fl.dir }   // Pot's suit floodlights (PotLight.h)
         if let lamp = fs.potLamp, lamp.w > fu.plumeLight1.w {   // Pot's helmet lamp (night, under water)
             fu.plumeLight1 = lamp
             fu.plumeLight1Color = Vec4(1.0, 0.95, 0.86, 1)

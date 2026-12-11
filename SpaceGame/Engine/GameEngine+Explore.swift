@@ -460,7 +460,17 @@ extension GameEngine {
         if dark > 0.2 {
             let lampAt = pot.position + pot.up * 1.35 + pot.heading * 0.75
             f.potLamp = Vec4((lampAt - cam).float, Float(2.2 * min(dark * 1.5, 1)))
+            // the shoulder floodlights: a real spot light from his straps, aimed where his chest points (down a little),
+            // so they swing with him as he leans, banks and turns
+            let fc = pp.body * Vec4(PotGear.floodCentre, 1)
+            let fa = pp.body * Vec4(PotGear.floodAim, 0)
+            let bw = pot.basis * Vec4(fc.x, fc.y, fc.z, 0)
+            let aw = pot.basis * Vec4(fa.x, fa.y, fa.z, 0)
+            let at = pot.position + DVec3(Double(bw.x), Double(bw.y), Double(bw.z))
+            f.potFlood = (Vec4((at - cam).float, Float(18 * min(dark * 1.5, 1))),
+                          Vec4(simd_normalize(Vec3(aw.x, aw.y, aw.z)), cosf(35 * .pi / 180)))
         }
+        pot.lightsOn = dark > 0.2
         f.orbitLine = []
         f.orbitLineRanges = []
         f.steeringRings = []

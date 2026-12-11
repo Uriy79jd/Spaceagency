@@ -1,5 +1,6 @@
 #include "ShaderCommon.h"
 #include "GroundMaterials.h"
+#include "PotLight.h"
 #include "Space.h"
 
 struct PBRVOut {
@@ -859,6 +860,8 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         float3 diff = diffColor * (1.0 / M_PI_F) * (1.0 - F);
         color += (diff + spec) * pc * (pl.w / dist2) * NoL;
     }
+    // Pot's suit floodlights at night
+    color += potFloodLight(f, in.worldPos, N, V, diffColor, f0, m.rough);
     // image-based ambient: prefiltered specular cube + diffuse from the lowest mip
     {
         float mips = max(f.misc.y - 1.0, 1.0);

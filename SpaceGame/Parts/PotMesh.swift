@@ -17,7 +17,10 @@ enum PotMesh {
     static let glove = 8, cuff = 9, boot = 10, chestBox = 11, chestLights = 12, flame = 13, lamp = 14
     static let gloveR = 15, bootR = 16          // glove / boot = the left ones (fingers and toes are handed)
     static let jetTanks = 17, nozzle = 18, harness = 19
-    static let count = 20
+    // EVA gear (Parts/PotGear.swift): helmet shell and its EVA lights, life-support pack, hoses, shoulder floodlights
+    static let helmetShell = 20, helmetLens = 21, plss = 22, plssDetail = 23, hoseBlue = 24, hoseRed = 25
+    static let hoseFittings = 26, floodHousing = 27, floodLens = 28
+    static let count = 29
     /// Jetpack tanks (tools/pot/gen_jetpack.py prints these: the frame mesh is welded to tanks exactly here).
     static let jetTankX: [Float] = [-0.12, 0, 0.12]
     static let jetTankZ: [Float] = [-0.33374, -0.34898, -0.33374]
@@ -45,6 +48,10 @@ enum PotMesh {
     static let tankMat = Material(baseColor: Vec3(0.9, 0.9, 0.88), metallic: 0.1, roughness: 0.35)
     static let nozzleMat = Material(baseColor: Vec3(0.30, 0.25, 0.24), metallic: 1, roughness: 0.38)   // heat-tinted steel
     static let lampMat = Material(baseColor: Vec3(1, 1, 1), metallic: 0, roughness: 0.3, kind: .emissive, emissive: Vec3(6.0, 5.8, 5.2))
+    static let shellMat = Material(baseColor: Vec3(0.90, 0.90, 0.88), metallic: 0, roughness: 0.3)        // hard helmet shell
+    static let plssMat = Material(baseColor: Vec3(0.88, 0.88, 0.86), metallic: 0, roughness: 0.72, kind: .potSuit)  // fabric cover
+    static let hoseBlueMat = Material(baseColor: Vec3(0.10, 0.26, 0.62), metallic: 0, roughness: 0.42)
+    static let hoseRedMat = Material(baseColor: Vec3(0.62, 0.10, 0.08), metallic: 0, roughness: 0.42)
     static let flameMat = Material(baseColor: Vec3(1, 1, 1), metallic: 0, roughness: 1, kind: .potJet, emissive: Vec3(14.0, 14.5, 16.0))
 
     /// Unit-sphere lathe (top → bottom) scaled to an ellipsoid, centred at `c`.
@@ -137,12 +144,22 @@ enum PotMesh {
         parts[eye] = (ellipsoid(Vec3(repeating: eyeRadius), rings: 18, segments: 36), eyeMat, false)
         parts[eyelid] = (tagged(cap(radius: eyeRadius * 1.07, maxAngle: 1.62, rings: 10, segments: 32), 0), skin, true)
 
-        // helmet: aluminium neck ring on the suit's collar seat, gold sun visor raised over the top, clear bubble
-        parts[collar] = (MeshBuilder.torus(major: 0.19, minor: 0.032, majorSegments: 48, minorSegments: 12), alu, false)
-        var vis = MeshData()
-        vis.append(cap(radius: 0.278, maxAngle: 0.92, rings: 12, segments: 48), transform: float4x4(rotationAxis: Vec3(1, 0, 0), angle: 0.38))
-        parts[visor] = (vis, gold, false)
+        // helmet, like a real EVA helmet: a sealed aluminium neck ring locking the bubble onto the suit, the clear
+        // bubble, a hard white shell over it with EVA lights, and a gold sun visor that slides down over his face
+        parts[collar] = (PotGear.neckRing(), alu, false)
+        parts[visor] = (PotGear.visor(), gold, true)
         parts[glass] = (ellipsoid(Vec3(repeating: 0.27), rings: 28, segments: 56), glassMat, false)
+        parts[helmetShell] = (PotGear.helmetShell(), shellMat, false)
+        parts[helmetLens] = (PotGear.helmetLens(), lampMat, false)
+        // life support (NASA-style): the backpack on the jetpack, the cooling-water and oxygen hoses to the chest unit
+        parts[plss] = (tagged(PotGear.plss(), 0), plssMat, false)
+        parts[plssDetail] = (PotGear.plssDetail(), panel, false)
+        parts[hoseBlue] = (PotGear.hose(side: -1), hoseBlueMat, false)
+        parts[hoseRed] = (PotGear.hose(side: 1), hoseRedMat, false)
+        parts[hoseFittings] = (PotGear.hoseFittings(), alu, false)
+        // floodlights on the shoulder straps (the lenses glow when they are on; the light itself is a spot light)
+        parts[floodHousing] = (PotGear.floodHousings(), alu, false)
+        parts[floodLens] = (PotGear.floodLenses(), lampMat, false)
 
         // gloves with five chubby fingers (four and a thumb, relaxed and a little curled) and soft boots with five toes
         // (sculpted, pot_glove_*.bin / pot_boot_*.bin, left and right), orange cuffs over the suit's ends
@@ -157,13 +174,9 @@ enum PotMesh {
         parts[boot] = (sculpted("pot_boot_l", tag: 0, fallback: shoe), bootMat, false)
         parts[bootR] = (sculpted("pot_boot_r", tag: 0, fallback: shoe), bootMat, false)
 
-        // chest control unit with status lights
-        parts[chestBox] = (MeshBuilder.box(size: Vec3(0.16, 0.09, 0.05)), panel, false)
-        var lt = MeshData()
-        for x in [Float(-0.045), 0, 0.045] {
-            lt.append(ellipsoid(Vec3(0.01, 0.01, 0.006), at: Vec3(x, -0.012, 0.026), rings: 6, segments: 10))
-        }
-        parts[chestLights] = (lt, lights, false)
+        // chest display and control unit: knobs, purge valve, hose connectors, a lit display and status lights
+        parts[chestBox] = (PotGear.chestUnit(), panel, false)
+        parts[chestLights] = (PotGear.chestDisplay(), lights, false)
         // helmet lamps: little round LED heads facing forward (+z) in an aluminium cup
         var lp = MeshData()
         lp.append(MeshBuilder.lathe([SIMD2(0.0, 0.03), SIMD2(0.022, 0.03), SIMD2(0.026, 0.0)], segments: 20, creaseDegrees: 40),

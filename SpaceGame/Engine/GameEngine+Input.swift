@@ -14,7 +14,7 @@ extension GameEngine {
 
     func tap(at p: CGPoint) {
         if builderMode { builderTap(at: p); return }
-        if explore != nil { return }                       // exploring: taps don't select rocket parts
+        if explore != nil { exploreTap(at: p); return }   // exploring: tap Pot's helmet (GameEngine+PotInteract); no part picking
         if tsrMode, let f = tsr {
             if ringTap(at: p) { return }
             let picked = tsrPick(camera.ray(at: p, viewSize: viewSize), f)

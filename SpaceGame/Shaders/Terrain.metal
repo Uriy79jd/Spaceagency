@@ -1,5 +1,6 @@
 #include "ShaderCommon.h"
 #include "GroundMaterials.h"
+#include "PotLight.h"
 
 // Whole-world terrain patches (Renderer/PlanetTerrain.swift), TSR mode only. Placeholder colour by height / slope
 // (sand, grass, rock) and a depth-coloured seafloor until the ocean (piece D) exists. Lit like PBR.metal:
@@ -386,6 +387,8 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
             color += sparkle * f.lightColor.rgb * f.lightDir.w * NoL * sh * 6.0 * smoothstep(0.85, 0.99, NoH);
         }
     }
+    // Pot's suit floodlights at night (a real light: lights the ground's relief, wet sand glints)
+    color += potFloodLight(f, in.worldPos, N, V, alb, f0, rough) * underSun;
     {
         float mips = max(f.misc.y - 1.0, 1.0);
         float3 R = reflect(-V, N);
