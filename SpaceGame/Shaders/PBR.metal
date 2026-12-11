@@ -1152,26 +1152,33 @@ fragment CloudShellOut cloudShellFragment(SkyVOut in [[stage_in]], constant Fram
     float gc = earthCloudCover(n, foot, f.scene.z);
     float footM = foot * Rc;
     float cov = gc;
+    // where the pixels are small enough to see single clouds: the very cumulus columns the volumetric pass draws over
+    // the ground (same noise, same place, same wind drift), so a cloud over the pad seen from the pad is the cloud you
+    // see over the pad from orbit, and a clear patch is clear from both. Far round the planet (where the site's flat
+    // xz no longer maps the sphere evenly) the clouds keep puffs of noise on the sphere itself, as before.
     float dv = 1.0 - smoothstep(2500.0, 9000.0, footM);
-    if (dv > 0.01 && gc > 0.02) {
-        float3 q = n * (Rc / 9000.0);
-        float a = 0.5, s = 0.0, nrm = 0.0;
-        for (int i = 0; i < 4; i++) {
-            float wl = 9000.0 / exp2(float(i));                         // m
-            float k = 1.0 - smoothstep(1.5, 4.0, footM / wl);
-            s += a * (vnoise3(q) * k + 0.5 * (1.0 - k));
-            nrm += a; q = q * 2.07 + float3(3.1, 1.7, 8.3); a *= 0.5;
+    if (dv > 0.01 && gc > 0.004) {
+        float site = smoothstep(0.93, 0.97, n.y);                     // world +y is the site's up; within ~1500 km of it
+        float puffs = 0.0;
+        if (site < 0.999) {
+            float3 q = n * (Rc / 9000.0);
+            float a = 0.5, s = 0.0, nrm = 0.0;
+            for (int i = 0; i < 4; i++) {
+                float wl = 9000.0 / exp2(float(i));                     // m
+                float k = 1.0 - smoothstep(1.5, 4.0, footM / wl);
+                s += a * (vnoise3(q) * k + 0.5 * (1.0 - k));
+                nrm += a; q = q * 2.07 + float3(3.1, 1.7, 8.3); a *= 0.5;
+            }
+            s /= nrm;
+            puffs = min(gc * 1.6, 1.0) * smoothstep(0.62 - 0.5 * gc, 0.78 - 0.45 * gc, s);
         }
-        s /= nrm;
-        float puffs = smoothstep(0.62 - 0.5 * gc, 0.78 - 0.45 * gc, s);    // more, bigger puffs where it is cloudier
-        cov = mix(gc, min(gc * 1.6, 1.0) * puffs, dv);
-    }
-    // close up (the last stretch of the climb out of / descent into the cloud layer): the very clouds the volumetric
-    // pass draws, column by column, so the hand-over between the two shows the same clouds instead of a jump
-    float dC = 1.0 - smoothstep(120.0, 500.0, footM);
-    if (dC > 0.01) {
-        float col = cumulusColumn(f.cameraWorld.xz + rel.xz, cumulusCoverage(gc), cloudP.yz, bt);
-        cov = mix(cov, smoothstep(0.0, 0.35, col), dC);
+        float cols = 0.0;
+        if (site > 0.001) {
+            float col = cumulusColumn(f.cameraWorld.xz + rel.xz, cumulusCoverage(gc), cloudP.yz, bt);
+            // single clouds only once pixels resolve them (the noise has no mips); coarser: their average, the cover
+            cols = mix(gc, smoothstep(0.0, 0.35, col), 1.0 - smoothstep(1500.0, 3500.0, footM));
+        }
+        cov = mix(gc, mix(puffs, cols, site), dv);
     }
     if (cov < 0.004) discard_fragment();
     // lighting: white tops in sunlight (reddened toward the terminator), thicker cores brighter, thin edges greyer and

@@ -510,16 +510,16 @@ inline float rayAltitude(float a, float mu, float R, float t) {
 }
 
 /// Cumulus "weather": how much of the sky the cumulus covers here, from the same global cloud systems the planet
-/// shows from orbit (earthCloudCover, Space.h): a few fair-weather puffs under a clear patch, broken fields under the
-/// edge of a system, an overcast deck right under it.
+/// shows from orbit (earthCloudCover, Space.h): clear sky under a clear patch (no stray puffs the orbit view doesn't
+/// show), broken fields under the edge of a system, an overcast deck right under it.
 inline float cumulusCoverage(float globalCover) {
-    return clamp(0.08 + 0.92 * globalCover, 0.0, 1.0);
+    return clamp(globalCover, 0.0, 1.0);
 }
 
 /// Cumulus body from the base noise value (0..1) at coverage cov: how much of the noise turns into cloud. Low cover:
-/// only the strongest noise cores (scattered puffs); high cover: they merge into a lumpy deck.
+/// only the strongest noise cores (scattered puffs); high cover: they merge into a lumpy deck; no cover: nothing.
 inline float cumulusBody(float base, float cov) {
-    return clamp((base - mix(0.80, 0.32, cov)) * (1.0 / 0.20), 0.0, 1.0);
+    return clamp((base - mix(0.80, 0.32, cov)) * (1.0 / 0.20), 0.0, 1.0) * smoothstep(0.0, 0.12, cov);
 }
 
 /// Cumulus layer: 1.5 km flat bases, tops from ~0.6 km above the base (small puffs) to 3 km (big cores tower up).

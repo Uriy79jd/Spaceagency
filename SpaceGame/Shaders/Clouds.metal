@@ -180,7 +180,10 @@ fragment float4 cloudFragment(FSQOut in [[stage_in]],
             float2 pc = cam.xz + rd.xz * tc + drift * 1.4;
             float n1 = bt.sample(kCloudS, float3(pc.x * (1.0 / 60000.0), 0.41, pc.y * (1.0 / 9000.0))).g;
             float n2 = dt.sample(kCloudS, float3(pc.x * (1.0 / 14000.0), 0.73, pc.y * (1.0 / 1400.0))).r;
-            float ci = smoothstep(0.42, 0.8, n1) * (0.45 + 0.55 * n2) * fadeA * (0.25 + 0.6 * amount);
+            // only under the planet's cloud systems (the orbit view's field), never out of a sky it shows clear
+            float3 nC = planet ? normalize(rd * tc - f.earth.xyz) : normalize(float3(cam.x + rd.x * tc, Re, cam.z + rd.z * tc));
+            float gC = earthCloudCover(nC, 4e-3, amount);
+            float ci = smoothstep(0.42, 0.8, n1) * (0.45 + 0.55 * n2) * fadeA * (0.25 + 0.6 * amount) * smoothstep(0.02, 0.3, gC);
             ci *= smoothstep(0.0, 0.06, abs(muC));
             float3 cc = sunL * 0.6 * min(ph, 3.0) + skyUp * 0.7;
             Ls += T * cc * ci;
