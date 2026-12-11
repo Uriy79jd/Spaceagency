@@ -291,6 +291,8 @@ final class GameUIModel: ObservableObject {
     @Published var tv1Translate = false              // manual: stick → RCS translation instead of rotation
     @Published var tv1Profile: FlightProfile = .tenK
     @Published var tv1Scenario: TestScenario = .nominal
+    /// Test-stand fault armed for the next start (shown under the fault buttons), empty = none.
+    @Published var standFault = ""
     @Published var tv1LandAtPad = false
     // TSR launch pad
     @Published var tsr = TSRUIState()

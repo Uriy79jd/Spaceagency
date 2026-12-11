@@ -35,6 +35,9 @@ struct PlumeState {
     /// 0…1 how much of the shock-cell train has formed: the diamonds appear one by one down the jet as chamber
     /// pressure builds at start, and pull back up into the nozzle on shutdown (Renderer.plumeUniforms, mode 2).
     var formation: Double = 1
+    /// 0…1 fuel-rich running (LOX side starved, mixture ratio well below nominal): unburnt fuel makes the flame
+    /// orange, sooty and smoky (Renderer.plumeUniforms: rich colour + soot).
+    var fuelRich: Double = 0
     var length: Double = 20
     var coreLength: Double = 2
     var expansionState: String = "—"
@@ -94,6 +97,7 @@ final class RaptorSim {
     let loxCapacity: Double = 650 * 115     // kg — ≈115 s at 100 %
     private(set) var mixtureRatio: Double = 3.6
     private(set) var engineRich: Double = 0      // 0..1 copper-attack severity (green plume)
+    private(set) var fuelRich: Double = 0        // 0..1 LOX-starved, fuel-rich running (orange, sooty plume)
     private(set) var richTime: Double = 0        // s spent heavily engine-rich
     private(set) var chamberWallTemp: Double = 293
     private(set) var instability: Double = 0     // 0..1 combustion roughness
@@ -302,7 +306,10 @@ final class RaptorSim {
             var target = 0.28 + (throttleActual - 0.28) * s
             if startOvershoot > 0 {
                 // hard start: pressure spike as excess propellant lights at once, rough combustion
-                target *= 1 + startOvershoot * exp(-pow((phaseTime - 1.15) / 0.22, 2)) + 0.1 * startOvershoot * sin(phaseTime * 90)
+                let spike = exp(-pow((phaseTime - 1.15) / 0.22, 2))
+                target *= 1 + startOvershoot * spike + 0.1 * startOvershoot * sin(phaseTime * 90)
+                // the excess propellant lights all at once: a fireball balloons out of the bell (Plume.metal flash)
+                flash = max(flash, 0.55 * startOvershoot * spike)
             }
             approach(&pcFrac, target, 0.06)
             approach(&combustion, 1, 0.05)
@@ -313,14 +320,14 @@ final class RaptorSim {
             // mixture ratio climbs oxidiser-rich; chamber pressure sags and becomes rough
             let starve = fuelStarve
             jitter += (jitterRng.unitD() * 2 - 1 - jitter) * min(1, dt * 25)
-            var pcTarget = throttleActual * (1 - 0.55 * starve) * (1 + 0.18 * instability * jitter)
+            var pcTarget = throttleActual * (1 - 0.55 * starve) * (1 - 0.45 * oxStarve) * (1 + 0.18 * instability * jitter)
             if feedGas > 0 { pcTarget *= 1 - 0.6 * feedGas }               // gas at the pump inlets: head collapses
             approach(&pcFrac, pcTarget, 0.12)
             combustion = 1
             approach(&rpmFrac, sqrt(pcFrac), 0.12)
             if isSolid && grainFraction >= 1 { enter(.shutdown); break }  // burnout: tail-off
             gasTime = feedGas > 0.5 ? gasTime + dt : 0
-            if (!externalFeed && !isSolid && ch4Level <= 0.0005) || externalFuelStarve >= 0.999 || externalOxStarve >= 0.999
+            if (!externalFeed && !isSolid && (ch4Level <= 0.0005 || loxLevel <= 0.0005)) || externalFuelStarve >= 0.999 || externalOxStarve >= 0.999
                 || (richTime > 4.0 && engineRich > 0.85) { enter(.failure) }
             else if externalFeed && gasTime > 0.3 { gasIngestionFailures += 1; enter(.failure) }   // pump overspeed
             else if externalFeed && feedDepleted { depletionCutoffs += 1; enter(.shutdown) }       // depletion cutoff
@@ -356,15 +363,20 @@ final class RaptorSim {
 
     /// Fuel-side starvation from the stand run tank or the vehicle feed system.
     var fuelStarve: Double { max(externalFeed || isSolid ? 0 : smoothstepd(0.10, 0.0, ch4Level), externalFuelStarve) }
+    /// LOX-side starvation from the stand run tank or the vehicle feed system (fuel-rich running).
+    var oxStarve: Double { max(externalFeed || isSolid ? 0 : smoothstepd(0.10, 0.0, loxLevel), min(externalOxStarve, 0.95)) }
 
     private func computePropellant(dt: Double) {
         let starve = fuelStarve
         // O/F: nominal 3.6 → up to ~8 as fuel flow collapses
-        let mrTarget = def.mixtureRatio + 4.6 * starve * starve
+        // LOX starvation pulls it the other way: fuel-rich, down to ~40 % of nominal
+        let ox = oxStarve
+        let mrTarget = def.mixtureRatio + 4.6 * starve * starve - 0.6 * def.mixtureRatio * ox * ox
         mixtureRatio += (mrTarget - mixtureRatio) * min(1, dt * 3)
         if combustion < 0.05 { mixtureRatio = def.mixtureRatio }
         // above stoichiometric (≈4.0 for CH4/O2) hot excess oxygen attacks the copper-alloy liner
         engineRich = combustion * smoothstepd(4.3, 7.0, mixtureRatio)
+        fuelRich = combustion * smoothstepd(0.85, 0.55, mixtureRatio / max(def.mixtureRatio, 0.1))
         instability = min(1, engineRich * 1.2)
         richTime = engineRich > 0.6 ? richTime + dt : max(0, richTime - dt * 2)
         if isSolid { grainBurned += massFlow * dt }
@@ -380,6 +392,8 @@ final class RaptorSim {
 
     func refill() { ch4Level = 1; loxLevel = 1; richTime = 0 }
     func starveFuel() { ch4Level = min(ch4Level, 0.12) }
+    /// Fuel-rich test: starve the LOX side (oxidiser inlet pressure collapses → fuel-rich, sooty orange flame).
+    func starveOx() { loxLevel = min(loxLevel, 0.12) }
 
     /// Nozzle performance from the shared engine model (EngineSpec.point).
     private func computePerformance() {
@@ -456,6 +470,7 @@ final class RaptorSim {
         default:
             p.formation = combustion > 0 ? 1 : 0
         }
+        p.fuelRich = fuelRich
         let rough = combustion * (1 - p.formation)
         if rough > 0.01 {
             let ts = timeSinceIgnition >= 0 ? timeSinceIgnition : phaseTime

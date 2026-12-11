@@ -85,6 +85,8 @@ extension GameEngine {
         else if s.engineRich > 0.5 { t.warning = "ENGINE-RICH · COPPER EROSION · SHUT DOWN" }
         else if s.engineRich > 0.15 { t.warning = "MIXTURE RATIO HIGH · GREEN PLUME" }
         else if s.phase.isRunning && s.fuelStarve > 0.2 { t.warning = "CH4 INLET PRESSURE LOW" }
+        else if s.fuelRich > 0.3 { t.warning = "FUEL-RICH · SOOTY PLUME · LOX INLET PRESSURE LOW" }
+        else if s.phase.isRunning && s.oxStarve > 0.2 { t.warning = "LOX INLET PRESSURE LOW" }
         else { t.warning = "" }
         t.vacuum = s.ambient.pressure <= 0
         if t != ui.telemetry { ui.telemetry = t }
