@@ -48,6 +48,12 @@ final class PotWalker {
     // flight and free-fall posture (smoothed): spread-arm skydive while falling fast without thrust, the jetpack
     // flight lean (more speed, more lean), banking into turns
     var skydive = 0.0
+    /// Holding Down in the air: a power dive. He tips head-first and the jetpack drives him down harder the longer
+    /// Down is held (diveHeld seconds), far faster than falling; just above the ground he flips feet-first and brakes.
+    var dive = 0.0                      // smoothed 0 … 1 head-first dive pose
+    var diveHeld = 0.0                  // seconds Down has been held in the air
+    var diveFlare = false               // braking for the landing at the end of a dive
+    var lastImpact = 0.0                // speed (m/s) he hit the ground at, for the landing dust
     var flyLean = 0.0
     var bank = 0.0
     var lastAGL = 0.0                   // height above the ground under him (m), from the last step
@@ -382,7 +388,22 @@ final class PotWalker {
                 if vV < 0 { vV = min(vV + 7 * dt, 0) }
                 vV = min(vV, vMaxUp)
             } else if down && !onGround {
-                vV -= (g + 6) * dt
+                // power dive: the jetpack pushes him down on top of gravity, building up while Down is held
+                // (Earth: 1 g at once, up to 2.6 g after ~1.5 s; the Moon: 4 … 10 m/s²)
+                diveHeld += dt
+                let build = min(diveHeld / 1.5, 1)
+                let push: Double = realm == .earth ? (9.8 + 15.7 * build) : (4 + 6 * build)
+                // just above the ground he flips feet-first and brakes to a hard, safe landing (~9 m/s) instead of
+                // stopping dead from 150 m/s
+                let vDown = max(-vV, 0)
+                let brake: Double = realm == .earth ? 60 : 18
+                diveFlare = vDown > 9 && lastAGL < vDown * vDown / (2 * brake) + 2 + vDown * dt
+                if diveFlare {
+                    vV = min(vV + brake * dt, -9)
+                } else {
+                    vV -= (g + push) * dt
+                    if realm != .earth { vV = max(vV, -70) }            // no air on the Moon to cap it
+                }
             } else {
                 vV -= g * dt
             }
@@ -392,13 +413,17 @@ final class PotWalker {
                 let sp = simd_length(vH + up * vV)
                 // in the skydive (no thrust) he streamlines into a steep dive: terminal speed ~88 m/s at sea level
                 // instead of ~55, and far faster up high where the air is thin
-                let k = (0.0032 - 0.00193 * skydive) * rho * sp * dt
+                // head-first in a power dive he is narrower still: ~150 m/s at sea level with the pack pushing
+                let k = (0.0032 - 0.00193 * max(skydive, dive) - 0.0006 * dive) * rho * sp * dt
                 vV /= 1 + k; vH /= 1 + k
             }
         }
         if jump && onGround && realm != .space { vV = inWater ? 2.0 : (realm == .moon ? 3.2 : 4.4); onGround = false }
         swim += ((inWater && !onGround ? 1 : 0) - swim) * min(1, dt * 4)
-        let jetDrive = (jetOn && !(inWater && immersion > 0.9)) || (realm == .space && (mag > 0.05 || down))
+        let diving = down && !onGround && !inWater && realm != .space
+        if !diving { diveHeld = 0; diveFlare = false }
+        let jetDrive = (jetOn && !(inWater && immersion > 0.9)) || (realm == .space && (mag > 0.05 || down)) || diving
+        dive += ((diving && !diveFlare ? 1 : 0) - dive) * min(1, dt * (diving && !diveFlare ? 4 : 7))
         jet += ((jetDrive ? 1 : 0) - jet) * min(1, dt * 10)
         velocity = vH + up * vV
         let wasOnGround = onGround
@@ -421,7 +446,7 @@ final class PotWalker {
                 let stepping = wasOnGround && rise <= PotWalker.stepUp + 0.05
                 let newR = stepping && rise > 0.06 ? r + min(rise, dt * 3.5) : support
                 p = ec + n * newR
-                if vV < 0 { velocity -= n * simd_dot(velocity, n) }
+                if vV < 0 { lastImpact = -vV; velocity -= n * simd_dot(velocity, n) }
                 onGround = true
             } else {
                 onGround = r - support < 0.03 && vV <= 0.01
@@ -451,7 +476,7 @@ final class PotWalker {
                 let stepping = wasOnGround && rise <= PotWalker.stepUp + 0.05
                 let newR = stepping && rise > 0.06 ? r + min(rise, dt * 3.0) : support
                 p = m + n * newR
-                if vV < 0 { velocity -= n * simd_dot(velocity, n) }
+                if vV < 0 { lastImpact = -vV; velocity -= n * simd_dot(velocity, n) }
                 onGround = true
             } else {
                 onGround = r - support < 0.03 && vV <= 0.01
@@ -512,7 +537,9 @@ final class PotWalker {
         if onGround && realm != .space && immersion < 0.6 {
             let rgt = simd_normalize(simd_cross(n, heading))
             if airBefore > 0.25 {
-                for side in [-1.0, 1.0] { footfalls.append((position + rgt * (side * 0.13), heading, side, 1.6)) }
+                // a hard landing (the end of a power dive) stamps deeper and throws a bigger burst of dust
+                let hard = min(1.6 + max(lastImpact - 6, 0) / 4, 3.0)
+                for side in [-1.0, 1.0] { footfalls.append((position + rgt * (side * 0.13), heading, side, hard)) }
             } else if stride > 0.12 {
                 for (side, ph0) in [(-1.0, Double.pi / 2), (1.0, 1.5 * Double.pi)]
                 where floor((gait - ph0) / (2 * .pi)) > floor((g0 - ph0) / (2 * .pi)) {
@@ -612,7 +639,9 @@ final class PotWalker {
         let rock: Float = 0.05 * walk * sinf(ph) * (1 - run * 0.6)
         // in the air he pitches and banks about his middle (~0.7 m up): belly-down in free fall, leaning into jetpack
         // flight (more speed, more lean), rolled into turns
-        let pitchAir: Float = (sd * 1.35 + Float(flyLean) * (1 - sd)) * (1 - sw)
+        // a power dive tips him head-first (~145°), the pack's nozzles pointing up so the flame drives him down
+        let dv = Float(dive) * (1 - sw)
+        let pitchAir: Float = ((sd * 1.35 + Float(flyLean) * (1 - sd)) * (1 - dv) + 2.55 * dv) * (1 - sw)
         let bankA: Float = Float(bank) * (1 - sw)
         let body = T(0, bob - 0.2 * cr, 0) * T(0, 0.7, 0) * Rz(bankA) * Rx(pitchAir) * T(0, -0.7, 0)
             * Rz(rock) * Rx(lean)
@@ -635,6 +664,8 @@ final class PotWalker {
             knee += (0.2 + 0.07 * sinf(tS * 1.7 + phase * 0.7 + 0.8) - knee) * flyN * (1 - sw)
             hip += (0.25 + 0.07 * sinf(tS * 2.3 + phase) - hip) * sd
             knee += (0.95 + 0.12 * sinf(tS * 2.9 + phase) - knee) * sd
+            hip += (0.04 * dangle - hip) * dv                         // diving: legs straight and together
+            knee += (0.08 - knee) * dv
             hip += -0.85 * cr - 0.3 * pl * (1 - cr)                    // crouching / leaning into a push
             knee += 1.5 * cr + 0.25 * pl * (1 - cr)
             let spread: Float = 0.05 + 0.3 * sd + 0.05 * flyN
