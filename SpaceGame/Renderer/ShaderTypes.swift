@@ -83,6 +83,7 @@ struct PlumeUniforms {
     var boundsMax = Vec4.zero
     var bell = Vec4.zero      // x bell length exit→throat (m), y throat radius, z under-expansion 0..1, w core gain (ShaderCommon.h)
     var prop = Vec4.zero      // propellant look (EngineLook.propellant): x kerolox, y hydrolox, z soot, w ε/100 (reserved). 0 = methalox
+    var shock = Vec4.zero     // ShockTrain, visual m: x first crossing, y Mach disk radius, z supersonic core length, w separation
 }
 
 /// Steering rings (SteeringRings.metal). Must match `RingUniforms` in ShaderCommon.h (7 × float4, 112 B):

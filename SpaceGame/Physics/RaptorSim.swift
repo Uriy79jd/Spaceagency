@@ -23,10 +23,11 @@ struct PlumeState {
     var exitPressure: Double = 0      // Pa
     var ambientPressure: Double = 101_325
     var exitMach: Double = 0
+    var gamma: Double = 1.2           // exhaust ratio of specific heats (ShockTrain, the vacuum fan's spread)
     var jetMach: Double = 0           // fully-expanded Mach
     var jetRadius: Double = 0.665     // m, fully expanded jet radius
     var boundaryAngle: Double = 0     // rad, initial jet boundary turn (Prandtl-Meyer), + = expanding
-    var shockSpacing: Double = 2.5    // m
+    var shockSpacing: Double = 2.5    // m, cell length after the first (ShockTrain.spacing)
     var diamondStrength: Double = 0
     var vacuumness: Double = 0        // 0 = dense air, 1 = vacuum
     var separation: Double = 0        // 0 attached … 1: share of the bell the flow has separated from (EngineSpec)
@@ -445,18 +446,21 @@ final class RaptorSim {
         p.jetRadius = re * min(sqrt(ar), 6)
         // Initial boundary turn: Prandtl–Meyer angle difference (positive = under-expanded, plume balloons).
         p.boundaryAngle = NozzleFlow.prandtlMeyer(mach: mj, gamma: g) - NozzleFlow.prandtlMeyer(mach: exitMach, gamma: g)
-        // Shock-cell spacing: Prandtl/Pack  s ≈ 1.22·Dⱼ·√(Mⱼ²−1), with a calibration factor (0.45) that
-        // brings the strongly over-expanded sea-level case in line with Raptor test footage.
-        p.shockSpacing = 1.22 * 2 * p.jetRadius * sqrt(mj * mj - 1) * 0.45
+        p.gamma = g
+        // Shock cells from the nozzle and the air (ShockTrain: lip shock / Mach disk, Tam spacing, Lau core length)
+        let train = ShockTrain.compute(exitMach: exitMach, jetMach: p.jetMach, jetRadius: p.jetRadius, exitPressure: exitPressure,
+                                       ambientPressure: pa, gamma: g, re: re, separation: flowSeparation)
+        p.shockSpacing = train.spacing
         let ratio = exitPressure / max(pa, 1e-3)
         if pa < 1 { p.expansionState = "Vacuum (fully under-expanded)" }
         else if ratio < 0.4 { p.expansionState = "Over-expanded (separation risk)" }
         else if ratio < 0.85 { p.expansionState = "Over-expanded" }
         else if ratio < 1.18 { p.expansionState = "Near ideal" }
         else { p.expansionState = "Under-expanded" }
-        // Shock diamonds need surrounding air: strong when dense and off-design, weaker near ideal.
-        let off = clampd(abs(log(max(ratio, 1e-4))) / 0.7, 0, 1)
-        p.diamondStrength = combustion * pow(clampd(pa / 30_000, 0, 1), 0.6) * (0.4 + 0.6 * off)
+        // Shock diamonds glow where the shocks re-heat the gas: clearly visible even near design (the nozzle's own
+        // weak waves), stronger off design; they fade out as the air thins (~20 kPa → gone by ~500 Pa, ≈ 37 km).
+        let airK = smoothstepd(2.7, 4.3, log10(max(pa, 1e-6)))
+        p.diamondStrength = combustion * (0.55 + 0.45 * train.offDesign) * airK
         p.afterburn = combustion * pow(clampd(pa / Atmosphere.p0, 0, 1), 0.7)
         let thr = thrust / def.thrustSeaLevelN
         p.brightness = combustion * (0.35 + 0.65 * pcFrac) * (1 - 0.65 * p.vacuumness)

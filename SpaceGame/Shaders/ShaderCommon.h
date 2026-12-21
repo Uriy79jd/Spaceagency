@@ -70,8 +70,8 @@ struct PlumeUniforms {
     float4 exitPos;          // xyz camera-relative, w exit radius
     float4 axis;             // xyz exhaust direction, w visible length
     float4 axisFar;          // xyz lagged far-field axis, w distance along axis to the pad
-    float4 shape;            // jet radius, shock spacing, diamond strength, boundary spread tan
-    float4 look;             // vacuumness, brightness, afterburn, core length
+    float4 shape;            // fully expanded jet radius, shock-cell spacing, diamond strength, exhaust gamma
+    float4 look;             // vacuumness, brightness, afterburn, copper (engine-rich, green)
     float4 anim;             // time, flash, steps, mode (0 free jet, 1 ground interaction)
     float4 ground;           // xyz impingement point (camera-relative), w ground factor
     float4 ground2;          // wall-jet radius, visual wall-jet speed, shock ring age, tilt sin
@@ -80,7 +80,9 @@ struct PlumeUniforms {
     float4 boundsMax;
     float4 bell;             // x bell length exit→throat (m), y throat radius, z under-expansion 0..1 (altitude look), w core gain
     float4 prop;             // propellant look (EngineLook.propellant): x kerolox, y hydrolox, z soot, w expansion ratio/100
-                             // (reserved). All 0 = methalox (the approved look, unchanged). 13 × float4 = 208 B.
+                             // (reserved). All 0 = methalox.
+    float4 shock;            // ShockTrain (visual m): x exit → first crossing / Mach disk, y Mach disk radius,
+                             // z supersonic core length, w flow separation in the bell 0..1. 14 × float4 = 224 B.
 };
 
 // Manual-flight steering rings (SteeringRings.metal). Mirrors RingUniforms in Renderer/ShaderTypes.swift
