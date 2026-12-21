@@ -16,8 +16,8 @@ struct ManualInput: Equatable {
     var targetHeadingDeg: Double = 90
     /// Roll about the nose relative to the autopilot's roll reference (no jump at handoff), degrees.
     var targetRollDeg: Double = 0
-    /// Rate commands −1…1 (optional joysticks / roll buttons): x pitch up, y heading right, z roll right. They move the
-    /// target; releasing holds where it is (SAS-style).
+    /// Rate commands −1…1: z roll right (the roll arrows). x / y (compass pitch / heading rates) are no longer set by
+    /// the UI: the steer pad and the optional stick turn the target on screen (GameEngine+Manual.steerTurn).
     var stick = DVec3.zero
     /// A roll arrow is held (GameEngine.tsrSetRollRate); on release the target settles where the roll stops.
     var rollHeld = false
@@ -53,11 +53,18 @@ enum ManualTuning {
     // overturn it"): near the target the commanded rate is settleGain × the error (a 1/settleGain s glide in, no
     // overshoot through the ~0.3 s bell lag) instead of 1.5 × the error
     static let settleGain = 0.8
-    // ring drag mapping (GameEngine.ringDragDegrees): degrees = linear × pt + quad × pt²
-    static let dragLinear = 0.12
-    static let dragQuad = 0.0012
-    static let dragFineLinear = 0.04
-    static let dragFineQuad = 0.0002
+    // steer pad (GameEngine+Manual, rebuilt Camren 2026-12-21 "touch sensitive"): the target turns the way the finger
+    // moves on screen, linearly (no speed-up the further the finger goes): 100 pt = 15°, Fine 100 pt = 4°. A tap on
+    // the pad nudges 1° (Fine 0.25°) toward where it was tapped; the optional stick turns the target up to 20°/s.
+    static let steerDegPerPt = 0.15
+    static let steerFineDegPerPt = 0.04
+    static let steerTapDeg = 1.0
+    static let steerTapFineDeg = 0.25
+    static let steerStickRateDeg = 20.0
+    static let steerTickDeg = 2.0              // a soft tick every 2° of turn while dragging (0.5° in Fine)
+    // at handover with the nose (near) vertical the target heading is the ascent's downrange direction instead of
+    // the noise a straight-up nose gives (Camren 2026-12-21: "pitching downrange it interprets that I want to turn")
+    static let verticalSeedPitchDeg = 88.0
     static let maxRateAir = 0.035              // rad/s turn-rate cap at q ≥ 15 kPa (~2°/s; blended from 2 kPa)
     static let maxAccel = 0.06                 // rad/s² angular-acceleration cap anywhere (handling: no rate overshoot)
     static let maxAccelAir = 0.006             // rad/s² angular-acceleration cap at q ≥ 15 kPa (inertial bending of a 1e9 kg·m² stack)

@@ -115,6 +115,13 @@ extension FlightSim {
         takeManual()
     }
 
+    /// Heading (deg from north) of the ascent's downrange direction at body b: along the ascent plane (nHat), the way
+    /// the autopilot flies.
+    func downrangeHeadingDeg(_ b: FlightBody) -> Double {
+        let (_, thHat) = planeFrame(b.comWorld)
+        return FlightSim.angles(of: thHat, at: b.comWorld).headingDeg
+    }
+
     /// Hand the controls to the player, seeded from the current state (no jump in attitude or throttle).
     private func takeManual() {
         let b = controlledBody
@@ -122,6 +129,12 @@ extension FlightSim {
         let nose = noseAngles
         m.targetPitchDeg = nose.pitchDeg
         m.targetHeadingDeg = nose.headingDeg
+        // straight up the nose has no real heading (atan2 of two tiny numbers): seed the target heading with the
+        // ascent's downrange direction instead, so the first pitch-over goes downrange and the readout says so
+        // (Camren 2026-12-21: "pitching downrange it interprets that I want to turn")
+        if nose.pitchDeg > ManualTuning.verticalSeedPitchDeg {
+            m.targetHeadingDeg = downrangeHeadingDeg(b)
+        }
         m.targetRollDeg = rollDeg(b)
         let seg = stageSegment
         let run = engines.first { $0.segment === seg && $0.enabled && ($0.sim.phase.isRunning || $0.sim.phase.isStarting) }
