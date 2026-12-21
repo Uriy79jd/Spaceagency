@@ -1,4 +1,5 @@
 #include "ShaderCommon.h"
+#include "Space.h"                       // earthCloudCover: the clouds the sea reflects
 
 // Ocean surface (Renderer/PlanetOcean.swift), TSR mode only. Drawn after the opaque terrain (which is the solid
 // seafloor), depth-tested and depth-written (.greater, reversed-Z), premultiplied-alpha blended over the seafloor:
@@ -180,6 +181,20 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     float sw = sea * groups;
     wnh.xz *= sw;
     float3 wn = normalize(mix(float3(0.0, 1.0, 0.0), normalize(wnh.xyz), nFade));
+    // past the swell's own normals the sea would go to a flat mirror (a painted sheet of sky colour). Real water keeps
+    // its texture to the horizon: long wind-wave streaks (~40 m and ~12 m, stretched across the wind, drifting
+    // downwind), each faded by its on-screen size; what the pixel cannot resolve becomes roughness below.
+    float farSea = (1.0 - nFade) * smoothstep(0.1, 4.0, depth);
+    if (farSea > 0.01) {
+        float2 aw = float2(wxz.x * 0.35, wxz.y);                          // stretched across the wind (−x)
+        float2 g1 = float2(vnoise2(aw * (1.0 / 40.0) + float2(t * 0.06, 0.0)) - vnoise2(aw * (1.0 / 40.0) + float2(t * 0.06 + 0.37, 0.0)),
+                           vnoise2(aw * (1.0 / 40.0) + float2(t * 0.06, 0.41)) - vnoise2(aw * (1.0 / 40.0) + float2(t * 0.06, 0.0)));
+        float2 g2 = float2(vnoise2(aw * (1.0 / 12.0) + float2(t * 0.15, 5.3)) - vnoise2(aw * (1.0 / 12.0) + float2(t * 0.15 + 0.37, 5.3)),
+                           vnoise2(aw * (1.0 / 12.0) + float2(t * 0.15, 5.71)) - vnoise2(aw * (1.0 / 12.0) + float2(t * 0.15, 5.3)));
+        float k1 = 1.0 - smoothstep(4.0, 16.0, footprint), k2 = 1.0 - smoothstep(1.2, 5.0, footprint);
+        float2 g = (g1 * 0.32 * k1 + g2 * 0.22 * k2) * farSea * min(sw, 1.8);
+        wn = normalize(wn + float3(-g.x, 0.0, -g.y));
+    }
     float waveY = wnh.w * nFade * op.misc.z * sea;
     float lost = mix(1.0, wx.x, nFade);
     float fold = wx.y * nFade * op.misc.z * sw;
@@ -230,7 +245,7 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     // (green-blue, not tan: a sandy colour here made the edge of the sea read as more wet sand, see the beach)
     float3 surfC = float3(0.07, 0.25, 0.23);
     float3 turq = float3(0.035, 0.30, 0.27);
-    float3 deepC = float3(0.003, 0.018, 0.045);
+    float3 deepC = float3(0.004, 0.024, 0.058);                       // open-ocean blue (water-leaving ~2-5 % in blue)
     float3 scatter = mix(surfC, turq, smoothstep(0.4, 6.0, depth));
     scatter = mix(scatter, deepC, smoothstep(3.0, 45.0, depth));
     float3 inscatter = scatter * Ein * (1.0 / M_PI_F);
@@ -247,10 +262,32 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
 
     // Fresnel (Schlick, n = 1.33 → F0 = 0.02)
     const float F0 = 0.0200593;
-    float F = F0 + (1.0 - F0) * pow(1.0 - NoV, 5.0);
+    // a pixel far out covers many wave facets; most of them tilt toward the viewer, so on average they see the sky
+    // higher up and reflect less (the far sea is a deep blue-grey a little darker than the horizon sky above it, not
+    // a copy of it). Slope variance after Cox & Munk for a moderate breeze, scaled with the sea state; only the part
+    // the normals above could not resolve.
+    float unres = clamp(1.0 - nFade * 0.85, 0.0, 1.0) * shore;
+    float sigS = sqrt(0.006 + 0.014 * min(sw, 2.0)) * unres;
+    float NoVf = clamp(NoV + sigS * 1.6 * (1.0 - NoV), 1e-4, 1.0);
+    float F = F0 + (1.0 - F0) * pow(1.0 - NoVf, 5.0);
     float3 R = reflect(-V, N);
     float3 RL = float3(dot(R, t1), max(dot(R, up), 0.0), dot(R, t2));       // waves can tip R under the horizon: clamp
-    float3 skyR = skyRadiance(normalize(RL + float3(0.0, 1e-3, 0.0)), f.sky.x, f.sky.y, f.sky.z, sunL);
+    RL.y += sigS * 1.6;
+    float3 RLn = normalize(RL + float3(0.0, 1e-3, 0.0));
+    float3 skyR = skyRadiance(RLn, f.sky.x, f.sky.y, f.sky.z, sunL);
+    // the clouds over the sea show in it: where the reflected ray meets the cumulus base (1.5 km), the planet's cloud
+    // systems (the same field the sky and the view from orbit use) with cumulus-sized puffs, lit by the sun and the sky
+    if (f.scene.x > 0.5 && RLn.y > 0.015) {
+        float tc = min(kCuBase / RLn.y, 40000.0);
+        float3 hit = wp + (t1 * RLn.x + up * RLn.y + t2 * RLn.z) * tc;
+        float3 nH = normalize(hit - f.earth.xyz);
+        float gC = earthCloudCover(nH, 4e-3, f.scene.z);
+        float2 hq = (hit + f.cameraWorld.xyz).xz;
+        float puff = cumulusBody(vnoise2(hq * (1.0 / 3500.0)) * 0.6 + vnoise2(hq * (1.0 / 1100.0) + 3.7) * 0.4, gC);
+        float3 cloudC = sunE * (0.12 + 0.3 * max(muS, 0.0)) + skyUp * 0.75;
+        float fadeC = 1.0 - smoothstep(18000.0, 40000.0, tc);           // far clouds melt into the horizon haze
+        skyR = mix(skyR, cloudC, puff * fadeC * 0.85);
+    }
 
     // sun glint: GGX on the same sun direction / colour as the disk, hidden once the sun sets for this spot
     float a = alphaR;
