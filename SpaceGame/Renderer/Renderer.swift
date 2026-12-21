@@ -121,7 +121,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     var natureCullIds: [MTLBuffer] = []
     var natureCullArgs: [MTLBuffer] = []
     var natureCullArgsTried = false
-    /// Nature ground lattice: 112 × 112 nodes, 32 m apart (3.6 km: covers the cartoony far trees and the boulders).
+    /// Nature ground lattice: 112 × 112 nodes, 32 m apart (3.6 km: covers the far trees and the boulders).
     static let natureNodes = 112
     static let natureSpacing: Float = 32
     var noiseBasePipeline: MTLComputePipelineState?
@@ -231,7 +231,6 @@ final class Renderer: NSObject, MTKViewDelegate {
     let envMips = 6
     var targetSize = CGSize.zero
     var builtQuality = -1
-    var builtCartoony = false            // art style the targets were built for (the tiers differ: Settings → Art style)
     var lastEnvAltitude: Double = -1
     var lastEnvVacuum = false
 
@@ -357,8 +356,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         inFlight.wait()
         updateThermalCap()
         adaptQuality()
-        let cartoony = GameSettings.cartoony
-        if builtQuality != quality || targetSize != size || builtCartoony != cartoony { rebuildTargets(drawableSize: size) }
+        if builtQuality != quality || targetSize != size { rebuildTargets(drawableSize: size) }
         engine.viewSize = view.bounds.size
         let now = CACurrentMediaTime()
         let fs = engine.frame(now: now)
@@ -413,9 +411,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.lightColor = Vec4(outdoor ? fs.keyLightColor.float : Vec3(1.0, 0.94, 0.86), 1)
         // y: per-frame golden-ratio offset of every ray-march start (accumulated by the temporal resolve)
         // z: how cloudy the planet is (Explore → Clouds slider), shared by the volumetric clouds and the shell from orbit
-        // w: the cartoony art style (toon lighting in every lit shader; ShaderCommon.h toonSun …), 0 = realistic
         fu.scene = Vec4(outdoor ? 1 : 0, Float((Double(frameIndex % 4096) * 0.6180339887).truncatingRemainder(dividingBy: 1)),
-                        Float(GameSettings.cloudAmount), GameSettings.cartoony ? 1 : 0)
+                        Float(GameSettings.cloudAmount), 0)
         // light matrix in absolute world space, then shifted to camera-relative (stable shadows)
         let center = fs.shadowCenter ?? (outdoor ? Vec3(0, 22, 0) : Vec3(0, 4, 0))
         let ext: Float = fs.shadowExtent ?? (fs.shadowCenter != nil ? 26 : (outdoor ? 36 : 22))
@@ -1265,11 +1262,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let bloomTex: MTLTexture? = bloomUp.first ?? bloomDown.first
 
         // ---------- composite (→ LDR → FXAA, or straight to the drawable when FXAA is off) ----------
-        let toon: Float = GameSettings.cartoony ? 1 : 0
         var cpar = CompositeParams(p: Vec4(exposure, 0.9, Float(fs.time.truncatingRemainder(dividingBy: 1000)), 1.0),
-                                   q: Vec4(Float(max(bloomDown.count, 1)) * 0.5, toon > 0 ? 0.18 : 0.35, q.fxaa ? 1 : 0, 0.75))
-        // cartoony: ink outlines round everything solid (from the scene depth) and a brighter colour grade
-        cpar.s = Vec4(toon, outdoor ? 0.8 : 0.65, 0.12, fu.proj.columns.3.z)     // w: near plane (depth → metres)
+                                   q: Vec4(Float(max(bloomDown.count, 1)) * 0.5, 0.35, q.fxaa ? 1 : 0, 0.75))
         // sun flare: project the sun DIRECTION (w = 0, a point at infinity); off when behind the camera or well off-screen
         let sunClip = fu.viewProj * Vec4(fu.sunDir.x, fu.sunDir.y, fu.sunDir.z, 0)
         var sunUp = fu.sunDir.y > -0.01
@@ -1301,7 +1295,6 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentTexture(hdr, index: 0)
                 enc.setFragmentTexture(bloomTex, index: 1)
                 enc.setFragmentTexture(distort, index: 2)
-                enc.setFragmentTexture(depth, index: 3)               // cartoony ink outlines
                 enc.setFragmentBytes(&cpar, length: MemoryLayout<CompositeParams>.stride, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 enc.endEncoding()
@@ -1325,7 +1318,6 @@ final class Renderer: NSObject, MTKViewDelegate {
                     enc.setFragmentTexture(hdr, index: 0)
                     enc.setFragmentTexture(bloomTex, index: 1)
                     enc.setFragmentTexture(distort, index: 2)
-                    enc.setFragmentTexture(depth, index: 3)
                     enc.setFragmentBytes(&cpar, length: MemoryLayout<CompositeParams>.stride, index: 0)
                     enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 }

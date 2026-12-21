@@ -252,19 +252,17 @@ fragment float4 grassFragment(GrassOut in [[stage_in]],
     if (suv.x > 0.0 && suv.x < 1.0 && suv.y > 0.0 && suv.y < 1.0 && sp.z < 1.0) sh = shadowMap.sample_compare(cmp, suv, sp.z - 0.002);
     float ndl = clamp((dot(N, L) + 0.35) / 1.35, 0.0, 1.0);               // wrapped diffuse
     float trans = pow(max(dot(-V, L), 0.0), 3.0) * 0.5;                   // light through thin blades
-    float toon = toonOf(f);                                            // cartoony art style (ShaderCommon.h)
-    float3 sun = f.lightColor.rgb * f.lightDir.w * (toonSun(ndl, sh, toon) + trans * sh);
+    float3 sun = f.lightColor.rgb * f.lightDir.w * (ndl + trans) * sh;
     float mips = max(f.misc.y - 1.0, 1.0);
     float3 irr = envMap.sample(envS, N, level(mips)).rgb;
     float3 bounce = float3(0.42, 0.36, 0.25) * f.lightColor.rgb * f.lightDir.w * max(L.y, 0.0) * 0.18;   // sunlit dry ground
     float ao = 0.6 + 0.4 * in.ao;
-    float3 gc = toonColor(in.color, toon);
-    float3 col = gc * (sun / M_PI_F + (irr + bounce) * f.sky.w * (1.0 + 0.25 * toon)) * ao;
+    float3 col = in.color * (sun / M_PI_F + (irr + bounce) * f.sky.w) * ao;
     // waxy sheen on the blades (low gloss), strongest toward the tips
     {
         float3 H = normalize(L + V);
         float nh = max(dot(N, H), 0.0);
-        float spec = pow(nh, 24.0) * 0.06 * (0.4 + 0.6 * in.tip) * (1.0 - 0.7 * toon);
+        float spec = pow(nh, 24.0) * 0.06 * (0.4 + 0.6 * in.tip);
         col += f.lightColor.rgb * f.lightDir.w * spec * sh;
     }
     // flame light from the plume

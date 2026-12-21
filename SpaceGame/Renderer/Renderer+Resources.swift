@@ -227,7 +227,6 @@ extension Renderer {
         shadowValid = false
         targetSize = drawableSize
         builtQuality = quality
-        builtCartoony = GameSettings.cartoony
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.engine.ui.qualityName = QualityLevel.levels[self.quality].name

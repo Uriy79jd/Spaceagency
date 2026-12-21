@@ -14,7 +14,7 @@ extension Renderer {
 
     /// Largest instance counts any quality level asks for: [0] near trees, [1] near grass, [2] far grass.
     static func natureCullCapacities() -> [Int] {
-        let lv = QualityLevel.realisticLevels + QualityLevel.cartoonyLevels     // either art style
+        let lv = QualityLevel.levels
         return [lv.map { $0.treeNear * $0.treeNear }.max() ?? 0,
                 lv.map { $0.grassCells * $0.grassCells }.max() ?? 0,
                 lv.map { l -> Int in let f = Int(Float(l.grassCells) * 0.9); return f * f }.max() ?? 0]

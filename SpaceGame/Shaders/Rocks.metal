@@ -6,8 +6,7 @@
 // trees there is no instance buffer: every instance id is a cell of a camera-centred grid snapped to WORLD cells, and
 // a hash of the world cell decides presence, size, shape and turn (rocks never swim). Two layers share this code:
 // stones (8 m cells, ~0.3–1.6 m) close round the camera and boulders (40 m cells, ~1–5 m) further out.
-// Each rock is a low-poly icosahedron (20 faces, flat shaded: crisp facets that suit the cartoony look and read well
-// in the realistic one too), every corner pushed in or out by its own hash and squashed, so no two are alike. Above
+// Each rock is a low-poly icosahedron (20 faces, flat shaded into crisp facets, a fine grain on each), every corner pushed in or out by its own hash and squashed, so no two are alike. Above
 // the snow line their up-facing facets carry snow. PotColliders.earthRocks places the same rocks on the CPU so Pot
 // stands on the small ones and is stopped by the big ones.
 
@@ -151,11 +150,9 @@ fragment float4 rockFragment(RockOut in [[stage_in]],
     float2 suv = float2(sp.x * 0.5 + 0.5, 0.5 - sp.y * 0.5);
     float sh = 1.0;
     if (suv.x > 0.0 && suv.x < 1.0 && suv.y > 0.0 && suv.y < 1.0 && sp.z < 1.0) sh = shadowMap.sample_compare(cmp, suv, sp.z - 0.002);
-    float toon = toonOf(f);
-    // a little grain on the facets (realistic) — the cartoony look keeps them clean
-    float grain = mix(0.85 + 0.3 * vnoise3((in.worldPos + f.cameraWorld.xyz) * 3.1), 1.0, toon);
+    // a little grain on the facets
+    float grain = 0.85 + 0.3 * vnoise3((in.worldPos + f.cameraWorld.xyz) * 3.1);
     float3 alb = mix(in.color * grain, float3(0.92, 0.94, 0.98), in.snow);
-    alb = toonColor(alb, toon);
     float NoL = dot(N, L);
     float wrapS = 0.2 * in.snow;                                         // snow scatters light into its shade
     float ndl = clamp((NoL + wrapS) / (1.0 + wrapS), 0.0, 1.0);
@@ -163,8 +160,10 @@ fragment float4 rockFragment(RockOut in [[stage_in]],
     float mips = max(f.misc.y - 1.0, 1.0);
     float3 irr = envMap.sample(envS, N, level(mips)).rgb;
     float NoV = clamp(dot(N, V), 1e-4, 1.0);
-    float3 col = alb * (Lc * toonSun(ndl, sh, toon) / M_PI_F + irr * f.sky.w * (1.0 + 0.3 * toon + 0.2 * in.snow));
-    col += alb * irr * toonRim(NoV, NoL) * 0.9 * toon * f.sky.w;
+    float3 col = alb * (Lc * ndl * sh / M_PI_F + irr * f.sky.w * (1.0 + 0.2 * in.snow));
+    // a faint sheen on the facets turned toward the sun
+    float3 H = normalize(L + V);
+    col += Lc * sh * 0.04 * pow(max(dot(N, H), 0.0), 24.0) * (1.0 - in.snow * 0.5) * step(0.0, NoL);
     // flame light from the plume
     for (int li = 0; li < 2; li++) {
         float4 pl = li == 0 ? f.plumeLight0 : f.plumeLight1;

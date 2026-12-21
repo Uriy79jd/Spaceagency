@@ -16,7 +16,6 @@ enum GameSettings {
         static let joysticks = "set.joysticks"        // Bool: on-screen flight sticks (manual flight), off by default
         static let breakups = "set.breakups"          // Bool: structural breakups + fuel slosh (on by default)
         static let clouds = "set.clouds"              // 0…1 cloud amount over the whole planet (0.5 = normal weather)
-        static let artStyle = "set.artStyle"          // "cartoony" (default), "realistic"
         static let panelPrefix = "panel."             // + panel id → "x,y" (moved panels)
     }
 
@@ -32,9 +31,6 @@ enum GameSettings {
         default: return nil
         }
     }
-    /// Art style (Settings → Art style). Cartoony (the default): banded toon lighting, ink outlines, brighter colours,
-    /// and lighter quality tiers (QualityLevel.cartoonyLevels) so it runs smoother. Realistic: the photoreal look.
-    static var cartoony: Bool { d.string(forKey: Key.artStyle) != "realistic" }
     static var fpsCap: Int { let v = d.integer(forKey: Key.fpsCap); return v == 30 ? 30 : 60 }
     static var haptics: Bool { d.object(forKey: Key.haptics) as? Bool ?? true }
     static var uiScaleName: String { d.string(forKey: Key.uiScale) ?? "medium" }

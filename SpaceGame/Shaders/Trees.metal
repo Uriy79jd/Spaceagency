@@ -258,15 +258,10 @@ inline float3 treeLight(float3 albedo, float3 N, float3 V, float3 pos, float ao,
     constexpr sampler envS(filter::linear, mip_filter::linear);
     float3 L = normalize(f.lightDir.xyz);
     float ndl = clamp((dot(N, L) + 0.4) / 1.4, 0.0, 1.0);                  // wrapped: foliage scatters
-    float toon = toonOf(f);                                                 // cartoony art style (ShaderCommon.h)
-    albedo = toonColor(albedo, toon);
-    float3 Lc = f.lightColor.rgb * f.lightDir.w;
-    float3 sunC = Lc * sh;
+    float3 sunC = f.lightColor.rgb * f.lightDir.w * sh;
     float mips = max(f.misc.y - 1.0, 1.0);
     float3 irr = envMap.sample(envS, N, level(mips)).rgb;
-    float3 col = albedo * (Lc * toonSun(ndl, sh, toon) / M_PI_F + irr * f.sky.w * (1.0 + 0.3 * toon)) * ao;
-    // cartoony: crowns get a soft sky rim on their sunny side
-    col += albedo * irr * toonRim(abs(dot(N, V)), dot(N, L)) * 0.9 * toon * f.sky.w;
+    float3 col = albedo * (sunC * ndl / M_PI_F + irr * f.sky.w) * ao;
     // sun shining through the leaves toward the camera: warm, yellow-green glow
     if (leaf > 0.5) {
         float tr = pow(max(dot(-V, L), 0.0), 3.0) * (1.0 - 0.6 * ndl);

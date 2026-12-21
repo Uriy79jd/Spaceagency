@@ -260,34 +260,6 @@ inline float causticPattern(float2 p, float t) {
 
 inline float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
-// ---------- cartoony art style (Settings → Art style; FrameUniforms.scene.w: 1 cartoony, 0 realistic) ----------
-// Sunlight falls in two soft-edged bands (lit, half-lit) instead of a smooth falloff, shadows get a crisp edge, shiny
-// things a round hard-edged glint, colours come out brighter and more saturated and a soft rim of sky light lines the
-// silhouettes. Every lit shader blends its own realistic term toward these by `toon`, so toon = 0 is the old look.
-inline float toonOf(constant FrameUniforms& f) { return clamp(f.scene.w, 0.0, 1.0); }
-/// Sun reaching a surface: N·L × shadow (realistic) blended toward a lit / half-lit band step with a crisp shadow.
-inline float toonSun(float NoL, float sh, float toon) {
-    float real = NoL * sh;
-    if (toon <= 0.0) return real;
-    float band = smoothstep(0.0, 0.07, NoL) * (0.7 + 0.3 * smoothstep(0.36, 0.48, NoL));
-    float shT = smoothstep(0.3, 0.7, sh);
-    return mix(real, band * shT, toon);
-}
-/// Brighter, punchier colour (saturation up by a third at toon = 1).
-inline float3 toonColor(float3 c, float toon) {
-    float l = luminance(c);
-    return max(mix(c, mix(float3(l), c, 1.33), toon), 0.0);
-}
-/// Hard-edged sun glint: a round highlight whose size follows the roughness, none on fully rough surfaces.
-inline float toonGlint(float NoH, float rough) {
-    float r = clamp(rough, 0.05, 1.0);
-    float edge = 1.0 - 0.16 * r * r;
-    return smoothstep(edge - 0.006, edge + 0.002, NoH) * (1.0 - r) * 1.6;
-}
-/// Soft rim of sky light round a silhouette, stronger on the sunny side.
-inline float toonRim(float NoV, float NoLraw) {
-    return smoothstep(0.55, 0.85, 1.0 - NoV) * (0.3 + 0.7 * smoothstep(-0.2, 0.4, NoLraw));
-}
 
 // Approximate blackbody colour (linear sRGB, normalised) for 1000–12000 K.
 inline float3 blackbodyColor(float t) {
@@ -1017,7 +989,7 @@ inline float padGroundCover(float2 lp) {
     return mix(patchy, clump, flats);
 }
 
-/// Snow line (m) for the sine of the latitude. Cartoony planet: snow-capped peaks wherever there are mountains —
+/// Snow line (m) for the sine of the latitude: snow-capped peaks wherever there are mountains —
 /// ~2.1 km in the tropics, ~1.6 km at the pad (26° N), ~1 km at 45°, at sea level by ~72°.
 inline float snowLine(float sinLat) {
     float lat = asin(clamp(abs(sinLat), 0.0, 1.0)) * (180.0 / M_PI_F);

@@ -171,7 +171,6 @@ struct SettingsView: View {
     let size: CGSize
     @Environment(\.uiScale) private var s
     @AppStorage(GameSettings.Key.quality) private var quality = "auto"
-    @AppStorage(GameSettings.Key.artStyle) private var artStyle = "cartoony"
     @AppStorage(GameSettings.Key.fpsCap) private var fpsCap = 60
     @AppStorage(GameSettings.Key.music) private var music = 0.6
     @AppStorage(GameSettings.Key.sfx) private var sfx = 1.0
@@ -198,13 +197,6 @@ struct SettingsView: View {
                     }
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 9 * s) {
-                            section("Art style")
-                            SegmentedPills(options: ["Cartoony", "Realistic"], selected: artStyle == "realistic" ? 1 : 0) {
-                                artStyle = $0 == 1 ? "realistic" : "cartoony"
-                            }
-                            Text(artStyle == "realistic" ? "Photoreal lighting, soft shadows and fine detail. Heavier on the phone."
-                                                         : "Bold colours, toon lighting and ink outlines. Runs smoother.")
-                                .font(Theme.body(7.5 * s)).foregroundColor(Theme.inkSoft).fixedSize(horizontal: false, vertical: true)
                             section("Graphics quality")
                             SegmentedPills(options: ["Auto", "Low", "Mid", "High"], selected: qualities.firstIndex(of: quality) ?? 0) { quality = qualities[$0] }
                             section("Frame rate cap")

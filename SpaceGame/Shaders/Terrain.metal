@@ -436,8 +436,6 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
     }
     float3 f0 = float3(0.04);
     float3 color = float3(0.0);
-    float toon = toonOf(f);                                            // cartoony art style (ShaderCommon.h)
-    alb = toonColor(alb, toon);
     {
         float3 L = normalize(f.lightDir.xyz);
         float NoL = clamp(dot(N, L), 0.0, 1.0);
@@ -453,9 +451,7 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
             // snow lets light in and scatters it back out: its shaded side never goes as dark (soft wrap)
             float wrapS = snow * 0.25;
             float NoLw = clamp((dot(N, L) + wrapS) / (1.0 + wrapS), 0.0, 1.0);
-            float3 key = (diff + spec) * Lc * NoLw * sh;
-            if (toon > 0.0) key = mix(key, diff * Lc * toonSun(NoLw, sh, 1.0), toon);
-            color += key * underSun;
+            color += (diff + spec) * Lc * NoLw * sh * underSun;
             // a quartz grain or a snow crystal catching the sun: a tiny mirror, bright only near the mirror angle
             color += (sparkle * 6.0 + snowSpark * 10.0) * Lc * NoL * sh * smoothstep(0.85, 0.99, NoH);
         }
@@ -467,10 +463,8 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         float3 R = reflect(-V, N);
         float3 pre = envMap.sample(envS, R, level(rough * mips)).rgb;
         float3 irr = envMap.sample(envS, N, level(mips)).rgb;
-        // snow in shade takes the blue of the sky; cartoony: brighter shade and a sky rim on the ridgelines
-        float3 ambA = alb * irr * (1.0 + 0.3 * toon + 0.25 * snow);
-        ambA += alb * irr * toonRim(NoV, dot(N, normalize(f.lightDir.xyz))) * 0.8 * toon;
-        color += (ambA + pre * envBRDFApprox(f0, rough, NoV) * (1.0 - 0.5 * toon)) * f.sky.w * underAmb;
+        // snow in shade takes the blue of the sky and scatters it (a little brighter than bare ground)
+        color += (alb * irr * (1.0 + 0.25 * snow) + pre * envBRDFApprox(f0, rough, NoV)) * f.sky.w * underAmb;
     }
 
     // aerial perspective (ShaderCommon.h): per-channel extinction by the air along the ray, the sky's horizon colour
