@@ -274,16 +274,19 @@ struct QualityLevel {
     static let cartoonyLevels: [QualityLevel] = realisticLevels.enumerated().map { (pair) -> QualityLevel in
         let i = pair.offset
         var c = pair.element
-        c.renderScale = [1.2, 1.35, 1.7][i]
-        c.shadowSize = [1024, 1024, 2048][i]
-        c.shadowTaps = [0, 1, 1][i]
+        let scale: [Float] = [1.2, 1.35, 1.7], taps: [Float] = [0, 1, 1], density: [Float] = [0.75, 0.9, 1.0]
+        let shadow: [Int] = [1024, 1024, 2048], clouds: [Int] = [10, 14, 18], cloudLight: [Int] = [1, 1, 2]
+        let plasma: [Int] = [8, 10, 16], far: [Int] = [100, 140, 200], bushes: [Int] = [20, 28, 36]
+        c.renderScale = scale[i]
+        c.shadowSize = shadow[i]
+        c.shadowTaps = taps[i]
         c.ssao = false
-        c.cloudSteps = [10, 14, 18][i]
-        c.cloudLightSteps = [1, 1, 2][i]
-        c.plasmaSteps = [8, 10, 16][i]
-        c.treeFar = [100, 140, 200][i]
-        c.treeDensity = [0.75, 0.9, 1.0][i]
-        c.bushCells = [20, 28, 36][i]
+        c.cloudSteps = clouds[i]
+        c.cloudLightSteps = cloudLight[i]
+        c.plasmaSteps = plasma[i]
+        c.treeFar = far[i]
+        c.treeDensity = density[i]
+        c.bushCells = bushes[i]
         return c
     }
 

@@ -439,7 +439,7 @@ final class PotWalker {
         }
         if jump && onGround && realm != .space { vV = inWater ? 2.0 : (realm == .moon ? 3.2 : 4.4); onGround = false }
         swim += ((inWater && !onGround ? 1 : 0) - swim) * min(1, dt * 4)
-        let diving = down && !onGround && !inWater && realm != .space
+        let diving = down && !jetOn && !onGround && !inWater && realm != .space
         if !diving { diveHeld = 0; diveFlare = false }
         let jetDrive = (jetOn && !(inWater && immersion > 0.9)) || (realm == .space && (mag > 0.05 || down)) || diving
         dive += ((diving && !diveFlare ? 1 : 0) - dive) * min(1, dt * (diving && !diveFlare ? 4 : 7))
