@@ -1018,11 +1018,11 @@ inline float padGroundCover(float2 lp) {
 }
 
 /// Snow line (m) for the sine of the latitude. Cartoony planet: snow-capped peaks wherever there are mountains —
-/// ~2.4 km in the tropics, ~1.9 km at the pad (26° N), ~1.2 km at 45°, at sea level by ~72°.
+/// ~2.1 km in the tropics, ~1.6 km at the pad (26° N), ~1 km at 45°, at sea level by ~72°.
 inline float snowLine(float sinLat) {
     float lat = asin(clamp(abs(sinLat), 0.0, 1.0)) * (180.0 / M_PI_F);
     float x = clamp(lat / 72.0, 0.0, 1.0);
-    return 2400.0 * (1.0 - x * sqrt(x));
+    return 2100.0 * (1.0 - x * sqrt(x));
 }
 
 // ---------- nature ground: one height source for trees / grass (mirrors NatureGround in ShaderTypes.swift) ----------

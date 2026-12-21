@@ -159,7 +159,7 @@ extension PotWalker {
         func ss(_ a: Double, _ b: Double, _ x: Double) -> Double { let t = min(max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t) }
         let lat = asin(min(abs(sinLat), 1)) * 180 / .pi
         let x = min(max(lat / 72, 0), 1)
-        let sl = 2400 * (1 - x * x.squareRoot())
+        let sl = 2100 * (1 - x * x.squareRoot())
         return min(max(ss(sl - 260, sl + 160, h), ss(0.92, 0.955, abs(sinLat))), 1)
     }
 

@@ -370,7 +370,7 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         float sl = snowLine(sinLat);
         float lineN = sl - 220.0 + (dA.x + macro - 0.5) * 520.0;
         float snowAlt = smoothstep(lineN, lineN + 260.0, h);
-        float snowSlope = smoothstep(0.55, 0.78, flatness + dA.x * 0.15);
+        float snowSlope = smoothstep(0.42, 0.66, flatness + dA.x * 0.15);   // snow clings up to ~50° slopes
         float polar = smoothstep(0.92, 0.955, abs(sinLat) + (macro - 0.5) * 0.03);
         snow = clamp(max(snowAlt * snowSlope, polar * max(snowSlope, 0.6)), 0.0, 1.0);
         float3 sn = snowC * (0.94 + 0.12 * dA.x);
@@ -401,7 +401,7 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
     float snowSpark = 0.0;
     if (snow > 0.001) {
         float up = dot(N, n);
-        float settle = smoothstep(0.55, 0.85, up + 0.35 * snow);           // deep snow buries more of the relief
+        float settle = smoothstep(0.45, 0.8, up + 0.35 * snow);            // deep snow buries more of the relief
         float sCov = snow * mix(settle, 1.0, snow * snow);
         float2 wq = float2(dot(q.xz, float2(0.8, 0.6)), dot(q.xz, float2(-0.6, 0.8)));      // along / across the wind
         float near = 1.0 - smoothstep(0.03, 0.25, footprint);
