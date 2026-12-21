@@ -1094,9 +1094,12 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentTexture(noiseDetailTex, index: 2)
                 enc.setFragmentBytes(&siteShapes, length: siteLen, index: 3)
                 // every jet is the test-stand plume: same uniforms function, the stand's own step count per jet
-                // (no cluster step scaling), one instanced draw (≤ 10 × 208 B < 4 KB setBytes); max blending above
+                // (no cluster step scaling), one instanced draw (≤ 10 × 224 B < 4 KB setBytes); max blending above
                 // makes the instanced draw identical to drawing each stand plume alone
-                let live = plumeInsts.filter { $0.plume.active > 0.01 || $0.plume.flash > 0.01 }
+                // setBytes takes ≤ 4 KB: 18 × 224 B (the strongest jets first when a big cluster has more)
+                let maxJets: Int = 4096 / MemoryLayout<PlumeUniforms>.stride
+                var live = plumeInsts.filter { $0.plume.active > 0.01 || $0.plume.flash > 0.01 }
+                if live.count > maxJets { live = Array(live.sorted { $0.plume.brightness > $1.plume.brightness }.prefix(maxJets)) }
                 let jetSteps: Int = q.plumeSteps
                 var jets = live.map { plumeUniforms(fs, $0, mode: 0, steps: jetSteps) }
                 enc.setVertexBytes(&jets, length: MemoryLayout<PlumeUniforms>.stride * jets.count, index: 2)
@@ -1203,7 +1206,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             if anyPlume, let pso = plumeCorePipeline {
                 var cores = plumeInsts.filter { $0.plume.active > 0.01 }
                     .map { plumeUniforms(fs, $0, mode: 2, steps: q.coreSteps) }
-                    .filter { $0.boundsMax.w > 0.2 && $0.bell.w > 0.001 }
+                    .filter { $0.boundsMax.w > 0.2 && $0.bell.w > 0.001 && $0.shape.z > 0.001 }
+                if cores.count > 4096 / MemoryLayout<PlumeUniforms>.stride {
+                    cores = Array(cores.prefix(4096 / MemoryLayout<PlumeUniforms>.stride))
+                }
                 if !cores.isEmpty {
                     enc.setRenderPipelineState(pso)
                     enc.setCullMode(.front)

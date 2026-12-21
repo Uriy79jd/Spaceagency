@@ -245,9 +245,9 @@ extension GameEngine {
     /// (PlumeInstance → Renderer.plumeUniforms → Plume.metal), cold-gas look via prop.w = −level: a short jet from the
     /// port along its thrust axis, a cone that widens fast, white near the exit fading to clear (condensation in air),
     /// a wide faint fan in vacuum. Length follows the duty, level the ~50 ms ramps. Capped so the instanced setBytes
-    /// stays < 4 KB (19 jets incl. engines).
+    /// stays ≤ 4 KB (18 jets incl. engines, 224 B each).
     func tsrRCSJets(_ fl: FlightSim, cam: DVec3, into f: inout FrameState) {
-        let room: Int = max(19 - f.plumes.count, 0)
+        let room: Int = max(18 - f.plumes.count, 0)
         if room == 0 || rcsJetLevel.isEmpty { return }
         let poses = fl.segmentPoses()
         var jets: [(Double, PlumeInstance)] = []

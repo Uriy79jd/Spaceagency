@@ -1,4 +1,4 @@
-// Renderer+Plumes.swift — exhaust + reentry effects: plume uniforms (volumetric plume, shock core, jet), reentry
+// Renderer+Plumes.swift — exhaust + reentry effects: plume uniforms (jet layer, shock layer, ground; ShockTrain), reentry
 // bow-shock plasma and hull heat glow (drawReentryHeat), plasma trail ribbons (trailIndices, drawPlasmaTrails),
 // plus the matricesClose helper used by the shadow-cache test.
 // Depends on: PlumeInstance / PlasmaInstance / TrailInstance (Engine/FrameState.swift), Metal-shared uniform structs.
@@ -15,33 +15,29 @@ extension Renderer {
         let pl = inst.plume
         var u = PlumeUniforms()
         let re = inst.exitRadiusVisual
-        let reScale = re / max(inst.exitRadiusPhysical, 0.01)
-        let rjVis = Float(max(pl.jetRadius, Double(inst.exitRadiusPhysical))) * reScale
+        let rePhys = max(inst.exitRadiusPhysical, 0.01)
+        let reScale = re / rePhys
+        // shock cells from the nozzle and the air (ShockTrain; same numbers as the stand panel and plume2.py)
+        let train = ShockTrain.compute(exitMach: pl.exitMach, jetMach: pl.jetMach, jetRadius: pl.jetRadius,
+                                       exitPressure: pl.exitPressure, ambientPressure: pl.ambientPressure,
+                                       gamma: pl.gamma, re: Double(rePhys), separation: pl.separation)
+        // fully expanded radius: over-expanded jets neck in below the exit radius, under-expanded ones swell
+        let rjVis = Float(max(pl.jetRadius, 0.2 * Double(rePhys))) * reScale
         let gf = Float(pl.groundFactor)
         let zImp = gf > 0.02 ? Float(pl.impingementDistance) : 1e4
         let L = Float(pl.length)
-        let spreadTan = tanf(clampf(Float(pl.boundaryAngle), 0.05, 1.15)) * 0.85
         u.exitPos = Vec4(inst.exit, re)
         u.axis = Vec4(inst.axis, L)
         u.axisFar = Vec4(inst.axisFar, zImp)
-        // visual shock-cell spacing: sea-level methalox shows diamonds ~1–1.5 exit diameters apart; allow
-        // them to stretch out as the jet becomes under-expanded with altitude
         let vacF = Float(pl.vacuumness)
-        // altitude look: under-expansion 0 (sea level / near ideal, look unchanged) → 1 (Pe/Pa ≳ 100, ~34 km).
-        // Shock cells stretch and fade, the sheath balloons into a smooth wide glow (Plume.metal, bell.z).
+        // altitude look: 0 dense air (a column with shock cells) → 1 a wide fan (Pe/Pa ≳ 200, ~35 km for a sea-level
+        // engine; a vacuum engine is there almost at once)
         let peRatio = pl.exitPressure / max(pl.ambientPressure, 1e-3)
-        let under = Float(smoothstepd(0.15, 2.0, log10(max(peRatio, 1))))
-        let soft = max(under, vacF)
-        // sea level: the footage calibration (cells 1–1.5 exit diameters apart). As the jet turns under-expanded the
-        // spacing blends to the physical Prandtl–Pack value, so the cells grow with the swelling jet (and the
-        // diamonds widen with it, mode 2) instead of stretching into thin needles.
-        let sPhys = Float(pl.shockSpacing) * reScale
-        let sSL = clampf(sPhys, 2 * re, 2 * re * 1.5)
-        let sThin = clampf(sPhys, 2 * re, 2 * re * 12)
-        let sVis = sSL + (sThin - sSL) * soft
-        // diamonds: weaker with altitude, none in vacuum
-        let dstr = Float(pl.diamondStrength) * (1 - 0.6 * under) * (1 - vacF)
-        u.shape = Vec4(rjVis, sVis, dstr, spreadTan)
+        let A = Float(smoothstepd(0.3, 2.3, log10(max(peRatio, 1))))
+        let Aeff = max(A, vacF)
+        let sVis = Float(train.spacing) * reScale
+        let dstr = Float(pl.diamondStrength) * (1 - vacF)
+        u.shape = Vec4(rjVis, sVis, dstr, Float(pl.gamma))
         u.look = Vec4(vacF, Float(pl.brightness), Float(pl.afterburn), inst.copper)
         // fuel-rich running (LOX starved): orange like the rich start transient, and sooty
         let fuelRich = Float(pl.fuelRich)
@@ -52,41 +48,42 @@ extension Renderer {
         let hn = hl > 1e-4 ? h / hl : SIMD2<Float>(1, 0)
         u.ground2 = Vec4(Float(pl.wallJetRadius), Float(pl.wallJetSpeed) * 0.16, fs.shockRingAge, hl)
         u.ground3 = Vec4(hn.x, hn.y, Float(fs.cameraWorld.y), max(inst.rich, 0.8 * fuelRich))
-        // core gain: full at sea level, dimmer with altitude, gone in vacuum (the cores draw is skipped at 0)
-        let coreGain = (1 - vacF) * (1 - 0.75 * under)
-        // cold-gas RCS jets (prop.w < 0) have no shock core
-        u.bell = Vec4(inst.bellLength, inst.throatRadius, under, inst.prop.w < 0 ? 0 : coreGain)
+        // shock layer gain: none in vacuum; cold-gas RCS jets (prop.w < 0) have no shocks
+        u.bell = Vec4(inst.bellLength, inst.throatRadius, A, inst.prop.w < 0 ? 0 : (1 - vacF))
         u.prop = inst.prop
         if fuelRich > 0.01 && inst.prop.w >= 0 { u.prop.z = max(u.prop.z, 0.85 * fuelRich) }
+        u.shock = Vec4(Float(train.firstCell) * reScale, Float(train.machDiskRadius) * reScale,
+                       Float(train.coreLength) * reScale, Float(pl.separation))
         let camY = Float(fs.cameraWorld.y)
         if mode == 2 {
-            // shock core capsule: first 6 cells at sea level → 2 in thin air / vacuum (ends between two diamonds),
-            // cut short by the pad. The diamonds' width is capped near the exit radius (no giant serrated disks).
-            // start / shutdown: only the cells that have formed (whole cells, so the train never ends mid-diamond)
-            let cellsFull = Float(Int(6 - 4 * soft + 0.5))
-            let cells = max(1, (cellsFull * Float(clampd(pl.formation, 0, 1))).rounded(.up))
-            let rjCore = min(rjVis, re * (1.15 + 1.85 * under))     // the diamonds widen with the swelling jet
-            u.shape.x = rjCore
-            let rc = max(re, rjCore) * 1.05
-            let len = max(min(cells * sVis, zImp - 0.3), 0)
-            u.anim.z = Float(min(max(steps, Int(cells) * 7), 48))
-            let a = inst.exit
+            // shock layer: the diamonds inside the supersonic core; at start / shutdown only the cells that have
+            // formed (whole cells), cut short by the pad
+            let cellsAll = train.visibleCells
+            let cells = max(1, Int((Double(cellsAll) * clampd(pl.formation, 0, 1)).rounded(.up)))
+            let zLast = Float(train.cellStart(cells - 1)) * reScale
+            let sLast = sVis * (1 - 0.06 * Float(cells - 1))
+            let rBig = max(re, rjVis)
+            let len = max(min(zLast + min(0.6 * sLast, 6 * rBig), zImp - 0.3), 0)
+            // the shock sheets reach the jet edge (≈ 1.4 Rj in an under-expanded barrel)
+            let rc = max(re, rjVis * 1.4, u.shock.y) * 1.08
+            u.anim.z = Float(min(max(steps, cells * 8), 64))
+            let a = inst.exit - inst.axis * 0.05
             let b = inst.exit + inst.axis * len
             u.boundsMin = Vec4(simd_min(a, b) - Vec3(repeating: rc), rc)
             u.boundsMax = Vec4(simd_max(a, b) + Vec3(repeating: rc), len)
         } else if mode == 0 {
-            // thin air / vacuum (Plume.metal, same numbers): short visible length, wide fan Re + z·tanFan
-            let lThin: Float = re * (30 - 16 * vacF)
-            let tanFan: Float = 0.5 + 0.5 * under + 0.6 * vacF
-            let lCutThin: Float = min(L, 2.75 * lThin)
-            let lCut: Float = L + (lCutThin - L) * soft
+            // column (sea level): jet edge ≤ ~1.4 Rj + the shear layer (Rj by the end of the supersonic core, then
+            // 0.07 per side); thin air / vacuum: ~60 exit radii of fan whose cos^(2/(γ−1)) falls to 0.1 % by ~60°.
+            // Plume.metal uses the same numbers (Lc, fan).
+            let lCut: Float = L + (min(L, 60 * re) - L) * Aeff
             let reach = min(lCut, zImp + 1)
-            let rmaxSL: Float = max(re, rjVis) * 4.0 + 0.2 * reach
-            let rFan: Float = 1.5 * (re + reach * tanFan)
-            var rmax: Float = max(rmaxSL, rmaxSL * (1 - soft) + rFan * soft)
-            rmax = min(rmax, 80)
+            let lCore = max(u.shock.z, 4 * re)
+            var rCol: Float = max(re, rjVis) * 3.2 + 0.1 * max(reach - lCore, 0) + 0.035 * reach
+            if gf > 0.02 { rCol = max(rCol, max(re, rjVis) * 3.8) }      // flattening into the plate shock
+            let rFan: Float = (re + reach * 1.7) * Float(smoothstepd(0, 0.3, Double(Aeff)))
+            let rmax: Float = min(max(rCol, rFan), 80)
             // more (jittered) steps through the bigger, softer volume: no step banding
-            u.anim.z = Float(steps) * (1 + 0.6 * soft)
+            u.anim.z = Float(steps) * (1 + 0.6 * Aeff)
             let a = inst.exit - inst.axis * (inst.bellLength + 0.16)   // include the bell interior up to the throat
             let b = inst.exit + inst.axis * reach
             var lo = simd_min(a, b) - Vec3(repeating: rmax)
