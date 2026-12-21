@@ -159,7 +159,6 @@ fragment float4 rockFragment(RockOut in [[stage_in]],
     float3 Lc = f.lightColor.rgb * f.lightDir.w;
     float mips = max(f.misc.y - 1.0, 1.0);
     float3 irr = envMap.sample(envS, N, level(mips)).rgb;
-    float NoV = clamp(dot(N, V), 1e-4, 1.0);
     float3 col = alb * (Lc * ndl * sh / M_PI_F + irr * f.sky.w * (1.0 + 0.2 * in.snow));
     // a faint sheen on the facets turned toward the sun
     float3 H = normalize(L + V);
