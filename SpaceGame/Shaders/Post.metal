@@ -430,7 +430,7 @@ fragment float4 compositeFragment(FSQOut in [[stage_in]],
     col *= 1.0 - c.q.y * dot(vc, vc) * 1.4;
     float toon = c.s.x;
     if (toon > 0.0) {
-        // cartoony grade: a touch more saturation and a gentle S-curve before the tone map, then the ink line
+        // cartoony grade: a touch more saturation before the tone map, then the ink line
         float l = luminance(col);
         col = max(mix(float3(l), col, 1.0 + 0.16 * toon), 0.0);
         float ink = inkOutline(depth, uv, c.s.z, max(c.s.w, 1e-3)) * c.s.y * toon;
