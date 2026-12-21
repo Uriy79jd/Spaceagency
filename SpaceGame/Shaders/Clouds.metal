@@ -161,6 +161,8 @@ fragment float4 cloudFragment(FSQOut in [[stage_in]],
             }
             float beer = exp(-od * sig);
             float ms = max(beer, exp(-od * sig * 0.3) * 0.4);
+            // cartoony: a sunny side and a shaded underside with a soft step between, like painted cumulus
+            ms = mix(ms, 0.12 + 0.88 * smoothstep(0.22, 0.42, ms), toonOf(f));
             float powder = 1.0 - exp(-d * 2.6);
             float hN = clamp((hy - hb) / (ht - hb), 0.0, 1.0);
             float3 direct = sunL * ms * ph * mix(0.5, 1.0, powder);
@@ -193,6 +195,7 @@ fragment float4 cloudFragment(FSQOut in [[stage_in]],
     }
     float a = 1.0 - T;
     float3 col = a > 1e-4 ? Ls / a : float3(0.0);
+    a = mix(a, smoothstep(0.08, 0.55, a), toonOf(f) * 0.75);            // cartoony: firmer cloud edges
     // aerial perspective: far clouds melt into the horizon sky
     float hz = 1.0 - exp(-max(tFirst, 0.0) / 26000.0);
     col = mix(col, skyHz, clamp(hz * 0.85, 0.0, 0.9));

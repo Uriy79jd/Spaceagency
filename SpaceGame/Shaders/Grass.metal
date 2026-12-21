@@ -74,6 +74,7 @@ kernel void grassCullKernel(device uint* ids [[buffer(0)]],
     if (fl > 0.2 && camFwd.y > -0.9 && dot(root - cam, fwdH / fl) < -2.7) return;
     NatureSample gs = natureSample(root, gl, ng);
     if (gs.inside && (gs.h < -1.0 || gs.h > 3500.0)) return;         // grass needs h > −0.06 and h < 3400
+    if (natureSnow(root, gs.h, ng) >= 0.85) return;                  // buried under the snowfields (grassVertex)
     // tallest tuft ~1.4 m, bent over at most its own height: all of it within 1.8 m of this centre
     float3 c = float3(root.x, gs.y + 0.6, root.y) - f.cameraWorld.xyz;
     if (sphereOffScreen(f.viewProj, c, 2.6)) return;
@@ -136,6 +137,9 @@ vertex GrassOut grassVertex(uint vid [[vertex_id]], uint drawId [[instance_id]],
         grassOK = grassOK && tuft > 0.58 && r4 > 0.35;
         height *= 1.35;
     }
+    // thinning out toward the snow line, none on the snowfields (the terrain paints them white: natureSnow)
+    float snowy = natureSnow(root, gs.h, ng);
+    if (snowy >= 0.85 || hash21(cellId + 3.3) < snowy * 1.2) grassOK = false;
     if (!grassOK) height = 0.0;
     if (behind || onConcrete(root) || height < 0.02) {
         o.position = float4(0.0, 0.0, -2.0, 1.0);          // degenerate, clipped
@@ -248,17 +252,19 @@ fragment float4 grassFragment(GrassOut in [[stage_in]],
     if (suv.x > 0.0 && suv.x < 1.0 && suv.y > 0.0 && suv.y < 1.0 && sp.z < 1.0) sh = shadowMap.sample_compare(cmp, suv, sp.z - 0.002);
     float ndl = clamp((dot(N, L) + 0.35) / 1.35, 0.0, 1.0);               // wrapped diffuse
     float trans = pow(max(dot(-V, L), 0.0), 3.0) * 0.5;                   // light through thin blades
-    float3 sun = f.lightColor.rgb * f.lightDir.w * (ndl + trans) * sh;
+    float toon = toonOf(f);                                            // cartoony art style (ShaderCommon.h)
+    float3 sun = f.lightColor.rgb * f.lightDir.w * (toonSun(ndl, sh, toon) + trans * sh);
     float mips = max(f.misc.y - 1.0, 1.0);
     float3 irr = envMap.sample(envS, N, level(mips)).rgb;
     float3 bounce = float3(0.42, 0.36, 0.25) * f.lightColor.rgb * f.lightDir.w * max(L.y, 0.0) * 0.18;   // sunlit dry ground
     float ao = 0.6 + 0.4 * in.ao;
-    float3 col = in.color * (sun / M_PI_F + (irr + bounce) * f.sky.w) * ao;
+    float3 gc = toonColor(in.color, toon);
+    float3 col = gc * (sun / M_PI_F + (irr + bounce) * f.sky.w * (1.0 + 0.25 * toon)) * ao;
     // waxy sheen on the blades (low gloss), strongest toward the tips
     {
         float3 H = normalize(L + V);
         float nh = max(dot(N, H), 0.0);
-        float spec = pow(nh, 24.0) * 0.06 * (0.4 + 0.6 * in.tip);
+        float spec = pow(nh, 24.0) * 0.06 * (0.4 + 0.6 * in.tip) * (1.0 - 0.7 * toon);
         col += f.lightColor.rgb * f.lightDir.w * spec * sh;
     }
     // flame light from the plume

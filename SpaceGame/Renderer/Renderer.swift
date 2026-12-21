@@ -65,6 +65,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     var treeImpostorPipelines: [Int: MTLRenderPipelineState?] = [:]
     var bushPipelines: [Int: MTLRenderPipelineState?] = [:]
     var treeShadowPipelines: [Int: MTLRenderPipelineState?] = [:]
+    var rockPipelines: [Int: MTLRenderPipelineState?] = [:]
     var cloudShellPipelines: [Int: MTLRenderPipelineState?] = [:]
     var moonOverPipelines: [Int: MTLRenderPipelineState?] = [:]
     var underwaterPipeline: MTLRenderPipelineState?
@@ -120,8 +121,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     var natureCullIds: [MTLBuffer] = []
     var natureCullArgs: [MTLBuffer] = []
     var natureCullArgsTried = false
-    /// Nature ground lattice: 72 × 72 nodes, 32 m apart (2.3 km, covers the largest tree impostor grid).
-    static let natureNodes = 72
+    /// Nature ground lattice: 112 × 112 nodes, 32 m apart (3.6 km: covers the cartoony far trees and the boulders).
+    static let natureNodes = 112
     static let natureSpacing: Float = 32
     var noiseBasePipeline: MTLComputePipelineState?
     var noiseDetailPipeline: MTLComputePipelineState?
@@ -230,6 +231,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     let envMips = 6
     var targetSize = CGSize.zero
     var builtQuality = -1
+    var builtCartoony = false            // art style the targets were built for (the tiers differ: Settings → Art style)
     var lastEnvAltitude: Double = -1
     var lastEnvVacuum = false
 
@@ -355,7 +357,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         inFlight.wait()
         updateThermalCap()
         adaptQuality()
-        if builtQuality != quality || targetSize != size { rebuildTargets(drawableSize: size) }
+        let cartoony = GameSettings.cartoony
+        if builtQuality != quality || targetSize != size || builtCartoony != cartoony { rebuildTargets(drawableSize: size) }
         engine.viewSize = view.bounds.size
         let now = CACurrentMediaTime()
         let fs = engine.frame(now: now)
@@ -410,8 +413,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         fu.lightColor = Vec4(outdoor ? fs.keyLightColor.float : Vec3(1.0, 0.94, 0.86), 1)
         // y: per-frame golden-ratio offset of every ray-march start (accumulated by the temporal resolve)
         // z: how cloudy the planet is (Explore → Clouds slider), shared by the volumetric clouds and the shell from orbit
+        // w: the cartoony art style (toon lighting in every lit shader; ShaderCommon.h toonSun …), 0 = realistic
         fu.scene = Vec4(outdoor ? 1 : 0, Float((Double(frameIndex % 4096) * 0.6180339887).truncatingRemainder(dividingBy: 1)),
-                        Float(GameSettings.cloudAmount), 0)
+                        Float(GameSettings.cloudAmount), GameSettings.cartoony ? 1 : 0)
         // light matrix in absolute world space, then shifted to camera-relative (stable shadows)
         let center = fs.shadowCenter ?? (outdoor ? Vec3(0, 22, 0) : Vec3(0, 4, 0))
         let ext: Float = fs.shadowExtent ?? (fs.shadowCenter != nil ? 26 : (outdoor ? 36 : 22))
@@ -806,6 +810,31 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentTexture(treeTextures[4], index: 6)
                 enc.setVertexBytes(&far, length: MemoryLayout<TreeParams>.stride, index: 2)
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: q.treeFar * q.treeFar)
+                enc.setCullMode(.back)
+            }
+            // rocks and boulders on the planet (Rocks.metal): stones round the camera, boulders further out, thickest on
+            // the mountains; the same placement as PotColliders.earthRocks (what Pot stands on / bumps into)
+            if outdoor && camHeight < 2500 && fs.siteFade > 0.99 && natureG.grid.w > 1.5, let rp = rockPipeline(samples: msaa) {
+                let camXZ = SIMD2<Float>(Float(fs.cameraWorld.x), Float(fs.cameraWorld.z))
+                let qi = min(max(quality, 0), 2)
+                let layers: [(cell: Float, n: Int, scale: Float, density: Float)] = [
+                    (PotWalker.rockLayers[0].cell, [36, 48, 64][qi], PotWalker.rockLayers[0].scale, PotWalker.rockLayers[0].density),
+                    (PotWalker.rockLayers[1].cell, [28, 36, 48][qi], PotWalker.rockLayers[1].scale, PotWalker.rockLayers[1].density)]
+                enc.setRenderPipelineState(rp)
+                enc.setCullMode(.none)
+                enc.setVertexBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                enc.setVertexBuffer(natureGroundBuffer, offset: 0, index: 3)
+                enc.setVertexBytes(&natureG, length: MemoryLayout<NatureGround>.stride, index: 4)
+                enc.setFragmentBytes(&fu, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+                enc.setFragmentTexture(shadowMap, index: 0)
+                enc.setFragmentTexture(envSpec, index: 1)
+                for l in layers {
+                    let c = (camXZ / l.cell).rounded(.toNearestOrAwayFromZero) * l.cell
+                    let half = Float(l.n) * l.cell * 0.5
+                    var rpar = RockParams(grid: Vec4(c.x, c.y, l.cell, Float(l.n)), misc: Vec4(l.scale, l.density, half * 0.7, half * 0.95))
+                    enc.setVertexBytes(&rpar, length: MemoryLayout<RockParams>.stride, index: 2)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 60, instanceCount: l.n * l.n)
+                }
                 enc.setCullMode(.back)
             }
             // orbit line (TSR): the active vehicle's Kepler orbit around the round Earth, additive, depth-tested
@@ -1236,8 +1265,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         let bloomTex: MTLTexture? = bloomUp.first ?? bloomDown.first
 
         // ---------- composite (→ LDR → FXAA, or straight to the drawable when FXAA is off) ----------
+        let toon: Float = GameSettings.cartoony ? 1 : 0
         var cpar = CompositeParams(p: Vec4(exposure, 0.9, Float(fs.time.truncatingRemainder(dividingBy: 1000)), 1.0),
-                                   q: Vec4(Float(max(bloomDown.count, 1)) * 0.5, 0.35, q.fxaa ? 1 : 0, 0.75))
+                                   q: Vec4(Float(max(bloomDown.count, 1)) * 0.5, toon > 0 ? 0.18 : 0.35, q.fxaa ? 1 : 0, 0.75))
+        // cartoony: ink outlines round everything solid (from the scene depth) and a brighter colour grade
+        cpar.s = Vec4(toon, outdoor ? 0.8 : 0.65, 0.12, fu.proj.columns.3.z)     // w: near plane (depth → metres)
         // sun flare: project the sun DIRECTION (w = 0, a point at infinity); off when behind the camera or well off-screen
         let sunClip = fu.viewProj * Vec4(fu.sunDir.x, fu.sunDir.y, fu.sunDir.z, 0)
         var sunUp = fu.sunDir.y > -0.01
@@ -1269,6 +1301,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.setFragmentTexture(hdr, index: 0)
                 enc.setFragmentTexture(bloomTex, index: 1)
                 enc.setFragmentTexture(distort, index: 2)
+                enc.setFragmentTexture(depth, index: 3)               // cartoony ink outlines
                 enc.setFragmentBytes(&cpar, length: MemoryLayout<CompositeParams>.stride, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 enc.endEncoding()
@@ -1292,6 +1325,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     enc.setFragmentTexture(hdr, index: 0)
                     enc.setFragmentTexture(bloomTex, index: 1)
                     enc.setFragmentTexture(distort, index: 2)
+                    enc.setFragmentTexture(depth, index: 3)
                     enc.setFragmentBytes(&cpar, length: MemoryLayout<CompositeParams>.stride, index: 0)
                     enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 }

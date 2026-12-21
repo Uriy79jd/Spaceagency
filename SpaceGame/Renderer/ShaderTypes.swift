@@ -170,6 +170,7 @@ struct CompositeParams {
     var p = Vec4.zero
     var q = Vec4.zero
     var r = Vec4.zero   // sun flare: xy sun uv (y down), z flare gain (0 = off-screen / behind), w aspect (w / h)
+    var s = Vec4.zero   // cartoony look: x toon 0…1 (ink outlines + colour grade), y outline strength, z outline depth threshold, w near plane (m)
 }
 
 /// Mirrors TemporalParams in Shaders/Post.metal.
@@ -195,6 +196,12 @@ struct TreeParams {
     var grid = Vec4.zero
     var misc = Vec4.zero
     var lod = Vec4.zero
+}
+
+/// Mirrors RockParams in Shaders/Rocks.metal (rocks and boulders on the planet).
+struct RockParams {
+    var grid = Vec4.zero        // xy grid centre (world xz, snapped to cells), z cell size (m), w cells per side
+    var misc = Vec4.zero        // x size scale (1 stones, 3 boulders), y density, z fade start (m), w fade end (m)
 }
 
 /// Mirrors NatureGround in Shaders/ShaderCommon.h: the nature ground lattice (natureGroundKernel, Trees.metal).
@@ -258,7 +265,29 @@ struct QualityLevel {
     /// High is the "console" setting for a recent iPhone (iPhone 16 class): sharper image (2 px/pt), 4× MSAA,
     /// 4096 shadow map, denser and taller grass, more bushes and full-detail trees further out. It costs more memory
     /// and GPU time than Medium by design; Low and Medium stay light.
-    static let levels: [QualityLevel] = [
+    /// The tiers in use: the cartoony tiers unless Settings → Art style is Realistic.
+    static var levels: [QualityLevel] { GameSettings.cartoony ? cartoonyLevels : realisticLevels }
+
+    /// Cartoony tiers: the toon look needs neither the soft 4K shadows, ambient occlusion nor the finest render density
+    /// (flat colour bands and ink outlines upscale cleanly), and its simpler clouds take fewer steps. That GPU time
+    /// goes to plants and rocks reaching further out instead (more far trees; same MSAA so the outlines stay clean).
+    static let cartoonyLevels: [QualityLevel] = realisticLevels.enumerated().map { (pair) -> QualityLevel in
+        let i = pair.offset
+        var c = pair.element
+        c.renderScale = [1.2, 1.35, 1.7][i]
+        c.shadowSize = [1024, 1024, 2048][i]
+        c.shadowTaps = [0, 1, 1][i]
+        c.ssao = false
+        c.cloudSteps = [10, 14, 18][i]
+        c.cloudLightSteps = [1, 1, 2][i]
+        c.plasmaSteps = [8, 10, 16][i]
+        c.treeFar = [100, 140, 200][i]
+        c.treeDensity = [0.75, 0.9, 1.0][i]
+        c.bushCells = [20, 28, 36][i]
+        return c
+    }
+
+    static let realisticLevels: [QualityLevel] = [
         QualityLevel(name: "Low", renderScale: 1.30, msaa: 2, shadowSize: 1024, shadowTaps: 0, ssao: false, bloomLevels: 4,
                      plumeSteps: 18, groundSteps: 12, particleCap: 1024, particleRate: 0.5, fxaa: false, cloudSteps: 14, cloudLightSteps: 1, grassCells: 170, grassCell: 0.48, grassBlades: 3, bushCells: 16,
                      treeNear: 18, treeFar: 70, treeDensity: 0.6, coreSteps: 20, plasmaSteps: 10, trailPoints: 48),

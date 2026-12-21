@@ -187,6 +187,16 @@ final class PotWalker {
         let r = simd_length(rel)
         let n = rel / max(r, 1)
         var best = PlanetSurface.surfaceRadius(n)
+        // rocks (Rocks.metal / PotColliders.earthRocks): he stands on any stone whose surface under him is no higher
+        // than a step above his feet (a boulder's top too, landing on it from above); taller faces stop him
+        // (resolveSolids). Rocks never lie on the pad plane, so this never meets the pad structures below.
+        let ground = best
+        let feetAGL = feetR - ground
+        for rk in feetAGL < 12 ? PotWalker.earthRocks(near: p) : [] {
+            let dx = p.x - rk.x, dz = p.z - rk.y
+            let top = PotWalker.rockProfile(rk, d2: dx * dx + dz * dz)
+            if top > 0 && top <= feetAGL + PotWalker.stepUp { best = max(best, ground + top) }
+        }
         let pl = p - LaunchPadSite.center
         guard pl.x * pl.x + pl.z * pl.z < 720 * 720 else { return best }
         // near the pad the ground is the flat deck plane (y = 0) with the flame trench cut out of it
@@ -232,6 +242,15 @@ final class PotWalker {
             let minD = t.z + R
             if d < minD {
                 if d > 1e-6 { p.x = t.x + dx / d * minD; p.z = t.y + dz / d * minD } else { p.x = t.x + minD }
+            }
+        }
+        // rocks: a crest higher than a step above his feet is a wall — he stops against the boulder (jump or jet on top)
+        for rk in agl < 12 ? PotWalker.earthRocks(near: p) : [] where rk.w > agl + PotWalker.stepUp {
+            let dx = p.x - rk.x, dz = p.z - rk.y
+            let d = (dx * dx + dz * dz).squareRoot()
+            let minD = rk.z * 0.85 + R
+            if d < minD {
+                if d > 1e-6 { p.x = rk.x + dx / d * minD; p.z = rk.y + dz / d * minD } else { p.x = rk.x + minD }
             }
         }
         var pl = p - LaunchPadSite.center

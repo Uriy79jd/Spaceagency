@@ -139,14 +139,26 @@ inline GroundOut groundDetail(texture2d_array<float> ta, texture2d_array<float> 
     float tile = kGroundTile[i0];
     // full strength while a tile spans 80+ px, gone by ~10 px (mips alone would leave a visibly repeating carpet)
     float fade = (1.0 - smoothstep(tile / 80.0, tile / 10.0, footprint)) * clamp(wsum, 0.0, 1.0);
-    if (fade <= 0.0) return o;
-    float tB = max(w1, 0.0) / max(wsum, 1e-4);
     // plane weights: sharp triplanar, weak planes dropped
     float3 bw = pow(abs(N), float3(4.0));
     bw /= (bw.x + bw.y + bw.z);
     bw = select(bw, float3(0.0), bw < 0.06);
     bw /= max(bw.x + bw.y + bw.z, 1e-4);
     float3 sg = select(float3(1.0), float3(-1.0), N < 0.0);
+    // past the close-up textures the ground would read as flat paint: the dominant layer, sampled at 12× its size,
+    // keeps a breakup of patches (tufts, stones, cracks, scree) and a little relief out to a kilometre or two
+    GroundOut far = o;
+    float farT = tile * 12.0;
+    float farF = (1.0 - smoothstep(farT / 60.0, farT / 6.0, footprint)) * clamp(wsum, 0.0, 1.0);
+    if (farF > 0.01 && fade < 0.99) {
+        GroundTap big = groundTap(ta, tn, q, dqx, dqy, bw, sg, i0, 1.0 / 12.0);
+        far.albMul = mix(float3(1.0), clamp(big.alb / kGroundMean[i0], 0.5, 1.8), 0.75);
+        far.pert = big.pert * kGroundBump[i0] * 0.5;
+        far.height = big.h;
+        far.amount = farF;
+    }
+    if (fade <= 0.0) return far;
+    float tB = max(w1, 0.0) / max(wsum, 1e-4);
 
     // parallax: the ray dips into the dominant layer's height field (ground facing up, close, Medium and High)
     float3 qp = q;
@@ -175,5 +187,12 @@ inline GroundOut groundDetail(texture2d_array<float> ta, texture2d_array<float> 
     o.pert = mix(a.pert * kGroundBump[i0], b.pert * kGroundBump[i1], t);
     o.height = mix(a.h, b.h, t);
     o.amount = fade;
+    if (far.amount > 0.0) {
+        // hand over from the close-up textures to the far breakup across the near fade
+        o.albMul = mix(far.albMul, o.albMul, fade);
+        o.pert = mix(far.pert, o.pert, fade);
+        o.height = mix(far.height, o.height, fade);
+        o.amount = max(fade, far.amount);
+    }
     return o;
 }

@@ -260,6 +260,35 @@ inline float causticPattern(float2 p, float t) {
 
 inline float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
+// ---------- cartoony art style (Settings → Art style; FrameUniforms.scene.w: 1 cartoony, 0 realistic) ----------
+// Sunlight falls in two soft-edged bands (lit, half-lit) instead of a smooth falloff, shadows get a crisp edge, shiny
+// things a round hard-edged glint, colours come out brighter and more saturated and a soft rim of sky light lines the
+// silhouettes. Every lit shader blends its own realistic term toward these by `toon`, so toon = 0 is the old look.
+inline float toonOf(constant FrameUniforms& f) { return clamp(f.scene.w, 0.0, 1.0); }
+/// Sun reaching a surface: N·L × shadow (realistic) blended toward a lit / half-lit band step with a crisp shadow.
+inline float toonSun(float NoL, float sh, float toon) {
+    float real = NoL * sh;
+    if (toon <= 0.0) return real;
+    float band = smoothstep(0.0, 0.07, NoL) * (0.7 + 0.3 * smoothstep(0.36, 0.48, NoL));
+    float shT = smoothstep(0.3, 0.7, sh);
+    return mix(real, band * shT, toon);
+}
+/// Brighter, punchier colour (saturation up by a third at toon = 1).
+inline float3 toonColor(float3 c, float toon) {
+    float l = luminance(c);
+    return max(mix(c, mix(float3(l), c, 1.33), toon), 0.0);
+}
+/// Hard-edged sun glint: a round highlight whose size follows the roughness, none on fully rough surfaces.
+inline float toonGlint(float NoH, float rough) {
+    float r = clamp(rough, 0.05, 1.0);
+    float edge = 1.0 - 0.16 * r * r;
+    return smoothstep(edge - 0.006, edge + 0.002, NoH) * (1.0 - r) * 1.6;
+}
+/// Soft rim of sky light round a silhouette, stronger on the sunny side.
+inline float toonRim(float NoV, float NoLraw) {
+    return smoothstep(0.55, 0.85, 1.0 - NoV) * (0.3 + 0.7 * smoothstep(-0.2, 0.4, NoLraw));
+}
+
 // Approximate blackbody colour (linear sRGB, normalised) for 1000–12000 K.
 inline float3 blackbodyColor(float t) {
     t = clamp(t, 1000.0, 12000.0) / 100.0;
@@ -988,6 +1017,14 @@ inline float padGroundCover(float2 lp) {
     return mix(patchy, clump, flats);
 }
 
+/// Snow line (m) for the sine of the latitude. Cartoony planet: snow-capped peaks wherever there are mountains —
+/// ~2.4 km in the tropics, ~1.9 km at the pad (26° N), ~1.2 km at 45°, at sea level by ~72°.
+inline float snowLine(float sinLat) {
+    float lat = asin(clamp(abs(sinLat), 0.0, 1.0)) * (180.0 / M_PI_F);
+    float x = clamp(lat / 72.0, 0.0, 1.0);
+    return 2400.0 * (1.0 - x * sqrt(x));
+}
+
 // ---------- nature ground: one height source for trees / grass (mirrors NatureGround in ShaderTypes.swift) ----------
 // natureGroundKernel (Trees.metal) fills a camera-centred lattice from psHeight (= PlanetSurface.height, the function
 // the terrain mesh, contact physics and the ocean use). Per node float4: x ground world y (curvature included),
@@ -1028,6 +1065,20 @@ inline NatureSample natureSample(float2 xz, const device float4* g, constant Nat
     o.y = v.x; o.h = v.y; o.xd = v.z; o.padW = v.w;
     o.slope = sqrt(gx * gx + gz * gz);
     return o;
+}
+
+/// How snowy the ground is under a plant or rock at world xz with terrain height h (0 bare … 1 deep snow): the same
+/// snow line and polar caps the terrain paints (Terrain.metal), without its fine noise, so nothing green grows on the
+/// snowfields and the rocks up there wear snow caps.
+inline float natureSnow(float2 xz, float h, constant NatureGround& p) {
+    if (p.grid.w < 1.5) return 0.0;
+    float2 d = xz - p.earth.xy;
+    float3 n = normalize(float3(d.x, p.earth.w, d.y));
+    float sinLat = dot(n, float3(0.0, 0.43837, -0.89879));               // pad at 26.0° N (OrbitFrames.padLatitude)
+    float sl = snowLine(sinLat);
+    float alt = smoothstep(sl - 260.0, sl + 160.0, h);
+    float polar = smoothstep(0.92, 0.955, abs(sinLat));
+    return clamp(max(alt, polar), 0.0, 1.0);
 }
 
 /// GPU culling of the instanced nature (grass tufts, near trees): a sphere (camera-relative centre c, radius rad)

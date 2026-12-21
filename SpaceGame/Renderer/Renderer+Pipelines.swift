@@ -173,6 +173,7 @@ extension Renderer {
             { [weak self] s in _ = self?.treeImpostorPipeline(samples: s) },
             { [weak self] s in _ = self?.bushPipeline(samples: s) },
             { [weak self] s in _ = self?.treeShadowPipeline(samples: s) },
+            { [weak self] s in _ = self?.rockPipeline(samples: s) },
             { [weak self] s in _ = self?.skyPipeline(samples: s) },
             { [weak self] s in _ = self?.pbrPipeline(samples: s) },
             { [weak self] s in _ = self?.padInstancedPipeline(samples: s) },
@@ -259,6 +260,13 @@ extension Renderer {
             makeRender("bushVertex", "treeFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples) { d in
                 d.isAlphaToCoverageEnabled = samples > 1
             }
+        }
+    }
+
+    /// Rocks and boulders on the planet (Rocks.metal): procedural low-poly stones, no vertex buffer.
+    func rockPipeline(samples: Int) -> MTLRenderPipelineState? {
+        cachedPSO(\.rockPipelines, samples: samples) {
+            makeRender("rockVertex", "rockFragment", colors: [Renderer.hdrFormat], depth: Renderer.depthFormat, samples: samples)
         }
     }
 

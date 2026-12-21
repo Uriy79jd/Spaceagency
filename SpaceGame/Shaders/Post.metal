@@ -277,7 +277,27 @@ struct CompositeParams {
     float4 p;   // x exposure, y bloom strength, z time, w haze strength
     float4 q;   // x bloom levels, y vignette, z fxaa on, w saturation keep for saturated emission (0 = plain ACES)
     float4 r;   // sun flare: xy sun uv (y down), z flare gain (0 = off), w aspect (w / h)
+    float4 s;   // cartoony look: x toon 0..1 (ink outlines + colour grade), y outline strength, z depth threshold, w near plane (m)
 };
+
+// Cartoony ink outline from the scene depth (reversed-Z, infinite far: d = near / z, linear in screen space across
+// any flat surface). The second difference of d across the pixel is ~0 on a plane and on gently curved ground, and
+// jumps at a silhouette; the line goes on the NEARER side only (some neighbour is farther), one render pixel wide,
+// so Pot, rockets, trees, rocks and ridgelines get a clean dark edge against what is behind them, the sky included.
+inline float inkOutline(depth2d<float> depth, float2 uv, float thr, float near) {
+    int2 sz = int2(depth.get_width(), depth.get_height());
+    int2 c = clamp(int2(uv * float2(sz)), int2(1), sz - 2);
+    float dc = depth.read(uint2(c));
+    if (dc <= 0.0) return 0.0;                                         // sky: no line on the sky side
+    float dl = depth.read(uint2(c + int2(-1, 0))), dr = depth.read(uint2(c + int2(1, 0)));
+    float du = depth.read(uint2(c + int2(0, -1))), dd = depth.read(uint2(c + int2(0, 1)));
+    float lap = (abs(dl + dr - 2.0 * dc) + abs(du + dd - 2.0 * dc)) / dc;
+    float farther = 1.0 - min(min(dl, dr), min(du, dd)) / dc;          // > 0: a neighbour lies behind this pixel
+    float e = smoothstep(thr, thr * 2.5, lap) * smoothstep(thr * 0.5, thr * 1.5, farther);
+    // lighter far away (distant ground ridges would otherwise go to a mesh of dark lines)
+    float z = near / dc;
+    return e * mix(1.0, 0.4, smoothstep(300.0, 4000.0, z));
+}
 
 // Flare-lite: visibility from the HDR buffer itself (a ring of taps on the solar disk, so geometry, the planet limb
 // and atmospheric dimming all occlude / tint it for free), then a soft glare, six faint streaks and two ghosts
@@ -391,6 +411,7 @@ fragment float4 compositeFragment(FSQOut in [[stage_in]],
                                   texture2d<float> hdr [[texture(0)]],
                                   texture2d<float> bloom [[texture(1)]],
                                   texture2d<float> distort [[texture(2)]],
+                                  depth2d<float> depth [[texture(3)]],
                                   constant CompositeParams& c [[buffer(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     float2 uv = in.uv;
@@ -407,10 +428,18 @@ fragment float4 compositeFragment(FSQOut in [[stage_in]],
     col += min(sunFlare(hdr, s, in.uv, c), float3(8.0));
     float2 vc = in.uv - 0.5;
     col *= 1.0 - c.q.y * dot(vc, vc) * 1.4;
+    float toon = c.s.x;
+    if (toon > 0.0) {
+        // cartoony grade: a touch more saturation and a gentle S-curve before the tone map, then the ink line
+        float l = luminance(col);
+        col = max(mix(float3(l), col, 1.0 + 0.16 * toon), 0.0);
+        float ink = inkOutline(depth, uv, c.s.z, max(c.s.w, 1e-3)) * c.s.y * toon;
+        col *= 1.0 - 0.82 * ink;
+    }
     col = tonemapSaturated(col * 0.9, c.q.w);
     float3 srgb = linearToSRGB(col);
     float grain = (hash21(in.position.xy + fract(c.p.z) * 517.0) - 0.5) / 255.0;
-    srgb += grain;
+    srgb += grain * (1.0 - toon);                                       // film grain is a realistic touch only
     return float4(srgb, dot(srgb, float3(0.299, 0.587, 0.114)));
 }
 

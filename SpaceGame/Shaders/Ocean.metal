@@ -303,6 +303,7 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
     float foam = clamp(foamShore * 0.95 + foamCrest * 0.8, 0.0, 1.0) * (1.0 - smoothstep(4000.0, 20000.0, dist) * (1.0 - stormy * 0.6));
     foam = max(foam, clamp(ripFoam, 0.0, 0.9) * (0.5 + 0.5 * breakup));
     float3 foamC = float3(0.85, 0.88, 0.90) * Ein * (1.0 / M_PI_F);
+    foam = mix(foam, smoothstep(0.25, 0.45, foam), toonOf(f));          // cartoony: crisp white foam shapes
     rgb = mix(rgb, foamC, foam);
     alpha = mix(alpha, 1.0, foam);
 
@@ -317,6 +318,7 @@ fragment float4 oceanFragment(OceanVOut in [[stage_in]],
         alpha = mix(alpha, 1.0, ice);
     }
 
+    rgb = toonColor(rgb, toonOf(f) * 0.8);                            // cartoony: a bluer, brighter sea
     // aerial haze, as Terrain.metal (premultiplied: the haze colour is scaled by alpha)
     AerialOut aer = computeAerial(wp, 0.0, f);
     rgb = rgb * aer.T + aer.L * alpha;

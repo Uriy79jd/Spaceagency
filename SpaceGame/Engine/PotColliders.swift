@@ -154,11 +154,20 @@ extension PotWalker {
         return false
     }
 
+    /// ShaderCommon.h natureSnow: how snowy the ground is (0 … 1) at this latitude (sine) and terrain height (m).
+    static func natureSnow(sinLat: Double, h: Double) -> Double {
+        func ss(_ a: Double, _ b: Double, _ x: Double) -> Double { let t = min(max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t) }
+        let lat = asin(min(abs(sinLat), 1)) * 180 / .pi
+        let x = min(max(lat / 72, 0), 1)
+        let sl = 2400 * (1 - x * x.squareRoot())
+        return min(max(ss(sl - 260, sl + 160, h), ss(0.92, 0.955, abs(sinLat))), 1)
+    }
+
     /// Trees.metal treeGroundOK on the planet height function (the shader reads it from the nature lattice).
     static func treeGroundOK(_ xz: SIMD2<Float>) -> Bool {
         let ec = GameEngine.earthCentreWorld
         let R = PlanetSurface.radius
-        func sample(_ q: SIMD2<Double>) -> (y: Double, h: Float, xd: Double, padW: Float) {
+        func sample(_ q: SIMD2<Double>) -> (y: Double, h: Float, xd: Double, padW: Float, sinLat: Double) {
             let d = q - SIMD2(ec.x, ec.z)
             let dd = simd_dot(d, d)
             let sq = (R * R + dd).squareRoot()
@@ -166,7 +175,7 @@ extension PotWalker {
             let nf = SIMD3<Float>(Float(n.x), Float(n.y), Float(n.z))
             let h = PlanetSurface.height(nf)
             let y = n.y * Double(h) - R * dd / (sq * (sq + R))
-            return (y, h, (0.45 * n.x + 0.893 * n.z) * R, PlanetSurface.padWeight(nf))
+            return (y, h, (0.45 * n.x + 0.893 * n.z) * R, PlanetSurface.padWeight(nf), 0.43837 * n.y - 0.89879 * n.z)
         }
         let q = SIMD2<Double>(Double(xz.x), Double(xz.y))
         let s = sample(q)
@@ -174,8 +183,84 @@ extension PotWalker {
         let gz = (sample(q + SIMD2(0, 2)).y - sample(q - SIMD2(0, 2)).y) / 4
         let slope = (gx * gx + gz * gz).squareRoot()
         if s.h < -0.06 || slope > 0.45 || s.h > 2800 { return false }
+        if natureSnow(sinLat: s.sinLat, h: Double(s.h)) >= 0.35 { return false }     // no trees on the snowfields
         if s.padW > 0.5 { return s.xd < 212 }
         return s.h > 2.5
+    }
+
+    // MARK: rocks (Shaders/Rocks.metal rockInstance, on the CPU so the stone he stands on is the one that is drawn)
+
+    /// The two rock layers: stones in 8 m cells, boulders in 40 m cells (Renderer draws them with these values).
+    static let rockLayers: [(cell: Float, scale: Float, density: Float)] = [(8, 1, 0.9), (40, 3, 0.55)]
+    private static var rockCache: [SIMD3<Int32>: SIMD4<Double>?] = [:]
+
+    /// Ground under a world xz point as the nature lattice sees it: terrain height (m), slope, pad-plane weight.
+    private static func groundForRocks(_ xz: SIMD2<Float>) -> (h: Float, slope: Double, padW: Float) {
+        let ec = GameEngine.earthCentreWorld
+        let R = PlanetSurface.radius
+        func sample(_ q: SIMD2<Double>) -> (y: Double, h: Float, padW: Float) {
+            let d = q - SIMD2(ec.x, ec.z)
+            let dd = simd_dot(d, d)
+            let sq = (R * R + dd).squareRoot()
+            let n = DVec3(d.x, R, d.y) / sq
+            let nf = SIMD3<Float>(Float(n.x), Float(n.y), Float(n.z))
+            let h = PlanetSurface.height(nf)
+            return (n.y * Double(h) - R * dd / (sq * (sq + R)), h, PlanetSurface.padWeight(nf))
+        }
+        let q = SIMD2<Double>(Double(xz.x), Double(xz.y))
+        let s = sample(q)
+        let gx = (sample(q + SIMD2(2, 0)).y - sample(q - SIMD2(2, 0)).y) / 4
+        let gz = (sample(q + SIMD2(0, 2)).y - sample(q - SIMD2(0, 2)).y) / 4
+        return (s.h, (gx * gx + gz * gz).squareRoot(), s.padW)
+    }
+
+    /// The rock of world cell `id` in layer `layer`: (world x, z, radius, crest height above the ground), or nil.
+    static func earthRock(cellId id: SIMD2<Float>, layer: Int) -> SIMD4<Double>? {
+        let L = rockLayers[layer]
+        let cell = L.cell
+        let k = L.scale * 13.7
+        func h(_ m: Float, _ a: Float) -> Float { hash21(id * m + SIMD2(repeating: a) + SIMD2(repeating: k)) }
+        let r1 = h(1.13, 7.1), r2 = h(0.83, 19.7), r3 = h(1, 43.3), r4 = h(1, 71.9)
+        let root = id * cell + (SIMD2(r1, r2) - SIMD2(repeating: 0.5)) * cell * 0.8
+        let g = groundForRocks(root)
+        let steep = smoothf(0.3, 0.7, Float(g.slope))
+        let high = smoothf(900, 1600, g.h)
+        let clump = 0.35 + 1.3 * vnoise2(root * 0.021 + SIMD2(repeating: k))
+        let p = L.density * min(max((0.035 + 0.75 * max(steep, high)) * clump, 0), 0.85)
+        guard g.padW < 0.5, g.h > 1.5, r3 < p else { return nil }
+        let size = L.scale * (0.3 + 1.3 * r4 * r4) * (1 + 0.6 * steep * r1)
+        let flat = 0.55 + 0.3 * r2
+        let sink = size * (0.22 + 0.5 * min(Float(g.slope), 1))
+        return SIMD4(Double(root.x), Double(root.y), Double(size * 0.9), Double(size * flat * 1.06 - sink))
+    }
+
+    /// The rocks (world x, z, radius, crest height) in the 3 × 3 cells of each layer round a world point.
+    static func earthRocks(near p: DVec3) -> [SIMD4<Double>] {
+        if rockCache.count > 6000 { rockCache.removeAll() }
+        var out: [SIMD4<Double>] = []
+        for layer in 0..<rockLayers.count {
+            let cell = rockLayers[layer].cell
+            let ci = Int32((Float(p.x) / cell + 0.5).rounded(.down)), cj = Int32((Float(p.z) / cell + 0.5).rounded(.down))
+            for dj in Int32(-1)...1 {
+                for di in Int32(-1)...1 {
+                    let key = SIMD3<Int32>(ci + di, cj + dj, Int32(layer))
+                    if let cached = rockCache[key] {
+                        if let r = cached { out.append(r) }
+                        continue
+                    }
+                    let r = earthRock(cellId: SIMD2(Float(key.x), Float(key.y)), layer: layer)
+                    rockCache[key] = .some(r)
+                    if let r = r { out.append(r) }
+                }
+            }
+        }
+        return out
+    }
+
+    /// Height of the rock surface above the ground at horizontal distance² d2 from its centre (a dome), 0 off it.
+    static func rockProfile(_ r: SIMD4<Double>, d2: Double) -> Double {
+        guard r.w > 0, d2 < r.z * r.z else { return 0 }
+        return r.w * (1 - d2 / (r.z * r.z)).squareRoot()
     }
 
     /// The trunks (world x, z, radius, height) of the trees in the 3 × 3 tree cells (16 m) round a world point.

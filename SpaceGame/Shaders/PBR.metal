@@ -921,8 +921,9 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
     float3 N = m.N;
     float NoV = clamp(dot(N, V), 1e-4, 1.0);
     float a = max(m.rough * m.rough, 0.002);
-    float3 f0 = mix(float3(0.04), m.albedo, m.metallic);
-    float3 diffColor = m.albedo * (1.0 - m.metallic);
+    float toon = toonOf(f);                                            // cartoony art style (ShaderCommon.h)
+    float3 f0 = mix(float3(0.04), toonColor(m.albedo, toon), m.metallic);
+    float3 diffColor = toonColor(m.albedo, toon) * (1.0 - m.metallic);
 
     float3 color = float3(0.0);
 
@@ -954,7 +955,14 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
             }
             float3 spec = D * V_SmithGGXCorrelated(NoV, NoL, a) * F;
             float3 diff = diffColor * (1.0 / M_PI_F) * (1.0 - F);
-            color += (diff + spec) * f.lightColor.rgb * f.lightDir.w * NoL * sh;
+            float3 Lc = f.lightColor.rgb * f.lightDir.w;
+            float3 key = (diff + spec) * Lc * NoL * sh;
+            if (toon > 0.0) {
+                // cartoony: lit / half-lit bands, crisp shadow edge, a round hard-edged glint on shiny parts
+                float3 glint = F * toonGlint(NoH, m.rough) * smoothstep(0.3, 0.7, sh);
+                key = mix(key, (diff + glint) * Lc * toonSun(NoL, sh, 1.0), toon);
+            }
+            color += key;
         }
     }
     // plume point lights (exhaust column and impingement zone)
@@ -985,7 +993,11 @@ fragment float4 pbrFragment(PBRVOut in [[stage_in]],
         float3 irr = envMap.sample(envS, N, level(mips)).rgb;
         float3 specAmb = pre * envBRDFApprox(f0, m.rough, NoV);
         float specOcc = clamp(pow(NoV + m.ao, exp2(-16.0 * a - 1.0)) - 1.0 + m.ao, 0.0, 1.0);
-        color += (diffColor * irr * m.ao + specAmb * specOcc) * f.sky.w;
+        // cartoony: shadows filled a little brighter (never black), reflections toned down to simple shapes, and a
+        // soft rim of sky light round the silhouette
+        float3 amb = diffColor * irr * m.ao * (1.0 + 0.3 * toon) + specAmb * specOcc * (1.0 - 0.45 * toon);
+        amb += (diffColor + 0.06) * irr * toonRim(NoV, dot(N, normalize(f.lightDir.xyz))) * 1.4 * toon;
+        color += amb * f.sky.w;
     }
     color += m.emissive;
 

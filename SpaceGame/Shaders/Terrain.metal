@@ -128,12 +128,7 @@ inline float4 terrainDetail(float3 q, float footprint, int octaves, uint seed) {
     return acc;
 }
 
-/// Snow line (m) for the sine of the latitude: ~5.2 km in the tropics, ~3 km at 45°, at sea level by ~72°.
-inline float snowLine(float sinLat) {
-    float lat = asin(clamp(abs(sinLat), 0.0, 1.0)) * (180.0 / M_PI_F);
-    float x = clamp(lat / 72.0, 0.0, 1.0);
-    return 5200.0 * (1.0 - x * sqrt(x));
-}
+// snowLine(sinLat) lives in ShaderCommon.h (the grass, trees and rocks keep off the same snowfields)
 
 inline bool inBox(float3 p, float4 lo, float4 hi) {
     return lo.w > 0.5 && all(p > lo.xyz) && all(p < hi.xyz);
@@ -197,6 +192,9 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
     float3 alb;
     float3 extraGrad = float3(0.0);          // small-scale relief drawn as normals (ripples), world xz gradient
     float sparkle = 0.0;                     // quartz grains glinting in dry sand
+    float snow = 0.0;                        // snow cover 0..1 (laid over everything else after the ground detail)
+    float3 snowAlb = float3(0.9);
+    float polarIce = 0.0;
     float along = fma(-0.893, n.x, 0.45 * n.z) * tp.earth.w;            // metres along the pad's beach
     if (h < -0.1) {
         // seafloor: rippled sand on the shelf, darkening + blue-green with depth, rock on steep slopes
@@ -374,13 +372,14 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         float snowAlt = smoothstep(lineN, lineN + 260.0, h);
         float snowSlope = smoothstep(0.55, 0.78, flatness + dA.x * 0.15);
         float polar = smoothstep(0.92, 0.955, abs(sinLat) + (macro - 0.5) * 0.03);
-        float snow = clamp(max(snowAlt * snowSlope, polar * max(snowSlope, 0.6)), 0.0, 1.0);
+        snow = clamp(max(snowAlt * snowSlope, polar * max(snowSlope, 0.6)), 0.0, 1.0);
         float3 sn = snowC * (0.94 + 0.12 * dA.x);
         sn = mix(sn, float3(0.80, 0.88, 0.97), polar * 0.35 * (1.0 - macro));   // blue glacier ice in the caps
-        alb = mix(alb, sn, snow);
-        rough = mix(rough, 0.5, snow);
-        bump = mix(bump, 0.25, snow);
-        for (int k = 0; k < GROUND_LAYERS; k++) gw[k] *= 1.0 - snow;
+        snowAlb = sn;
+        polarIce = polar;
+        // the ground under the snow keeps its texture (rock, scree, grass) so it can show through where the snow
+        // thins on ridges and steps; on deep, flat snowfields it is fully covered anyway
+        for (int k = 0; k < GROUND_LAYERS; k++) gw[k] *= 1.0 - 0.55 * snow;
     }
     // ground detail textures close up (GroundMaterials.h): grass blades, pebbly dirt, sand grains, rock, scree, with
     // real parallax depth nearest the camera; the procedural colour above keeps the look from afar
@@ -396,6 +395,33 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
     // detail normal: bump the interpolated normal with the detail gradient (tangential part only)
     float3 gD = dA.yzw;
     N = normalize(N - bump * 2.2 * (gD - N * dot(gD, N)) - (extraGrad - N * dot(extraGrad, N)));
+    // ---- real snow, laid over the finished ground: it settles where the surface faces up (rock edges, steps and
+    // the steep sides of the textured relief poke through), drifts into wind-carved ridges (sastrugi, ~1.5 m) and
+    // softer ~20 m swells, is a little blue in the hollows and glitters in the sun where a crystal faces it
+    float snowSpark = 0.0;
+    if (snow > 0.001) {
+        float up = dot(N, n);
+        float settle = smoothstep(0.55, 0.85, up + 0.35 * snow);           // deep snow buries more of the relief
+        float sCov = snow * mix(settle, 1.0, snow * snow);
+        float2 wq = float2(dot(q.xz, float2(0.8, 0.6)), dot(q.xz, float2(-0.6, 0.8)));      // along / across the wind
+        float near = 1.0 - smoothstep(0.03, 0.25, footprint);
+        float sast = (vnoise2(float2(wq.x * 0.08, wq.y * 0.7)) - 0.5) * near;              // long ridges
+        float swell = vnoise2(q.xz * 0.05) - 0.5;
+        float3 sg = float3(0.6, 0.0, -0.8) * (sast * 0.55) + float3(0.8, 0.0, 0.6) * (swell * 0.12);
+        float3 Ns = normalize(N + n * 0.8 - (sg - n * dot(sg, n)));      // snow smooths the relief under it
+        N = normalize(mix(N, Ns, sCov));
+        float hollow = 1.0 - smoothstep(-0.3, 0.1, sast + swell);
+        float3 sa = snowAlb * mix(float3(1.0), float3(0.86, 0.92, 1.0), hollow * 0.6);
+        alb = mix(alb, sa, sCov);
+        rough = mix(rough, mix(0.55, 0.3, polarIce), sCov);
+        // glints: crystals a few pixels across, a few per square metre, any distance the sun can catch them
+        float cell = max(footprint * 3.0, 0.02);
+        float2 cid = floor(q.xz / cell);
+        // each crystal catches the sun from some view directions only: they twinkle as the camera moves
+        float g = step(0.985, hash21(cid)) * step(0.55, hash21(cid + floor(V.xz * 14.0) * 7.31)) * sCov;
+        snowSpark = g * 0.35;
+        snow = sCov;
+    }
     float NoV = clamp(dot(N, V), 1e-4, 1.0);
     float a = rough * rough;
     // sea floor: daylight reaching it through the water (red absorbed first), focused into moving caustics where shallow
@@ -410,6 +436,8 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
     }
     float3 f0 = float3(0.04);
     float3 color = float3(0.0);
+    float toon = toonOf(f);                                            // cartoony art style (ShaderCommon.h)
+    alb = toonColor(alb, toon);
     {
         float3 L = normalize(f.lightDir.xyz);
         float NoL = clamp(dot(N, L), 0.0, 1.0);
@@ -421,9 +449,15 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
             float3 F = F_Schlick(f0, VoH);
             float3 spec = D_GGX(NoH, a) * V_SmithGGXCorrelated(NoV, NoL, a) * F;
             float3 diff = alb * (1.0 / M_PI_F) * (1.0 - F);
-            color += (diff + spec) * f.lightColor.rgb * f.lightDir.w * NoL * sh * underSun;
-            // a quartz grain catching the sun: a tiny mirror, bright only near the mirror angle
-            color += sparkle * f.lightColor.rgb * f.lightDir.w * NoL * sh * 6.0 * smoothstep(0.85, 0.99, NoH);
+            float3 Lc = f.lightColor.rgb * f.lightDir.w;
+            // snow lets light in and scatters it back out: its shaded side never goes as dark (soft wrap)
+            float wrapS = snow * 0.25;
+            float NoLw = clamp((dot(N, L) + wrapS) / (1.0 + wrapS), 0.0, 1.0);
+            float3 key = (diff + spec) * Lc * NoLw * sh;
+            if (toon > 0.0) key = mix(key, diff * Lc * toonSun(NoLw, sh, 1.0), toon);
+            color += key * underSun;
+            // a quartz grain or a snow crystal catching the sun: a tiny mirror, bright only near the mirror angle
+            color += (sparkle * 6.0 + snowSpark * 10.0) * Lc * NoL * sh * smoothstep(0.85, 0.99, NoH);
         }
     }
     // Pot's suit floodlights at night (a real light: lights the ground's relief, wet sand glints)
@@ -433,7 +467,10 @@ fragment float4 terrainFragment(TerrainVOut in [[stage_in]],
         float3 R = reflect(-V, N);
         float3 pre = envMap.sample(envS, R, level(rough * mips)).rgb;
         float3 irr = envMap.sample(envS, N, level(mips)).rgb;
-        color += (alb * irr + pre * envBRDFApprox(f0, rough, NoV)) * f.sky.w * underAmb;
+        // snow in shade takes the blue of the sky; cartoony: brighter shade and a sky rim on the ridgelines
+        float3 ambA = alb * irr * (1.0 + 0.3 * toon + 0.25 * snow);
+        ambA += alb * irr * toonRim(NoV, dot(N, normalize(f.lightDir.xyz))) * 0.8 * toon;
+        color += (ambA + pre * envBRDFApprox(f0, rough, NoV) * (1.0 - 0.5 * toon)) * f.sky.w * underAmb;
     }
 
     // aerial perspective (ShaderCommon.h): per-channel extinction by the air along the ray, the sky's horizon colour

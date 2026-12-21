@@ -83,7 +83,8 @@ inline TreeInst treeInstance(uint iid, constant TreeParams& g, const device floa
     NatureSample gs = natureSample(t.root, gl, ng);
     t.groundY = gs.y;
     t.sink = 0.25 + 2.2 * gs.slope;
-    t.valid = r3 < p && !treeExcluded(t.root) && treeGroundOK(gs);
+    // the tree line follows the snow line (PotColliders.treeGroundOK keeps the trunks in step)
+    t.valid = r3 < p && !treeExcluded(t.root) && treeGroundOK(gs) && natureSnow(t.root, gs.h, ng) < 0.35;
     t.oak = smoothstep(0.6, 0.75, clump) * step(0.45, r4);          // oaks in the dense heart of a motte
     t.scale = mix(0.85, 1.6, r4) * mix(1.0, 1.15, t.oak);           // 3.9…8.5 m tall (PotColliders keeps in step)
     t.yaw = r1 * 6.2831853;
@@ -257,10 +258,15 @@ inline float3 treeLight(float3 albedo, float3 N, float3 V, float3 pos, float ao,
     constexpr sampler envS(filter::linear, mip_filter::linear);
     float3 L = normalize(f.lightDir.xyz);
     float ndl = clamp((dot(N, L) + 0.4) / 1.4, 0.0, 1.0);                  // wrapped: foliage scatters
-    float3 sunC = f.lightColor.rgb * f.lightDir.w * sh;
+    float toon = toonOf(f);                                                 // cartoony art style (ShaderCommon.h)
+    albedo = toonColor(albedo, toon);
+    float3 Lc = f.lightColor.rgb * f.lightDir.w;
+    float3 sunC = Lc * sh;
     float mips = max(f.misc.y - 1.0, 1.0);
     float3 irr = envMap.sample(envS, N, level(mips)).rgb;
-    float3 col = albedo * (sunC * ndl / M_PI_F + irr * f.sky.w) * ao;
+    float3 col = albedo * (Lc * toonSun(ndl, sh, toon) / M_PI_F + irr * f.sky.w * (1.0 + 0.3 * toon)) * ao;
+    // cartoony: crowns get a soft sky rim on their sunny side
+    col += albedo * irr * toonRim(abs(dot(N, V)), dot(N, L)) * 0.9 * toon * f.sky.w;
     // sun shining through the leaves toward the camera: warm, yellow-green glow
     if (leaf > 0.5) {
         float tr = pow(max(dot(-V, L), 0.0), 3.0) * (1.0 - 0.6 * ndl);
@@ -401,7 +407,8 @@ vertex TreeOut bushVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     float clump = vnoise2(root * 0.011) * 0.7 + vnoise2(root * 0.043 + 7.0) * 0.3;
     float p = g.misc.w * (0.18 + 0.62 * smoothstep(0.3, 0.6, clump));
     NatureSample gs = natureSample(root, gl, ng);
-    bool ok = gs.inside && gs.h > -0.06 && gs.slope < 0.6 && gs.h < 2600.0 && (gs.padW > 0.5 ? gs.xd < 226.0 : gs.h > 2.0);
+    bool ok = gs.inside && gs.h > -0.06 && gs.slope < 0.6 && gs.h < 2600.0 && (gs.padW > 0.5 ? gs.xd < 226.0 : gs.h > 2.0)
+        && natureSnow(root, gs.h, ng) < 0.5;                          // a few hardy shrubs just above the tree line
     float dist = length(root - f.cameraWorld.xz);
     float xf = smoothstep(g.lod.x, g.lod.y, dist);                    // dithered out toward the grid edge
     uint card = vid / 6u, corner = vid % 6u;
