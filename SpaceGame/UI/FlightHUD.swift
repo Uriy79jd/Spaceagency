@@ -5,6 +5,8 @@ import SwiftUI
 // fuel bars per stage (propellant colours) and the engine diagram generated from the real craft (one dot per engine
 // at its real position, live state, tap = select + blue pulse + control bubble), the action-group buttons along the
 // bottom (Juno-style, the player's names), and a collapsible event log. Inside the safe area; looks from Theme.swift.
+// Manual control rebuild (Camren 2026-12-21): steering is the round steer pad beside the throttle (SteerPad: drag and
+// the target swings that way on screen, tap to nudge, HOLD / PRO / RETRO); drags in the 3-D view only orbit the camera.
 // Manual flight (Ren 02:41-02:58): left-edge throttle slider (10 % ticks), STAGE bottom-right, AP toggle in the top
 // bar (any control input hands off), a control pod (steering rings, RCS, translate, fine detents, roll), optional
 // joysticks (Settings, off by default), RCS translate pad; the steering rings themselves are drawn in 3-D (renderer)
@@ -32,9 +34,10 @@ struct FlightHUD: View {
     private var flying: Bool { !t.idle && t.phase != "PAYLOAD DEPLOYED" }
     /// Manual-flight controls on screen (after liftoff).
     private var controls: Bool { t.flying }
-    private var leftW: CGFloat { controls ? (showPad ? 160 * s : 52 * s) : 0 }
+    private var leftW: CGFloat { controls ? (showPad ? 170 * s : 52 * s) : 0 }
     private var rightW: CGFloat { controls ? 96 * s : 0 }
-    /// Steering pad beside the throttle: manual flight, not translating, no optional joystick.
+    /// Steer pad beside the throttle (drag = the target moves that way on screen): manual flight, not translating,
+    /// no optional joystick.
     private var showPad: Bool { t.manual && !ui.tsrTranslate && !joysticks }
 
     var body: some View {
@@ -111,9 +114,14 @@ struct FlightHUD: View {
             } else if t.manual && joysticks {
                 Joystick(title: "Steer") { v in engine.tsrSetStick(v) }
             } else if showPad {
-                SteeringPad(pitchDeg: t.targetPitchDeg, headingDeg: t.targetHeadingDeg,
-                            nudge: { dp, dh in engine.tsrNudge(pitch: dp, heading: dh) },
-                            hold: { v in engine.tsrSetStick(v) })
+                SteerPad(pitchDeg: t.targetPitchDeg, headingDeg: t.targetHeadingDeg, lock: t.lock,
+                         began: { engine.steerPadBegan() },
+                         moved: { dx, dy in engine.steerPadMoved(dx: dx, dy: dy) },
+                         ended: { engine.steerPadEnded() },
+                         tapped: { dx, dy in engine.steerPadTap(dx: dx, dy: dy) },
+                         hold: { engine.steerHoldNose() },
+                         pro: { engine.steerLock(.prograde) },
+                         retro: { engine.steerLock(.retrograde) })
             }
         }
     }
@@ -129,7 +137,7 @@ struct FlightHUD: View {
             Card(padding: 3) {
                 VStack(spacing: 3 * s) {
                     HStack(spacing: 3 * s) {
-                        ControlTile(symbol: t.ringsShown ? "eye.fill" : "eye", label: "Rings", active: t.ringsShown, toggles: true) {
+                        ControlTile(symbol: t.ringsShown ? "eye.fill" : "eye", label: "Guides", active: t.ringsShown, toggles: true) {
                             engine.tsrToggleRings()
                         }
                         ControlTile(symbol: "circle.grid.cross", label: "RCS", active: t.rcsOn, toggles: true) { engine.tsrSetRCS(!t.rcsOn) }

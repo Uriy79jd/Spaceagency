@@ -195,9 +195,9 @@ struct TSRMapOverlay: View {
     }
 }
 
-/// Steering-ring markers over the 3-D view (full-screen layer, same coordinates as the Metal view): the two
-/// draggable target knobs, the nose, prograde and retrograde. Touches pass through to the 3-D view, where
-/// GameEngine.ringPanBegan / ringTap pick them up (knob hit radius 30 pt, markers 26 pt).
+/// Guide markers over the 3-D view (full-screen layer, same coordinates as the Metal view): the target reticle, the
+/// nose, prograde and retrograde. Touches pass through to the 3-D view, where GameEngine.ringTap picks up taps on
+/// the nose / prograde / retrograde (26 pt); nothing is dragged there (the steer pad steers).
 struct SteeringMarkersLayer: View {
     @ObservedObject var ui: GameUIModel
     var body: some View {

@@ -71,21 +71,17 @@ final class GameEngine {
     var tv1FrostLines: SIMD2<Double>? = nil
     var lastInteraction: CFTimeInterval = 0
     var lastLoxBar = 0.0, lastCh4Bar = 0.0
-    // MANUAL FLIGHT (GameEngine+Manual.swift): ring eye toggle, fine detents, ring drag, this frame's ring geometry
+    // MANUAL FLIGHT (GameEngine+Manual.swift): guides eye toggle, fine steering, this frame's guide geometry, the steer
+    // pad drag and the optional stick (rebuilt Camren 2026-12-21: the target moves the way the finger moves on screen)
     var ringsToggle = false
     var ringFine = false
-    var ringDragging: SteeringRing? = nil
-    var ringLastDetent = Int.min
-    var ringLastLock: ManualLock = .none
-    /// Ring drag (Camren 2026-12-11 "very touchy, drags one way then the other"): a screen-space slider frozen at
-    /// touch-down (GameEngine+Manual.ringPanBegan): the ring frame, the screen direction the value grows along, the
-    /// finger's start point and the value there. The drag never re-projects the moving 3-D ring, so it cannot flip.
-    var ringDragValue = 0.0
-    var ringDragBase = 0.0
-    var ringDragStart = CGPoint.zero
-    var ringDragAxis = SIMD2<Double>(0, -1)
-    var ringDragFrame: RingFrame? = nil
     var ringFrame: RingFrame? = nil
+    /// Steer pad / stick: a drag is under way, degrees turned since the last tick sound, stick deflection (screen x
+    /// right, y up, already shaped) and the time of the last stick step.
+    var steerDragging = false
+    var steerTickDeg = 0.0
+    var steerStick = SIMD2<Double>(0, 0)
+    var steerStickLast: CFTimeInterval = 0
     var ringCentre = Vec4.zero
     // BUILDER (Mega Bay)
     let builder = Builder()
