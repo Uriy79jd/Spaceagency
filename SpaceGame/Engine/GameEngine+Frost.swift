@@ -3,8 +3,8 @@
 //   tsrStackFrost(f)          per TSR stack component (booster, ship): FrostDraw in that component's mesh space
 //   craftTankFrost(...)       per builder tank part in flight (tsrCraftDraws)
 //   tv1FrostDraw(v)           TV-1 hop vehicle: frost line from its two tanks' fill (lagging as they drain)
-//   emitFrostVapour(dt, f)    cold condensation vapour rolling off the frosted walls + boil-off vents on the pad,
-//                             fading out with airspeed / altitude after liftoff
+//   emitFrostVapour(dt, f)    fog of chilled air running down the cold walls, falling off below them and spreading
+//                             over the pad; follows the cold wall (fill level), fades with airspeed / altitude
 // One path for every vehicle: the shared PBR material reads FrostUniforms (PBR.metal applyTankFrost).
 // Depends on: FlightSim (+FrostExport), TankFrost, TankFrostDraw, StackMesh / TSRRender, ParticleSystem.
 
@@ -113,14 +113,22 @@ extension GameEngine {
         return d
     }
 
-    /// FIXED STEP (TSR): condensation vapour. Humid air chilled by the frosted walls sinks and rolls down the vehicle in
-    /// sheets that drift downwind; boil-off vents near each cryogenic tank top puff a heavier plume while it sits on the
-    /// pad. Both need air and fade out quickly with airspeed (≈ 30 m/s e-folding) and height after liftoff.
+    /// GPU code of a cold-wall vapour sheet (Particles.metal, kind 0): 0.05 + 0.4 × (seconds it still runs down the cold
+    /// wall / 40). Plain vapour is 0.
+    static func wallVapourCode(_ wallTime: Double) -> Float { Float(0.05 + 0.4 * min(max(wallTime, 0), 40) / 40) }
+
+    /// FIXED STEP (TSR): condensation vapour off the cryogenic walls. Humid air touching a wall at cryogenic temperature
+    /// is chilled below its dew point (a fog) and made denser than the air around it, so it falls: a thin sheet runs down
+    /// the cold wall (re-chilled all the way, ~2.5 m/s, sheltered from the wind), then leaves the bottom of the cold
+    /// band as a dense plume that keeps falling while it mixes and warms, and spreads out as low fog over whatever it
+    /// lands on (pad deck, mount, ground), drifting downwind (Particles.metal). It starts only where the wall is cold
+    /// (TankFrostOutput.coldTop: the wetted wall and the band just above the liquid that has not warmed yet), so it
+    /// tracks the fill level, and dies away gradually after detanking (the wall warms) or after liftoff (airspeed,
+    /// thinner air). Nothing comes out of a point in mid-air.
     func emitFrostVapour(dt: Double, _ f: FlightSim) {
         let fdt = Float(dt)
         let poses = f.segmentPoses()
-        let onPad: Bool = f.tLiftoff == nil
-        let sinceLiftoff: Double = f.tPlus ?? 0
+        let fall: Double = 2.5                                         // m/s, sheet speed down the cold wall
         var budget: Float = 0
         for s in tankFrostStates {
             guard let o = tankFrost.output(s.tankID), let pose = poses[s.segment], FrostDraw.strength(s) > 0 else { continue }
@@ -128,45 +136,37 @@ extension GameEngine {
             let air: Float = Float(min(1, max(0, amb.density / 1.225)))
             let fade: Float = Float(exp(-amb.airspeed / 30)) * air
             if fade < 0.02 { continue }
-            let frosted: Float = Float(max(0, min(o.frostTop, s.wallTop) - s.wallBottom))
-            guard frosted > 0.3 else { continue }
-            let r: Double = s.radius + 0.06
+            // more moisture → more fog (none in dry air)
+            let wet: Float = Float(min(1.5, max(0, amb.humidity / 0.7)))
             let lo: Double = s.wallBottom
-            let hi: Double = max(lo, min(o.frostTop, s.wallTop))
-            // sheets off the frosted wall: ~1 billow per 9 m² per second, capped per frame budget
-            let area: Float = frosted * Float(2 * Double.pi * r)
-            let rate: Float = min(area / 9, 70) * fade
+            let hi: Double = min(max(o.coldTop, lo), s.wallTop)
+            let coldLen: Double = hi - lo
+            guard coldLen > 0.3 else { continue }
+            let r: Double = s.radius + 0.08
+            // ~1 sheet per 12 m² of cold wall per second, capped per tank and per frame. Each lives the whole way down
+            // and then pools (10-50 s), so ≤ 90/s keeps ~1300 alive in the shared 2048-particle ring (nothing else
+            // emits much on the pad; exhaust smoke takes the ring over at ignition, when this fog fades anyway)
+            let area: Float = Float(coldLen * 2 * Double.pi * r)
+            let rate: Float = min(area / 12, 40) * fade * wet
             budget += rate
-            if budget > 160 { break }
+            if budget > 90 { break }
             let q = pose.orientation
             let base = pose.position
+            let down: Vec3 = simd_act(q, DVec3(0, -1, 0)).float
             particles.emit(.vapor, rate: rate, dt: fdt) { rg in
                 let ang: Double = Double(rg.unit()) * 2 * Double.pi
-                let y: Double = lo + (hi - lo) * Double(rg.unit())
+                let y: Double = lo + coldLen * Double(rg.unit())
                 let radial = DVec3(sin(ang), 0, cos(ang))
                 let pSeg = DVec3(s.axis.x, y, s.axis.y) + radial * r
                 let pw: Vec3 = self.tsrWorld(base + simd_act(q, pSeg)).float
                 let out: Vec3 = simd_act(q, radial).float
-                let vel: Vec3 = out * (0.3 + 0.5 * rg.unit()) + Vec3(0, -0.8 - 0.8 * rg.unit(), 0)
-                let life: Float = 3.5 + 2.5 * rg.unit()
-                let size1: Float = 2.5 + 3.0 * rg.unit()
-                return Particle(pos: pw, vel: vel, age: 0, life: life, size0: 0.5, size1: size1,
-                                kind: .vapor, rot: rg.unit() * 6.28, seed: rg.unit())
-            }
-            // boil-off vent near the top of the tank (+X side): only on the pad and the first seconds of flight
-            let ventOn: Float = onPad ? 1 : Float(max(0, 1 - sinceLiftoff / 6))
-            if ventOn > 0.01 && s.fill > 0.05 {
-                let vr: Float = (s.segment == "booster" ? 45 : 22) * ventOn * fade
-                let pv: Vec3 = tsrWorld(base + simd_act(q, DVec3(s.axis.x + s.radius + 0.1, s.wallTop - 0.5, s.axis.y))).float
-                let dv: Vec3 = simd_normalize(simd_act(q, DVec3(1, -0.15, 0)).float)
-                particles.emit(.vapor, rate: vr, dt: fdt) { rg in
-                    let jit = Vec3(rg.signed(), rg.signed(), rg.signed()) * 0.25
-                    let vel: Vec3 = simd_normalize(dv + jit) * (6 + 6 * rg.unit())
-                    let life: Float = 4 + 3 * rg.unit()
-                    let size1: Float = 4 + 4 * rg.unit()
-                    return Particle(pos: pv, vel: vel, age: 0, life: life, size0: 0.6, size1: size1,
-                                    kind: .vapor, rot: rg.unit() * 6.28, seed: rg.unit())
-                }
+                let onWall: Double = (y - lo) / fall                     // seconds until it runs off the cold band
+                let vel: Vec3 = out * (0.05 + 0.15 * rg.unit()) + down * Float(fall * (0.6 + 0.4 * Double(rg.unit())))
+                let life: Float = Float(onWall) + 7 + 3 * rg.unit()
+                let size1: Float = 2.2 + 1.8 * rg.unit()
+                return Particle(pos: pw, vel: vel, age: 0, life: life, size0: 0.45, size1: size1,
+                                kind: .vapor, rot: rg.unit() * 6.28, seed: rg.unit(),
+                                kindCode: GameEngine.wallVapourCode(onWall))
             }
         }
     }

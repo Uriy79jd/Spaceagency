@@ -73,6 +73,22 @@ kernel void particleUpdate(device GPUParticle* parts [[buffer(0)]],
     } else if (ballistic) {
         vel *= 1.0 - min(1.0, 0.25 * dt);
         vel.y -= 9.81 * dt;
+    } else if (kind == 0 && q.params.x > 0.02) {
+        // fog of chilled air off a cryogenic wall (GameEngine+Frost.swift): params.x = 0.05 + 0.4 × (seconds on the cold
+        // wall / 40). On the wall the sheet is re-chilled as it runs down (~2.5 m/s, held in the wall's still boundary
+        // layer, out of the wind). Past the cold band it is a dense plume (g' ≈ g·ΔT/T ≈ 2 m/s²) that keeps falling
+        // while it mixes and warms (e-folding 8 s) and drifts with the wind
+        float wallT = (q.params.x - 0.05) / 0.4 * 40.0;
+        if (age < wallT) {
+            float3 tgt = float3(0.0, -2.5, 0.0);
+            vel += (tgt - vel) * min(1.0, 1.5 * dt);
+        } else {
+            float cold = exp(-(age - wallT) / 8.0);
+            vel += (flowAt(pos, u) - vel) * min(1.0, 0.5 * dt);
+            vel.y -= 2.0 * cold * dt;
+        }
+        float s = q.params.w * 6.2831853;
+        vel.xz += float2(sin(age * 1.3 + s), cos(age * 1.1 + s * 1.7)) * 0.4 * dt;
     } else {
         float3 w = flowAt(pos, u);
         float k = kind == 0 ? 1.6 : (kind == 1 ? 2.5 : 0.9);
@@ -103,6 +119,13 @@ kernel void particleUpdate(device GPUParticle* parts [[buffer(0)]],
                 vel = vt * 0.45 + n * (0.8 + 2.0 * q.params.w);
             } else if (ballistic) {
                 vel = vt * 0.7 - n * vn * 0.3;                            // bounce, lose energy
+            } else if (kind == 0 && q.params.x > 0.02) {
+                // cold fog landing: its fall turns into a low gravity current spreading over the surface
+                float tl = length(vt);
+                float3 sd = tl > 0.05 ? vt / tl : float3(np.x - u.imp.x, 0.0, np.z - u.imp.z) + float3(1e-3, 0.0, 0.0);
+                sd -= n * dot(sd, n);
+                sd *= rsqrt(max(dot(sd, sd), 1e-6));
+                vel = vt + sd * (-vn) * 0.8;
             } else {
                 vel = vt * 1.05;                                          // gas slides along the surface
             }
@@ -152,7 +175,9 @@ vertex ParticleVOut particleVertex(uint vid [[vertex_id]], uint iid [[instance_i
     float lit = 1.0;
     float softEdge = 1.0;
     if (kind == 0) {
-        color = float4(0.92, 0.94, 0.97, 0.24 * fadeIn * (1.0 - t) * (1.0 - t));
+        // cold-wall fog (params.x > 0.02) stays dense until it has spread over the ground, then thins out
+        float fo = pp.params.x > 0.02 ? (1.0 - t * t) : (1.0 - t) * (1.0 - t);
+        color = float4(0.92, 0.94, 0.97, 0.24 * fadeIn * fo);
     } else if (kind == 1) {
         color = float4(0.55, 0.50, 0.45, 0.11 * fadeIn * (1.0 - t));
     } else if (kind == 2) {
